@@ -1,0 +1,126 @@
+"""PitchBox High-Performance 7-Day Slot Availability Grid Generator.
+Renders an 800x600 PNG cinema-style status image in < 30ms using Python PIL / Pillow.
+"""
+import io
+import time
+from datetime import datetime, date, timedelta
+from typing import Dict, List, Tuple
+from PIL import Image, ImageDraw, ImageFont
+
+
+# High-contrast outdoor sunlight palette
+COLOR_BG = (15, 23, 42)          # Dark Slate Navy #0F172A
+COLOR_CARD = (30, 41, 59)        # Card Background #1E293B
+COLOR_TEXT = (248, 250, 252)     # Off-White #F8FAFC
+COLOR_SUBTEXT = (148, 163, 184)  # Muted Gray #94A3B8
+COLOR_BORDER = (51, 65, 85)      # Border Slate #334155
+
+# Status Colors
+COLOR_AVAILABLE = (34, 197, 94)  # 🟢 Emerald Green #22C55E
+COLOR_HELD = (234, 179, 8)       # 🟡 Amber Yellow #EAB308
+COLOR_BOOKED = (239, 68, 68)     # 🔴 Coral Red #EF4444
+
+
+class PILScheduleGridRenderer:
+    """Sub-30ms Dynamic 800x600 Schedule Grid Generator."""
+
+    WIDTH = 800
+    HEIGHT = 600
+
+    @classmethod
+    def render_7day_grid(
+        cls,
+        turf_name: str,
+        pitch_name: str,
+        start_date: date,
+        slot_status_matrix: Dict[Tuple[int, int], str],  # (day_offset 0..6, hour 6..24) -> 'AVAILABLE'|'HELD'|'BOOKED'
+        standard_rate: float = 800.00,
+        prime_rate: float = 1200.00,
+    ) -> Tuple[io.BytesIO, float]:
+        """Renders 800x600 schedule grid and returns (png_buffer, elapsed_ms)."""
+        t0 = time.perf_counter()
+
+        # Create base canvas
+        img = Image.new("RGB", (cls.WIDTH, cls.HEIGHT), color=COLOR_BG)
+        draw = ImageDraw.Draw(img)
+
+        # 1. Header Banner
+        draw.rectangle([(20, 20), (780, 85)], fill=COLOR_CARD, outline=COLOR_BORDER, width=1)
+        draw.text((35, 30), f"⚽ {turf_name.upper()} — {pitch_name}", fill=COLOR_TEXT)
+        draw.text(
+            (35, 55),
+            f"Standard (6 AM - 6 PM): ₹{int(standard_rate)}/hr  •  Prime (6 PM - 1 AM): ₹{int(prime_rate)}/hr",
+            fill=COLOR_SUBTEXT,
+        )
+
+        # 2. Status Legend
+        draw.rectangle([(560, 35), (572, 47)], fill=COLOR_AVAILABLE)
+        draw.text((580, 34), "Open", fill=COLOR_TEXT)
+
+        draw.rectangle([(630, 35), (642, 47)], fill=COLOR_HELD)
+        draw.text((650, 34), "Locked", fill=COLOR_TEXT)
+
+        draw.rectangle([(710, 35), (722, 47)], fill=COLOR_BOOKED)
+        draw.text((730, 34), "Booked", fill=COLOR_TEXT)
+
+        # 3. Grid Coordinates
+        grid_left = 90
+        grid_top = 130
+        grid_right = 780
+        grid_bottom = 540
+
+        cols = 7
+        col_width = (grid_right - grid_left) // cols
+
+        # Hours to display: 6 AM to 12 AM (19 blocks)
+        hours = list(range(6, 25))
+        row_height = (grid_bottom - grid_top) // len(hours)
+
+        # Draw Day Columns Header
+        days_abbr = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        for d in range(cols):
+            curr_d = start_date + timedelta(days=d)
+            day_label = f"{days_abbr[curr_d.weekday()]} {curr_d.day}"
+            x = grid_left + (d * col_width) + (col_width // 4)
+            draw.text((x, 105), day_label, fill=COLOR_TEXT)
+
+        # Draw Hour Labels & Grid Cells
+        for r, h in enumerate(hours):
+            y = grid_top + (r * row_height)
+            h_str = f"{h:02d}:00"
+            draw.text((25, y + 2), h_str, fill=COLOR_SUBTEXT)
+
+            for d in range(cols):
+                cell_x1 = grid_left + (d * col_width) + 2
+                cell_y1 = y + 1
+                cell_x2 = cell_x1 + col_width - 4
+                cell_y2 = cell_y1 + row_height - 2
+
+                status = slot_status_matrix.get((d, h), "AVAILABLE")
+                if status == "BOOKED":
+                    fill_color = COLOR_BOOKED
+                elif status == "HELD":
+                    fill_color = COLOR_HELD
+                else:
+                    fill_color = COLOR_AVAILABLE
+
+                draw.rounded_rectangle(
+                    [(cell_x1, cell_y1), (cell_x2, cell_y2)],
+                    radius=3,
+                    fill=fill_color,
+                )
+
+        # 4. Footer Note
+        draw.text(
+            (35, 560),
+            "🔒 Lock any slot instantly via WhatsApp with a ₹100 token advance. Balance payable on ground.",
+            fill=COLOR_SUBTEXT,
+        )
+
+        # Save to buffer
+        buffer = io.BytesIO()
+        img.save(buffer, format="PNG", optimize=False)
+        buffer.seek(0)
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        return buffer, elapsed_ms
