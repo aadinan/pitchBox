@@ -68,6 +68,10 @@ class Settings(BaseSettings):
         default="pitchbox_verify_token_secure",
         description="Webhook subscription handshake verification token",
     )
+    META_VERIFY_TOKEN: str = Field(
+        default="pitchbox_verify_token_secure",
+        description="Meta Webhook subscription handshake verification token",
+    )
 
     # AI & Audio Ingress Constraints
     GEMINI_API_KEY: str = Field(default="", description="Google Gemini API key for audio note transcription")

@@ -77,6 +77,27 @@ async def sample_facility(db_session: AsyncSession):
     db_session.add(pitch)
     await db_session.commit()
     await db_session.refresh(turf)
-    await db_session.refresh(pitch)
-
     return {"turf": turf, "pitch": pitch}
+
+
+@pytest_asyncio.fixture(scope="function")
+async def async_client(db_session: AsyncSession):
+    """Yields an AsyncClient bound to backend.app.main with db_session override."""
+    from httpx import AsyncClient, ASGITransport
+    from backend.app.main import app
+    from backend.app.core.database import get_db
+
+    async def override_get_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = override_get_db
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+    app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture(scope="function")
+async def client(async_client):
+    """Alias for async_client."""
+    yield async_client

@@ -1,0 +1,182 @@
+"""PitchBox Meta WhatsApp Cloud API Client and Interactive UI Message Builder.
+
+Strictly enforces Meta API payload limits:
+- Interactive List: max 10 rows per section, 24-char title cap, 72-char desc cap.
+- Interactive Button: max 3 buttons.
+"""
+from typing import List, Dict, Any, Optional
+import httpx
+
+from backend.app.core.config import settings
+
+
+class WhatsAppClient:
+    """Meta WhatsApp Cloud API Client — Interactive UI Message Builder."""
+
+    def __init__(self, token: str, phone_number_id: str):
+        self.token = token
+        self.phone_number_id = phone_number_id
+        self._base_url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+
+    async def send_message(self, payload: dict) -> dict:
+        """Sends a WhatsApp message payload via Meta Cloud API."""
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.post(
+                self._base_url,
+                json=payload,
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+            response.raise_for_status()
+            return response.json()
+
+    async def send_slot_availability_list(
+        self,
+        recipient_phone: str,
+        turf_name: str,
+        target_date_str: str,
+        open_slots: List[Dict[str, Any]],  # [{slot_id, time_label, rate_desc}]
+        day_part: str = "prime",  # morning | afternoon | prime
+    ) -> dict:
+        """Sends WhatsApp Interactive List Message with available slots.
+
+        Meta cap: max 10 rows per section.
+        Day-part labels: 🌅 Morning | ☀️ Afternoon | ⚡ Prime Evening
+        """
+        rows = [
+            {
+                "id": f"slot_{s['slot_id']}",
+                "title": s["time_label"][:24],  # Meta 24-char max
+                "description": s["rate_desc"][:72],  # Meta 72-char max
+            }
+            for s in open_slots[:10]  # Hard-cap at 10
+        ]
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": recipient_phone,
+            "type": "interactive",
+            "interactive": {
+                "type": "list",
+                "header": {"type": "text", "text": f"⚽ {turf_name} — {target_date_str}"},
+                "body": {"text": "Select a kickoff slot to lock your pitch with ₹100 advance:"},
+                "action": {
+                    "button": "View Open Slots",
+                    "sections": [{"title": f"{day_part.capitalize()} Slots", "rows": rows}],
+                },
+            },
+        }
+        return await self.send_message(payload)
+
+    async def send_dual_payment_deck(
+        self,
+        recipient_phone: str,
+        slot_id: str,
+        turf_name: str,
+        match_date_str: str,
+        kickoff_time_str: str,
+        hourly_rate: float,
+        duration_hours: int = 1,
+    ) -> dict:
+        """Sends 3-Button Dual-Payment Deck:
+        [💳 Pay ₹100 Advance] [💰 Pay Full Fee] [🔄 Change/Cancel]
+        """
+        total_fee = int(hourly_rate * duration_hours)
+        advance = 100 * duration_hours
+        balance = total_fee - advance
+        body = (
+            f"⚽ *{turf_name}*\n"
+            f"📅 {match_date_str} @ {kickoff_time_str} ({duration_hours}hr)\n\n"
+            f"• Total: ₹{total_fee:,}\n"
+            f"• Advance: *₹{advance:,}*\n"
+            f"• Balance at Ground: *₹{balance:,}*"
+        )
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": recipient_phone,
+            "type": "interactive",
+            "interactive": {
+                "type": "button",
+                "body": {"text": body},
+                "action": {
+                    "buttons": [
+                        {"type": "reply", "reply": {"id": f"pay_adv_{slot_id}", "title": f"💳 Pay ₹{advance} Advance"}},
+                        {"type": "reply", "reply": {"id": f"pay_full_{slot_id}", "title": "💰 Pay Full Fee"}},
+                        {"type": "reply", "reply": {"id": f"change_{slot_id}", "title": "🔄 Change / Cancel"}},
+                    ]
+                },
+            },
+        }
+        return await self.send_message(payload)
+
+    async def send_match_ticket(
+        self,
+        recipient_phone: str,
+        booking_ref: str,
+        turf_name: str,
+        match_date_str: str,
+        kickoff_time_str: str,
+        total_fee: float,
+        advance_paid: float,
+        balance_due: float,
+    ) -> dict:
+        """Sends branded WhatsApp Match Ticket text message."""
+        text = (
+            f"🎟️ *MATCH PASS CONFIRMED* — {booking_ref}\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"⚽ *Venue:* {turf_name}\n"
+            f"📅 *Date:* {match_date_str} @ {kickoff_time_str}\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"• Total Fee: ₹{int(total_fee):,}\n"
+            f"• Advance Paid: *₹{int(advance_paid):,}*\n"
+            f"• Balance Due at Ground: *₹{int(balance_due):,}*\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"💡 Arrive 10 mins early. Settle via Soundbox UPI at counter."
+        )
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": recipient_phone,
+            "type": "text",
+            "text": {"body": text},
+        }
+        return await self.send_message(payload)
+
+    async def send_daypart_filter_list(
+        self,
+        recipient_phone: str,
+        turf_name: str,
+        target_date_str: str,
+    ) -> dict:
+        """Sends Day-Part 3-row filter list before showing available slots."""
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": recipient_phone,
+            "type": "interactive",
+            "interactive": {
+                "type": "list",
+                "header": {"type": "text", "text": "Filter Kickoff Hours"},
+                "body": {"text": f"Select your preferred session for {turf_name} on {target_date_str}:"},
+                "action": {
+                    "button": "View Day-Parts",
+                    "sections": [{
+                        "title": "📅 Day-Part Filter",
+                        "rows": [
+                            {"id": "filter_morning", "title": "🌅 Morning", "description": "06:00 AM – 12:00 PM"},
+                            {"id": "filter_afternoon", "title": "☀️ Afternoon", "description": "12:00 PM – 06:00 PM"},
+                            {"id": "filter_prime", "title": "⚡ Prime Evening", "description": "06:00 PM – 03:00 AM"},
+                        ],
+                    }],
+                },
+            },
+        }
+        return await self.send_message(payload)
+
+
+def get_whatsapp_client() -> WhatsAppClient:
+    """Factory function returning a configured WhatsAppClient instance."""
+    return WhatsAppClient(
+        token=settings.META_WHATSAPP_TOKEN,
+        phone_number_id=settings.META_PHONE_ID,
+    )
