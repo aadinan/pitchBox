@@ -15,34 +15,7 @@ from backend.app.core.config import settings
 from backend.app.core.database import get_db
 from backend.app.core.security import verify_meta_signature
 
-try:
-    from server.services.jev_triage import JevTriageEngine, IntentEnum
-except ImportError:
-    from enum import Enum
-
-    class IntentEnum(str, Enum):
-        BUTTON_CLICK = "BUTTON_CLICK"
-        LIST_SELECTION = "LIST_SELECTION"
-        NEW_BOOKING = "NEW_BOOKING"
-        SLOT_QUERY = "SLOT_QUERY"
-        CANCEL_REQUEST = "CANCEL_REQUEST"
-        FAQ_RULES = "FAQ_RULES"
-        DISCOUNT_ATTEMPT = "DISCOUNT_ATTEMPT"
-        AGENT_HANDOFF = "AGENT_HANDOFF"
-        UNKNOWN = "UNKNOWN"
-
-    class JevTriageEngine:
-        @classmethod
-        def classify_interactive(cls, interactive_type: str, item_id: str):
-            if interactive_type == "button_reply":
-                return IntentEnum.BUTTON_CLICK, {"button_id": item_id}
-            elif interactive_type == "list_reply":
-                return IntentEnum.LIST_SELECTION, {"list_id": item_id}
-            return IntentEnum.UNKNOWN, {}
-
-        @classmethod
-        def classify_text(cls, text: str):
-            return IntentEnum.NEW_BOOKING, None
+from backend.app.services.jev_triage import JevTriageEngine, IntentEnum
 
 
 logger = logging.getLogger("pitchbox.whatsapp")

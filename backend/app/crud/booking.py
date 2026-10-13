@@ -5,7 +5,7 @@ and atomic conditional updates, with canonical hold expiration logic.
 """
 import uuid
 from datetime import datetime, timezone, timedelta
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 from sqlalchemy import select, update, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.core.config import settings
@@ -18,6 +18,7 @@ from backend.app.models.base import (
 from backend.app.models.slot import Slot
 from backend.app.models.booking import Booking
 from backend.app.models.payment import Payment
+from backend.app.models.voucher import CreditVoucher
 from backend.app.models.ledger import (
     TurfEscrowLedger,
     AutoOffsetLedger,
@@ -453,3 +454,215 @@ async def confirm_booking(
     await session.commit()
     await session.refresh(booking)
     return booking
+
+
+async def handle_late_webhook(
+    session: AsyncSession,
+    turf_id: uuid.UUID,
+    customer_phone: str,
+    advance_amount: float = 100.00,
+    duration_hours: int = 1,
+) -> CreditVoucher:
+    """Issues a 'Golden Match Pass' (30-day net advance store credit voucher)
+    when a payment arrives after the hold expired and the slot was taken.
+    PitchBox retains ₹20 platform fee; net ₹80/hr is credited as voucher.
+    """
+    now = datetime.now(timezone.utc)
+    net_voucher_amount = max(0.00, advance_amount - (20.00 * duration_hours))
+
+    voucher = CreditVoucher(
+        turf_id=turf_id,
+        customer_phone=customer_phone,
+        amount=net_voucher_amount,
+        status="ACTIVE",
+        expires_at=now + timedelta(days=30),
+        created_at=now,
+    )
+    session.add(voucher)
+    await session.commit()
+    await session.refresh(voucher)
+    return voucher
+
+
+async def execute_tiered_cancellation(
+    session: AsyncSession,
+    booking_id: uuid.UUID,
+    current_time: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Applies the canonical 3-tier cancellation policy:
+    - > 24 hours: Full net advance (₹80/hr) as 30-day voucher. Slot freed.
+    - 12 - 24 hours: 50% net credit (₹40/hr) as 30-day voucher; ₹40 to owner balance. Slot freed.
+    - < 12 hours: 0% refund. Advance forfeited to owner. Slot freed + Flash Fill flag.
+    """
+    if not current_time:
+        current_time = datetime.now(timezone.utc)
+
+    stmt = (
+        select(Booking, Slot)
+        .join(Slot, Booking.slot_id == Slot.id)
+        .where(Booking.id == booking_id)
+        .with_for_update()
+    )
+    result = await session.execute(stmt)
+    row = result.first()
+
+    if not row:
+        raise SlotStateError(f"Booking {booking_id} not found.")
+
+    booking, slot = row
+    hours_to_kickoff = (slot.start_time - current_time).total_seconds() / 3600.0
+    advance_paid = float(booking.advance_paid)
+
+    # Calculate duration
+    duration_hours = max(1, int((slot.end_time - slot.start_time).total_seconds() / 3600.0))
+    net_advance = max(0.00, advance_paid - (20.00 * duration_hours))
+
+    # Tier 1: > 24 Hours
+    if hours_to_kickoff > 24.0:
+        voucher = CreditVoucher(
+            turf_id=slot.turf_id,
+            customer_phone=booking.customer_phone,
+            amount=net_advance,
+            status="ACTIVE",
+            expires_at=current_time + timedelta(days=30),
+            created_at=current_time,
+        )
+        session.add(voucher)
+        slot.status = SlotStatus.AVAILABLE.value
+        slot.locked_by_user_id = None
+        slot.hold_expires_at = None
+        slot.updated_at = current_time
+        booking.checkin_status = "CANCELLED"
+        booking.updated_at = current_time
+        await session.commit()
+        return {
+            "tier": 1,
+            "status": "VOUCHER_ISSUED",
+            "voucher_amount": net_advance,
+            "voucher_days": 30,
+            "platform_retained": 20.00 * duration_hours,
+        }
+
+    # Tier 2: 12 - 24 Hours
+    elif 12.0 <= hours_to_kickoff <= 24.0:
+        half_net = round(net_advance * 0.5, 2)
+        voucher = CreditVoucher(
+            turf_id=slot.turf_id,
+            customer_phone=booking.customer_phone,
+            amount=half_net,
+            status="ACTIVE",
+            expires_at=current_time + timedelta(days=30),
+            created_at=current_time,
+        )
+        session.add(voucher)
+        slot.status = SlotStatus.AVAILABLE.value
+        slot.locked_by_user_id = None
+        slot.hold_expires_at = None
+        slot.updated_at = current_time
+        booking.checkin_status = "CANCELLED"
+        booking.updated_at = current_time
+
+        # Credit owner share in TurfBalance
+        bal_stmt = select(TurfBalance).where(TurfBalance.turf_id == slot.turf_id).with_for_update()
+        bal_result = await session.execute(bal_stmt)
+        turf_bal = bal_result.scalar_one_or_none()
+        if turf_bal:
+            turf_bal.balance = float(turf_bal.balance) + half_net
+            turf_bal.updated_at = current_time
+
+        await session.commit()
+        return {
+            "tier": 2,
+            "status": "PARTIAL_VOUCHER_ISSUED",
+            "voucher_amount": half_net,
+            "owner_credited": half_net,
+            "platform_retained": 20.00 * duration_hours,
+        }
+
+    # Tier 3: < 12 Hours
+    else:
+        slot.status = SlotStatus.AVAILABLE.value
+        slot.locked_by_user_id = None
+        slot.hold_expires_at = None
+        slot.updated_at = current_time
+        booking.checkin_status = "FORFEITED"
+        booking.updated_at = current_time
+
+        # Forfeit net advance to owner
+        bal_stmt = select(TurfBalance).where(TurfBalance.turf_id == slot.turf_id).with_for_update()
+        bal_result = await session.execute(bal_stmt)
+        turf_bal = bal_result.scalar_one_or_none()
+        if turf_bal:
+            turf_bal.balance = float(turf_bal.balance) + net_advance
+            turf_bal.updated_at = current_time
+
+        await session.commit()
+        return {
+            "tier": 3,
+            "status": "FORFEITED_TO_OWNER",
+            "voucher_amount": 0.00,
+            "owner_credited": net_advance,
+            "platform_retained": 20.00 * duration_hours,
+            "flash_fill_eligible": True,
+        }
+
+
+async def caretaker_checkin_match(
+    session: AsyncSession,
+    booking_id: uuid.UUID,
+) -> Booking:
+    """Caretaker taps [⚽ On Ground] at T0, transitioning slot to IN_PLAY."""
+    now = datetime.now(timezone.utc)
+    stmt = (
+        select(Booking, Slot)
+        .join(Slot, Booking.slot_id == Slot.id)
+        .where(Booking.id == booking_id)
+        .with_for_update()
+    )
+    result = await session.execute(stmt)
+    row = result.first()
+    if not row:
+        raise SlotStateError(f"Booking {booking_id} not found.")
+
+    booking, slot = row
+    slot.status = SlotStatus.IN_PLAY.value
+    booking.checkin_status = CheckinStatus.ON_GROUND.value
+    booking.checkin_at = now
+    slot.updated_at = now
+    booking.updated_at = now
+
+    await session.commit()
+    await session.refresh(booking)
+    return booking
+
+
+async def caretaker_settle_match(
+    session: AsyncSession,
+    booking_id: uuid.UUID,
+    payment_mode: str,  # UPI_SOUNDBOX or CASH
+    settled_amount: float,
+) -> Booking:
+    """Caretaker confirms post-match balance settlement."""
+    now = datetime.now(timezone.utc)
+    stmt = (
+        select(Booking, Slot)
+        .join(Slot, Booking.slot_id == Slot.id)
+        .where(Booking.id == booking_id)
+        .with_for_update()
+    )
+    result = await session.execute(stmt)
+    row = result.first()
+    if not row:
+        raise SlotStateError(f"Booking {booking_id} not found.")
+
+    booking, slot = row
+    slot.status = SlotStatus.COMPLETED.value
+    booking.settled_at = now
+    booking.payment_mode = payment_mode
+    slot.updated_at = now
+    booking.updated_at = now
+
+    await session.commit()
+    await session.refresh(booking)
+    return booking
+
