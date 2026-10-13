@@ -50,6 +50,12 @@ class WhatsAppClient:
             }
             for s in open_slots[:10]  # Hard-cap at 10
         ]
+        day_part_label_map = {
+            "morning": "🌅 Morning",
+            "afternoon": "☀️ Afternoon",
+            "prime": "⚡ Prime Evening",
+        }
+        section_title = day_part_label_map.get(day_part.lower(), f"{day_part.capitalize()} Slots")
         payload = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
@@ -61,7 +67,7 @@ class WhatsAppClient:
                 "body": {"text": "Select a kickoff slot to lock your pitch with ₹100 advance:"},
                 "action": {
                     "button": "View Open Slots",
-                    "sections": [{"title": f"{day_part.capitalize()} Slots", "rows": rows}],
+                    "sections": [{"title": section_title, "rows": rows}],
                 },
             },
         }

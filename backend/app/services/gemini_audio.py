@@ -152,9 +152,14 @@ class GeminiAudioParser:
                 )
 
             return parsed
-        except (json.JSONDecodeError, KeyError, ValueError) as e:
+        except ParseConfidenceError:
+            raise
+        except (json.JSONDecodeError, KeyError, ValueError, TypeError) as e:
             logger.error("Failed to parse Gemini audio response: %s", e)
             raise ParseConfidenceError("Malformed response from Gemini model.")
+        except Exception as e:
+            logger.error("Unexpected error in Gemini audio parser: %s", e)
+            raise ParseConfidenceError(f"Gemini processing error: {e}")
 
 
 def get_audio_parser() -> GeminiAudioParser:

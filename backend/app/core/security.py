@@ -34,6 +34,9 @@ def verify_meta_signature(
         return False
     
     expected_hash = parts[1].strip()
+    if not expected_hash:
+        return False
+
     computed_hash = hmac.new(
         key=app_secret.encode("utf-8"),
         msg=raw_body,
@@ -52,13 +55,20 @@ def verify_payment_signature(
     if not signature_header or not webhook_secret:
         return False
     
+    sig = signature_header.strip()
+    if sig.startswith("sha256="):
+        sig = sig.split("=", 1)[1].strip()
+        
+    if not sig:
+        return False
+
     computed_hash = hmac.new(
         key=webhook_secret.encode("utf-8"),
         msg=raw_body,
         digestmod=hashlib.sha256
     ).hexdigest()
     
-    return hmac.compare_digest(signature_header.strip(), computed_hash)
+    return hmac.compare_digest(sig, computed_hash)
 
 
 # Alias for backward-compatibility if referenced

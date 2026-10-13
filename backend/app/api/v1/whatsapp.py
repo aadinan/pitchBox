@@ -33,12 +33,26 @@ async def dispatch_whatsapp_event(payload: dict, session: Optional[AsyncSession]
     5. Logs all events with logger.info()
     """
     entries = payload.get("entry", [])
+    if not isinstance(entries, list):
+        return
     for entry in entries:
+        if not isinstance(entry, dict):
+            continue
         changes = entry.get("changes", [])
+        if not isinstance(changes, list):
+            continue
         for change in changes:
+            if not isinstance(change, dict):
+                continue
             value = change.get("value", {})
+            if not isinstance(value, dict):
+                continue
             messages = value.get("messages", [])
+            if not isinstance(messages, list):
+                continue
             for msg in messages:
+                if not isinstance(msg, dict):
+                    continue
                 msg_id = msg.get("id", "unknown_id")
                 sender = msg.get("from", "unknown_sender")
                 msg_type = msg.get("type", "")
@@ -125,8 +139,8 @@ async def verify_webhook_handshake(
 
     Returns hub.challenge when hub.mode == 'subscribe' and hub.verify_token matches.
     """
-    valid_token = getattr(settings, "META_VERIFY_TOKEN", None) or settings.META_WEBHOOK_VERIFY_TOKEN
-    if hub_mode == "subscribe" and hub_verify_token == valid_token:
+    valid_token = getattr(settings, "META_VERIFY_TOKEN", None) or getattr(settings, "META_WEBHOOK_VERIFY_TOKEN", None)
+    if hub_mode == "subscribe" and hub_verify_token and valid_token and hub_verify_token == valid_token:
         return hub_challenge or ""
     raise HTTPException(status_code=403, detail="Verification token mismatch")
 
@@ -137,7 +151,6 @@ async def receive_whatsapp_event(
     request: Request,
     background_tasks: BackgroundTasks,
     x_hub_signature_256: Optional[str] = Header(None, alias="X-Hub-Signature-256"),
-    session: AsyncSession = Depends(get_db),
 ):
     """Inbound WhatsApp Event — < 20ms ACK SLA.
 
@@ -152,9 +165,11 @@ async def receive_whatsapp_event(
 
     try:
         payload = await request.json()
+        if not isinstance(payload, dict):
+            raise ValueError("Payload must be a JSON object")
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
     # Offload async — return 200 immediately
-    background_tasks.add_task(dispatch_whatsapp_event, payload, session)
+    background_tasks.add_task(dispatch_whatsapp_event, payload)
     return {"status": "ok", "ack": True}

@@ -314,3 +314,130 @@ async def test_whatsapp_client_slot_list_cap_at_10_rows():
     assert len(sections) == 1
     rows = sections[0]["rows"]
     assert len(rows) == 10  # Must be hard-capped at 10
+
+
+def test_security_verify_payment_signature_valid():
+    """Unit test verify_payment_signature with valid HMAC and optional sha256= prefix."""
+    raw_body = b'{"payment_id":"pay_123","status":"captured"}'
+    secret = "secret_payment_webhook_456"
+    digest = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+
+    assert verify_payment_signature(raw_body, digest, secret) is True
+    assert verify_payment_signature(raw_body, f"sha256={digest}", secret) is True
+
+
+def test_security_verify_payment_signature_tampered():
+    """Unit test verify_payment_signature with tampered body or invalid inputs."""
+    raw_body = b'{"payment_id":"pay_123","status":"captured"}'
+    tampered = b'{"payment_id":"pay_123","status":"failed"}'
+    secret = "secret_payment_webhook_456"
+    digest = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+
+    assert verify_payment_signature(tampered, digest, secret) is False
+    assert verify_payment_signature(raw_body, None, secret) is False
+    assert verify_payment_signature(raw_body, "", secret) is False
+    assert verify_payment_signature(raw_body, digest, "") is False
+
+
+@pytest.mark.asyncio
+async def test_audio_parser_low_confidence_raises_error():
+    """Parser raises ParseConfidenceError when Gemini returns confidence < 0.70."""
+    parser = GeminiAudioParser(api_key="mock_key")
+    mock_resp = MagicMock()
+    mock_resp.text = '{"sport": "football", "pitch_type": "7s", "date": "2026-10-15", "start_time": "20:00", "duration_minutes": 60, "confidence_score": 0.45}'
+    parser.client = MagicMock()
+    parser.client.models.generate_content = MagicMock(return_value=mock_resp)
+
+    buffer = io.BytesIO(b"fake_noisy_audio")
+    with pytest.raises(ParseConfidenceError) as exc_info:
+        await parser.parse_booking_intent(buffer)
+    assert "confidence too low" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_audio_parser_valid_intent_parsing():
+    """Parser parses valid JSON into ParsedBookingIntent."""
+    parser = GeminiAudioParser(api_key="mock_key")
+    mock_resp = MagicMock()
+    mock_resp.text = '{"sport": "cricket", "pitch_type": "box", "date": "2026-10-16", "start_time": "18:00", "duration_minutes": 90, "confidence_score": 0.92}'
+    parser.client = MagicMock()
+    parser.client.models.generate_content = MagicMock(return_value=mock_resp)
+
+    buffer = io.BytesIO(b"fake_clear_audio")
+    result = await parser.parse_booking_intent(buffer)
+    assert isinstance(result, ParsedBookingIntent)
+    assert result.sport == "cricket"
+    assert result.pitch_type == "box"
+    assert result.date == "2026-10-16"
+    assert result.start_time == "18:00"
+    assert result.duration_minutes == 90
+    assert result.confidence_score == 0.92
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_client_match_ticket():
+    """send_match_ticket constructs branded text message."""
+    client = WhatsAppClient(token="mock_token", phone_number_id="123456789")
+    mock_send = AsyncMock(return_value={"status": "sent"})
+    client.send_message = mock_send
+
+    await client.send_match_ticket(
+        recipient_phone="919876543210",
+        booking_ref="PB-2026-001",
+        turf_name="Apex Arena",
+        match_date_str="2026-10-15",
+        kickoff_time_str="20:00",
+        total_fee=2400.0,
+        advance_paid=200.0,
+        balance_due=2200.0,
+    )
+    mock_send.assert_called_once()
+    payload = mock_send.call_args[0][0]
+    assert payload["type"] == "text"
+    assert "PB-2026-001" in payload["text"]["body"]
+    assert "₹2,400" in payload["text"]["body"]
+    assert "₹200" in payload["text"]["body"]
+    assert "₹2,200" in payload["text"]["body"]
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_client_daypart_filter_list():
+    """send_daypart_filter_list constructs interactive list with 3 filter rows."""
+    client = WhatsAppClient(token="mock_token", phone_number_id="123456789")
+    mock_send = AsyncMock(return_value={"status": "sent"})
+    client.send_message = mock_send
+
+    await client.send_daypart_filter_list(
+        recipient_phone="919876543210",
+        turf_name="Apex Arena",
+        target_date_str="2026-10-15",
+    )
+    mock_send.assert_called_once()
+    payload = mock_send.call_args[0][0]
+    assert payload["type"] == "interactive"
+    assert payload["interactive"]["type"] == "list"
+    rows = payload["interactive"]["action"]["sections"][0]["rows"]
+    assert len(rows) == 3
+    assert rows[0]["id"] == "filter_morning"
+    assert rows[1]["id"] == "filter_afternoon"
+    assert rows[2]["id"] == "filter_prime"
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_client_daypart_labels():
+    """send_slot_availability_list uses emoji day-part labels."""
+    client = WhatsAppClient(token="mock_token", phone_number_id="123456789")
+    mock_send = AsyncMock(return_value={"status": "sent"})
+    client.send_message = mock_send
+
+    slots = [{"slot_id": "1", "time_label": "07:00 - 08:00", "rate_desc": "Standard ₹800"}]
+    await client.send_slot_availability_list(
+        recipient_phone="919876543210",
+        turf_name="Apex Arena",
+        target_date_str="2026-10-15",
+        open_slots=slots,
+        day_part="morning",
+    )
+    payload = mock_send.call_args[0][0]
+    section_title = payload["interactive"]["action"]["sections"][0]["title"]
+    assert section_title == "🌅 Morning"
