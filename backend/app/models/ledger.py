@@ -21,6 +21,7 @@ class TurfBalance(Base):
     )
     balance: Mapped[float] = mapped_column(Numeric(10, 2), default=0.00)
     platform_dues: Mapped[float] = mapped_column(Numeric(10, 2), default=0.00)
+    platform_revenue: Mapped[float] = mapped_column(Numeric(10, 2), default=0.00)
     total_withdrawn: Mapped[float] = mapped_column(Numeric(10, 2), default=0.00)
     last_payout_at: Mapped[Optional[datetime]] = mapped_column(TZDateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

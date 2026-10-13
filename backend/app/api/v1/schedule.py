@@ -22,6 +22,7 @@ router = APIRouter(prefix="/schedule", tags=["Schedule Grid"])
 
 
 @router.get("/grid/{turf_id}", response_class=Response)
+@router.get("/{turf_id}", response_class=Response)
 async def get_schedule_grid_image(
     turf_id: uuid.UUID,
     pitch_id: Optional[uuid.UUID] = Query(None, description="Optional pitch UUID to scope grid"),

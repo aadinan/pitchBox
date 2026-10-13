@@ -59,6 +59,23 @@ class Settings(BaseSettings):
         default=8000,
         description="Venue owner share per hour booked (₹80 = 8000 paise)",
     )
+    PAYMENT_GATEWAY_WEBHOOK_SECRET: str = Field(
+        default="test_payment_secret_123",
+        validation_alias=AliasChoices("PAYMENT_GATEWAY_WEBHOOK_SECRET", "PAYMENT_WEBHOOK_SECRET"),
+        description="Secret key for verifying payment gateway HMAC-SHA256 signatures",
+    )
+    PAYMENT_WEBHOOK_SECRET: str = Field(
+        default="test_payment_secret_123",
+        description="Secret key for verifying payment gateway HMAC-SHA256 signatures",
+    )
+    UPI_VPA: str = Field(
+        default="pitchbox.venue@icici",
+        description="Default UPI Virtual Payment Address",
+    )
+    UPI_PAYEE_NAME: str = Field(
+        default="PitchBox Turf",
+        description="Default UPI Merchant / Payee Name",
+    )
 
     # WhatsApp Cloud API & Security
     META_WHATSAPP_TOKEN: str = Field(

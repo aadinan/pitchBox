@@ -404,7 +404,15 @@ async def confirm_booking(
     session.add(payment)
 
     # 4. Financial Ledger Invariants
-    platform_fee = settings.PLATFORM_FEE_PAISE / 100.0  # ₹20.00
+    hours = 1
+    if slot.start_time and slot.end_time:
+        diff_hours = (slot.end_time - slot.start_time).total_seconds() / 3600.0
+        if diff_hours > 0:
+            hours = max(1, int(round(diff_hours)))
+    elif actual_advance >= 100.0 and not is_full_payment:
+        hours = max(1, int(round(actual_advance / 100.0)))
+
+    platform_fee = (settings.PLATFORM_FEE_PAISE / 100.0) * hours  # ₹20.00 * hours
     owner_share = max(0.00, actual_advance - platform_fee)
 
     if is_full_payment:
@@ -439,12 +447,14 @@ async def confirm_booking(
             turf_bal.platform_dues = float(turf_bal.platform_dues) + platform_fee
         else:
             turf_bal.balance = float(turf_bal.balance) + owner_share
+            turf_bal.platform_revenue = float(getattr(turf_bal, "platform_revenue", 0.0) or 0.0) + platform_fee
         turf_bal.updated_at = now
     else:
         turf_bal = TurfBalance(
             turf_id=slot.turf_id,
             balance=0.00 if is_full_payment else owner_share,
             platform_dues=platform_fee if is_full_payment else 0.00,
+            platform_revenue=0.00 if is_full_payment else platform_fee,
             total_withdrawn=0.00,
             created_at=now,
             updated_at=now,
@@ -462,8 +472,9 @@ async def handle_late_webhook(
     customer_phone: str,
     advance_amount: float = 100.00,
     duration_hours: int = 1,
+    validity_days: int = 90,
 ) -> CreditVoucher:
-    """Issues a 'Golden Match Pass' (30-day net advance store credit voucher)
+    """Issues a 'Golden Match Pass' store credit voucher
     when a payment arrives after the hold expired and the slot was taken.
     PitchBox retains ₹20 platform fee; net ₹80/hr is credited as voucher.
     """
@@ -475,7 +486,7 @@ async def handle_late_webhook(
         customer_phone=customer_phone,
         amount=net_voucher_amount,
         status="ACTIVE",
-        expires_at=now + timedelta(days=30),
+        expires_at=now + timedelta(days=validity_days),
         created_at=now,
     )
     session.add(voucher)
