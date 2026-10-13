@@ -40,6 +40,18 @@ async def test_meta_get_handshake_valid_token(async_client):
 
 
 @pytest.mark.asyncio
+async def test_meta_get_handshake_alias_route(async_client):
+    """GET /webhook/whatsapp with valid token returns challenge code."""
+    token = settings.META_VERIFY_TOKEN
+    challenge = "test_challenge_alias_123"
+    response = await async_client.get(
+        f"/webhook/whatsapp?hub.mode=subscribe&hub.verify_token={token}&hub.challenge={challenge}"
+    )
+    assert response.status_code == 200
+    assert response.text == challenge
+
+
+@pytest.mark.asyncio
 async def test_meta_get_handshake_invalid_token(async_client):
     """GET /api/v1/whatsapp with wrong token returns 403 Forbidden."""
     response = await async_client.get(

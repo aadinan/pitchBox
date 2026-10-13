@@ -5,7 +5,7 @@ enforcing type safety and default connection parameters for PostgreSQL 16
 over local Unix domain socket with test overrides.
 """
 from typing import Optional
-from pydantic import Field
+from pydantic import Field, AliasChoices
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -61,17 +61,37 @@ class Settings(BaseSettings):
     )
 
     # WhatsApp Cloud API & Security
-    META_WHATSAPP_TOKEN: str = Field(default="", description="Meta WhatsApp Cloud API Bearer Token")
-    META_PHONE_ID: str = Field(default="", description="WhatsApp Business Phone Number ID")
+    META_WHATSAPP_TOKEN: str = Field(
+        default="",
+        validation_alias=AliasChoices("META_WHATSAPP_TOKEN", "WHATSAPP_ACCESS_TOKEN"),
+        description="Meta WhatsApp Cloud API Bearer Token",
+    )
+    META_PHONE_ID: str = Field(
+        default="",
+        validation_alias=AliasChoices("META_PHONE_ID", "META_PHONE_NUMBER_ID", "WHATSAPP_PHONE_NUMBER_ID"),
+        description="WhatsApp Business Phone Number ID",
+    )
     META_APP_SECRET: str = Field(default="", description="Meta App Secret for HMAC-SHA256 signature verification")
     META_WEBHOOK_VERIFY_TOKEN: str = Field(
         default="pitchbox_verify_token_secure",
+        validation_alias=AliasChoices("META_WEBHOOK_VERIFY_TOKEN", "META_VERIFY_TOKEN", "WHATSAPP_VERIFY_TOKEN"),
         description="Webhook subscription handshake verification token",
     )
     META_VERIFY_TOKEN: str = Field(
         default="pitchbox_verify_token_secure",
+        validation_alias=AliasChoices("META_VERIFY_TOKEN", "META_WEBHOOK_VERIFY_TOKEN", "WHATSAPP_VERIFY_TOKEN"),
         description="Meta Webhook subscription handshake verification token",
     )
+
+    @property
+    def WHATSAPP_ACCESS_TOKEN(self) -> str:
+        """Alias for META_WHATSAPP_TOKEN."""
+        return self.META_WHATSAPP_TOKEN
+
+    @property
+    def META_PHONE_NUMBER_ID(self) -> str:
+        """Alias for META_PHONE_ID."""
+        return self.META_PHONE_ID
 
     # AI & Audio Ingress Constraints
     GEMINI_API_KEY: str = Field(default="", description="Google Gemini API key for audio note transcription")

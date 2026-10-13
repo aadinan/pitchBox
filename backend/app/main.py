@@ -32,6 +32,7 @@ app.add_middleware(
 )
 
 app.include_router(whatsapp_router, prefix="/api/v1/whatsapp", tags=["WhatsApp Webhook"])
+app.include_router(whatsapp_router, prefix="/webhook/whatsapp", tags=["WhatsApp Webhook"])
 
 
 @app.get("/health")

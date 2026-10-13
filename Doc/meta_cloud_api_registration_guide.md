@@ -133,9 +133,17 @@ Your backend server needs to listen for inbound messages and delivery receipts.
 
 ### 1. Set Up the Endpoint
 
-Your server must expose a public HTTPS URL (e.g., via Cloudflare, Nginx, or an ngrok tunnel during development):
+Your server must expose a public HTTPS URL (e.g., via Cloudflare Quick Tunnel during development, or Nginx / Caddy in production):
 
-* **Endpoint URL:** `https://api.yourdomain.com/webhook/whatsapp`
+* **Canonical Webhook URL:** `https://<your-domain-or-subdomain>/api/v1/whatsapp`
+* **Alternative / Legacy Alias URL:** `https://<your-domain-or-subdomain>/webhook/whatsapp`
+
+#### Local Development via Free Cloudflare Quick Tunnel (trycloudflare.com)
+Launch an instant outbound TLS tunnel directly to your local FastAPI backend:
+```powershell
+& "C:\Program Files (x86)\cloudflared\cloudflared.exe" tunnel --edge-ip-version 4 --protocol http2 --url http://localhost:8000
+```
+This generates a live public HTTPS address (e.g., `https://los-walls-conviction-definitely.trycloudflare.com`).
 
 ### 2. Verify Webhook with Meta
 
@@ -145,11 +153,10 @@ Your server must expose a public HTTPS URL (e.g., via Cloudflare, Nginx, or an n
 
 3. Enter:
 
-   * **Callback URL:** `https://api.yourdomain.com/webhook/whatsapp`
+   * **Callback URL:** `https://<your-tunnel-subdomain>.trycloudflare.com/api/v1/whatsapp`
+   * **Verify Token:** `pitchbox_verify_token_secure` (or the custom string configured in your `.env`).
 
-   * **Verify Token:** A custom secret string defined by you (e.g., `pitchbox_secure_token_99`).
-
-4. Click **Verify and Save**. (Meta sends an instant `GET` request with challenge parameters; your server must return the challenge integer to verify).
+4. Click **Verify and Save**. Meta sends an instant `GET` request with challenge parameters (`hub.mode`, `hub.verify_token`, `hub.challenge`); your FastAPI server validates the token and returns the challenge string (HTTP 200).
 
 5. Under **Webhook Fields**, click **Manage** and subscribe to:
 
@@ -157,20 +164,32 @@ Your server must expose a public HTTPS URL (e.g., via Cloudflare, Nginx, or an n
 
 ## 5. Environment Variables Configuration
 
-Add these values into your backend environment file:
+Store all credentials securely in your root `.env` file (which is tracked in `.gitignore` to prevent credential leakage). PitchBox supports standard and alias names out of the box:
 
-```
+```bash
+# ==============================================================================
 # Meta WhatsApp Cloud API Credentials
-META_API_VERSION="v20.0"
-WHATSAPP_PHONE_NUMBER_ID="YOUR_PERMANENT_PHONE_NUMBER_ID"
-WHATSAPP_WABA_ID="YOUR_WHATSAPP_BUSINESS_ACCOUNT_ID"
-WHATSAPP_ACCESS_TOKEN="EAAxxxxxx...PERMANENT_SYSTEM_USER_TOKEN"
-WHATSAPP_VERIFY_TOKEN="pitchbox_secure_token_99"
+# ==============================================================================
+# Permanent System User Token generated from Meta Business Settings
+META_WHATSAPP_TOKEN="EAAMVMkXCLFgBSlXAV..."
+WHATSAPP_ACCESS_TOKEN="EAAMVMkXCLFgBSlXAV..."
 
-# Webhook Base URL
-BASE_WEBHOOK_URL="https://api.yourdomain.com"
+# Dedicated WhatsApp Business Phone Number ID (from Step 4)
+META_PHONE_ID="1367695476429114"
+META_PHONE_NUMBER_ID="1367695476429114"
+WHATSAPP_PHONE_NUMBER_ID="1367695476429114"
 
+# Meta App Secret (from App Dashboard -> App Settings -> Basic) for HMAC-SHA256 signature verification
+META_APP_SECRET="sample_meta_secret_for_hmac_256"
 
+# Webhook Verification Handshake Token (matches Meta Dashboard Webhook Configuration)
+META_VERIFY_TOKEN="pitchbox_verify_token_secure"
+META_WEBHOOK_VERIFY_TOKEN="pitchbox_verify_token_secure"
+WHATSAPP_VERIFY_TOKEN="pitchbox_verify_token_secure"
+
+# Server Host & Port
+HOST="0.0.0.0"
+PORT=8000
 ```
 
 ## 6. Business Verification (Indian Entities)
