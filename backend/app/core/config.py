@@ -1,0 +1,88 @@
+"""PitchBox Core Configuration Module.
+
+Manages application settings loaded from environment variables and .env files,
+enforcing type safety and default connection parameters for PostgreSQL 16
+over local Unix domain socket with test overrides.
+"""
+from typing import Optional
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application Settings for PitchBox Backend."""
+
+    # Server & Environment
+    ENVIRONMENT: str = Field(
+        default="development",
+        description="Operating environment: development, test, or production",
+    )
+    PORT: int = Field(default=8000, description="Service listening port")
+    HOST: str = Field(default="0.0.0.0", description="Service bind interface")
+
+    # Database Configuration
+    # Canonical PostgreSQL 16 on local Unix domain socket (/var/run/postgresql)
+    DATABASE_URL: str = Field(
+        default="postgresql+asyncpg://pitchbox_user@/pitchbox_db?host=/var/run/postgresql",
+        description="Async database connection URL",
+    )
+    TEST_DATABASE_URL: str = Field(
+        default="sqlite+aiosqlite:///:memory:",
+        description="Fallback in-memory SQLite connection URL for test suites",
+    )
+    DB_POOL_SIZE: int = Field(default=10, description="SQLAlchemy connection pool size")
+    DB_MAX_OVERFLOW: int = Field(default=5, description="Maximum overflow connections")
+    DB_POOL_TIMEOUT: float = Field(default=30.0, description="Pool timeout in seconds")
+    DB_POOL_RECYCLE: int = Field(default=1800, description="Connection recycle interval in seconds")
+
+    # Slot FSM & Reservation Parameters
+    # Standard 10-minute (600s) atomic hold expiration ceiling
+    HOLD_DURATION_MINUTES: int = Field(
+        default=10,
+        description="Hold duration window in minutes before automatic release",
+    )
+    CANONICAL_HOLD_SECONDS: int = Field(
+        default=600,
+        description="Canonical duration in seconds for slot hold expiration (600s / 10m)",
+    )
+
+    # FinTech & Token Parameters
+    ADVANCE_TOKEN_PAISE: int = Field(
+        default=10000,
+        description="Linear micro-advance token per hour booked (₹100 = 10000 paise)",
+    )
+    PLATFORM_FEE_PAISE: int = Field(
+        default=2000,
+        description="PitchBox platform fee per hour booked (₹20 = 2000 paise)",
+    )
+    OWNER_SHARE_PAISE: int = Field(
+        default=8000,
+        description="Venue owner share per hour booked (₹80 = 8000 paise)",
+    )
+
+    # WhatsApp Cloud API & Security
+    META_WHATSAPP_TOKEN: str = Field(default="", description="Meta WhatsApp Cloud API Bearer Token")
+    META_PHONE_ID: str = Field(default="", description="WhatsApp Business Phone Number ID")
+    META_APP_SECRET: str = Field(default="", description="Meta App Secret for HMAC-SHA256 signature verification")
+    META_WEBHOOK_VERIFY_TOKEN: str = Field(
+        default="pitchbox_verify_token_secure",
+        description="Webhook subscription handshake verification token",
+    )
+
+    # AI & Audio Ingress Constraints
+    GEMINI_API_KEY: str = Field(default="", description="Google Gemini API key for audio note transcription")
+    VOICE_MAX_SECONDS: int = Field(default=20, description="Max audio note duration in seconds")
+    VOICE_MAX_BYTES: int = Field(default=204800, description="Max audio note byte cap (200 KB)")
+
+    # Offsite Backups
+    R2_BUCKET_NAME: str = Field(default="pitchbox-backups", description="Cloudflare R2 backup bucket name")
+    R2_ENDPOINT_URL: Optional[str] = Field(default=None, description="Cloudflare R2 S3 API endpoint URL")
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+
+settings = Settings()

@@ -1,0 +1,69 @@
+"""Booking Entity Model."""
+import uuid
+from datetime import datetime, timezone
+from typing import Optional, List, TYPE_CHECKING
+from sqlalchemy import String, Numeric, ForeignKey
+from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
+from backend.app.models.base import Base, GUID, TZDateTime, CheckinStatus
+
+if TYPE_CHECKING:
+    from backend.app.models.turf import Turf
+    from backend.app.models.pitch import Pitch
+    from backend.app.models.slot import Slot
+    from backend.app.models.payment import Payment
+    from backend.app.models.ledger import TurfEscrowLedger, AutoOffsetLedger
+
+
+class Booking(Base):
+    """Customer Match Reservation Record."""
+    __tablename__ = "bookings"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID, primary_key=True, default=uuid.uuid4)
+    booking_ref: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
+    turf_id: Mapped[uuid.UUID] = mapped_column(
+        GUID, ForeignKey("turfs.id", ondelete="RESTRICT"), nullable=False
+    )
+    pitch_id: Mapped[uuid.UUID] = mapped_column(
+        GUID, ForeignKey("pitches.id", ondelete="RESTRICT"), nullable=False
+    )
+    slot_id: Mapped[uuid.UUID] = mapped_column(
+        GUID, ForeignKey("turf_slots.id", ondelete="RESTRICT"), nullable=False
+    )
+    customer_phone: Mapped[str] = mapped_column(String(20), nullable=False)
+    customer_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    advance_paid: Mapped[float] = mapped_column(Numeric(10, 2), default=100.00)
+    balance_due: Mapped[float] = mapped_column(Numeric(10, 2), default=900.00)
+    payment_mode: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    checkin_status: Mapped[str] = mapped_column(
+        String(20), default=CheckinStatus.PENDING.value, nullable=False
+    )
+    checkin_at: Mapped[Optional[datetime]] = mapped_column(TZDateTime, nullable=True)
+    settled_at: Mapped[Optional[datetime]] = mapped_column(TZDateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TZDateTime, default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TZDateTime,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    # Synonyms for backward compatibility
+    court_id = synonym("pitch_id")
+
+    # Relationships
+    turf: Mapped["Turf"] = relationship("Turf", back_populates="bookings")
+    pitch: Mapped["Pitch"] = relationship("Pitch", back_populates="bookings")
+    court = synonym("pitch")
+    slot: Mapped["Slot"] = relationship("Slot", back_populates="bookings")
+    payments: Mapped[List["Payment"]] = relationship(
+        "Payment", back_populates="booking", cascade="all, delete-orphan"
+    )
+    escrow_entries: Mapped[List["TurfEscrowLedger"]] = relationship(
+        "TurfEscrowLedger", back_populates="booking"
+    )
+    offset_entries: Mapped[List["AutoOffsetLedger"]] = relationship(
+        "AutoOffsetLedger",
+        foreign_keys="AutoOffsetLedger.booking_id",
+        back_populates="booking",
+    )
