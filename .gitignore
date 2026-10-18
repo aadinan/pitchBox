@@ -27,3 +27,12 @@ htmlcov/
 *.log
 tmp/
 temp/
+
+# Node & Frontend
+node_modules/
+frontend/node_modules/
+dist/
+frontend/dist/
+scripts/argon_*.txt
+scripts/prompt_*.txt
+

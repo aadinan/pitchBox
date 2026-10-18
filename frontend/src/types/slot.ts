@@ -1,0 +1,79 @@
+export type SlotStatus =
+  | 'AVAILABLE'
+  | 'HELD'
+  | 'BOOKED'
+  | 'CANCELLED_CREDITED'
+  | 'CANCELLED_PARTIAL'
+  | 'FORFEITED'
+  | 'IN_PLAY'
+  | 'LATE_OVERDUE'
+  | 'NO_SHOW_RELEASED'
+  | 'COMPLETED';
+
+export type PitchType = '5s Football' | '7s Football' | '11s Football' | 'Box Cricket';
+
+export type PaymentMode = 'UPI_SOUNDBOX' | 'CASH' | 'SPLIT';
+
+export interface BookingDetails {
+  booking_id: string;
+  booking_ref: string;
+  captain_name: string;
+  captain_phone: string;
+  total_fee: number;
+  advance_paid: number;
+  balance_due: number;
+  checked_in_at?: string;
+  settled_at?: string;
+  call_attempts: number;
+  in_transit?: boolean;
+}
+
+export interface TurfSlot {
+  slot_id: string;
+  turf_id: string;
+  pitch_type: PitchType;
+  start_time: string;
+  end_time: string;
+  status: SlotStatus;
+  hourly_rate: number;
+  hold_expires_at?: string;
+  booking?: BookingDetails;
+}
+
+export interface OfflineSettlementItem {
+  booking_id: string;
+  payment_mode: PaymentMode;
+  settled_amount: number;
+  cash_component: number;
+  upi_component: number;
+  local_timestamp: string;
+  swipe_token: string;
+}
+
+export interface OfflineSettlementBatch {
+  turf_id: string;
+  settlements: OfflineSettlementItem[];
+}
+
+export interface WebSocketSlotEvent {
+  event_type:
+    | 'SLOT_HELD'
+    | 'SLOT_BOOKED'
+    | 'SLOT_AVAILABLE'
+    | 'SLOT_IN_PLAY'
+    | 'SLOT_LATE_OVERDUE'
+    | 'SLOT_COMPLETED'
+    | 'SLOT_NO_SHOW_RELEASED';
+  turf_id: string;
+  data: {
+    slot_id?: string;
+    booking_id?: string;
+    booking_ref?: string;
+    status?: string;
+    hold_expires_at?: string;
+    captain_name?: string;
+    captain_phone?: string;
+    advance_paid?: number;
+    balance_due?: number;
+  };
+}
