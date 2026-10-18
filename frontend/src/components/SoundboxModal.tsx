@@ -130,6 +130,7 @@ export const SoundboxModal: React.FC<SoundboxModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="soundbox-modal-title"
+      data-testid="soundbox-modal"
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 p-0 sm:p-4"
     >
       <div className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-[#111726] border-t-4 sm:border-4 border-emerald-500 p-6 text-white outdoor-shadow space-y-5">

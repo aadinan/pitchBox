@@ -167,7 +167,7 @@ describe('PitchBox Caretaker PWA Suite', () => {
         'BOOKED'
       );
     });
-    expect(screen.getByText(/Fast WS Squad/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Fast WS Squad/i)[0]).toBeInTheDocument();
   });
 
   it('buffers settlements in offline queue when offline and flushes on reconnect', async () => {

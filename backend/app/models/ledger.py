@@ -114,3 +114,4 @@ class AutoOffsetLedger(Base):
 
 # OwnerAutoOffsetLedger alias for backward compatibility
 OwnerAutoOffsetLedger = AutoOffsetLedger
+EscrowLedger = TurfEscrowLedger

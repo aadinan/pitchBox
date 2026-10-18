@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Wifi, WifiOff, RefreshCw, CheckCircle } from 'lucide-react';
 import { TurfSlot, PitchType, PaymentMode } from './types/slot';
+import { Role } from './types/admin';
 import { useSlotWebSocket } from './hooks/useSlotWebSocket';
 import {
   getOfflineQueue,
@@ -8,9 +9,10 @@ import {
   flushOfflineSettlements,
   generateSwipeToken,
 } from './utils/offlineQueue';
-import { SlotGrid } from './components/SlotGrid';
 import { SoundboxModal } from './components/SoundboxModal';
-import { SosAlert } from './components/SosAlert';
+import { CaretakerDeskView } from './views/CaretakerDeskView';
+import { ManagerConsoleView } from './views/ManagerConsoleView';
+import { OwnerDashboardView } from './views/OwnerDashboardView';
 
 const DEFAULT_TURF_ID = '11111111-2222-3333-4444-555555555555';
 
@@ -124,6 +126,7 @@ const INITIAL_DEMO_SLOTS: TurfSlot[] = [
 export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
   initialSlotsOverride,
 }) => {
+  const [activeRole, setActiveRole] = useState<Role>('caretaker');
   const [selectedPitch, setSelectedPitch] = useState<PitchType>('7s Football');
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -177,7 +180,6 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     };
   }, [syncOfflineQueue]);
 
-  // Expose custom window event hook so tests or external scripts can dispatch simulated WS updates
   useEffect(() => {
     const handleSimulatedWs = (evt: Event) => {
       const custom = evt as CustomEvent;
@@ -274,7 +276,13 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
         ...prev,
         status: 'COMPLETED',
         booking: prev.booking
-          ? { ...prev.booking, balance_due: 0, settled_at: new Date().toISOString() }
+          ? {
+              ...prev.booking,
+              balance_due: 0,
+              settled_at: new Date().toISOString(),
+              settlement_mode: payload.paymentMode,
+              settled_amount: payload.settledAmount,
+            }
           : undefined,
       }));
       setStatusBanner(
@@ -297,7 +305,6 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
         throw new Error('Network error');
       }
     } catch {
-      // If fetch fails unexpectedly mid-flight, buffer into offline queue safely
       const updatedQueue = enqueueOfflineSettlement({
         booking_id: payload.bookingId,
         payment_mode: payload.paymentMode,
@@ -314,7 +321,13 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
       ...prev,
       status: 'COMPLETED',
       booking: prev.booking
-        ? { ...prev.booking, balance_due: 0, settled_at: new Date().toISOString() }
+        ? {
+            ...prev.booking,
+            balance_due: 0,
+            settled_at: new Date().toISOString(),
+            settlement_mode: payload.paymentMode,
+            settled_amount: payload.settledAmount,
+          }
         : undefined,
     }));
     setStatusBanner(`Settled ₹${payload.settledAmount} via ${payload.paymentMode}.`);
@@ -348,26 +361,102 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     );
   };
 
-  const overdueSlots = slots.filter((s) => s.status === 'LATE_OVERDUE');
+  const handleBulkBlockSlots = (
+    pitch: PitchType,
+    reason: 'MAINTENANCE' | 'TOURNAMENT' | 'RAIN'
+  ) => {
+    slots
+      .filter((s) => s.pitch_type === pitch && s.status === 'AVAILABLE')
+      .forEach((s) => {
+        updateSlotOptimistically(s.slot_id, (prev) => ({
+          ...prev,
+          status: 'BLOCKED',
+          block_reason: reason,
+        }));
+      });
+  };
+
+  const handleTriggerFlashFill = (slotId: string, discountRate: number) => {
+    updateSlotOptimistically(slotId, (prev) => ({
+      ...prev,
+      hourly_rate: discountRate,
+      flash_discount_active: true,
+    }));
+  };
+
+  const handleUpdatePitchPricing = (pitch: PitchType, newRate: number) => {
+    slots
+      .filter((s) => s.pitch_type === pitch && s.status === 'AVAILABLE')
+      .forEach((s) => {
+        updateSlotOptimistically(s.slot_id, (prev) => ({
+          ...prev,
+          hourly_rate: newRate,
+        }));
+      });
+  };
 
   return (
     <div className="min-h-screen bg-[#090D16] text-white pb-16">
-      {/* Top Bar */}
+      {/* Top Bar with 3-Role Command Suite Switcher */}
       <header className="sticky top-0 z-30 bg-[#0D1322]/95 backdrop-blur border-b-2 border-gray-800 px-4 py-3">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-2">
+        <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
               <span className="h-3 w-3 rounded-full bg-emerald-400 animate-ping" />
               <h1 className="text-lg sm:text-xl font-black tracking-tight uppercase">
-                PitchBox Caretaker CRM
+                PitchBox Command Suite
               </h1>
             </div>
             <p className="text-xs font-bold text-gray-400">
-              Ramesh (Ground Duty) • Live Socket & Anti-Leakage Ledger
+              Desktop Reception POS • Manager Operations • Owner Anti-Leakage HQ
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          {/* 3-Role Switcher Pills */}
+          <nav
+            aria-label="Role Switcher"
+            className="flex items-center gap-1.5 bg-gray-900/90 p-1.5 rounded-2xl border border-gray-700"
+          >
+            <button
+              type="button"
+              data-testid="role-tab-caretaker"
+              onClick={() => setActiveRole('caretaker')}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-black uppercase transition ${
+                activeRole === 'caretaker'
+                  ? 'bg-emerald-400 text-black shadow'
+                  : 'text-gray-300 hover:text-white'
+              }`}
+            >
+              🎮 Caretaker POS
+            </button>
+            <button
+              type="button"
+              data-testid="role-tab-manager"
+              onClick={() => setActiveRole('manager')}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-black uppercase transition ${
+                activeRole === 'manager'
+                  ? 'bg-amber-400 text-black shadow'
+                  : 'text-gray-300 hover:text-white'
+              }`}
+            >
+              🛠️ Manager Console
+            </button>
+            <button
+              type="button"
+              data-testid="role-tab-owner"
+              onClick={() => setActiveRole('owner')}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-black uppercase transition ${
+                activeRole === 'owner'
+                  ? 'bg-sky-400 text-black shadow'
+                  : 'text-gray-300 hover:text-white'
+              }`}
+            >
+              👑 Owner HQ
+            </button>
+          </nav>
+
+          {/* Network & Offline Queue Status */}
+          <div className="flex items-center gap-2 self-end md:self-auto">
             {pendingOfflineCount > 0 && (
               <button
                 type="button"
@@ -404,8 +493,8 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="max-w-3xl mx-auto px-4 pt-4">
+      {/* Main Content Container */}
+      <main className="max-w-7xl mx-auto px-4 pt-4">
         {statusBanner && (
           <div
             role="status"
@@ -426,24 +515,34 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
           </div>
         )}
 
-        {/* SOS Overdue Alert Banner */}
-        <SosAlert
-          overdueSlots={overdueSlots}
-          onCallCaptain={handleCallCaptain}
-          onMarkInTransit={handleMarkInTransit}
-          onReleaseNoShow={handleReleaseNoShow}
-        />
+        {activeRole === 'caretaker' && (
+          <CaretakerDeskView
+            slots={slots}
+            selectedPitch={selectedPitch}
+            onSelectPitch={setSelectedPitch}
+            isOnline={isOnline}
+            onWalkInPing={handleWalkInPing}
+            onCheckIn={handleCheckIn}
+            onOpenSettleModal={(slot) => setActiveModalSlot(slot)}
+            onCallCaptain={handleCallCaptain}
+            onMarkInTransit={handleMarkInTransit}
+            onReleaseNoShow={handleReleaseNoShow}
+            onCloseModals={() => setActiveModalSlot(null)}
+          />
+        )}
 
-        {/* Outdoor-Readable Slot Timeline Grid */}
-        <SlotGrid
-          slots={slots}
-          selectedPitch={selectedPitch}
-          onSelectPitch={setSelectedPitch}
-          isOnline={isOnline}
-          onWalkInPing={handleWalkInPing}
-          onCheckIn={handleCheckIn}
-          onOpenSettleModal={(slot) => setActiveModalSlot(slot)}
-        />
+        {activeRole === 'manager' && (
+          <ManagerConsoleView
+            slots={slots}
+            onBulkBlockSlots={handleBulkBlockSlots}
+            onTriggerFlashFill={handleTriggerFlashFill}
+            onUpdatePitchPricing={handleUpdatePitchPricing}
+          />
+        )}
+
+        {activeRole === 'owner' && (
+          <OwnerDashboardView slots={slots} turfId={DEFAULT_TURF_ID} />
+        )}
       </main>
 
       {/* Anti-Leakage Soundbox Settle Modal */}

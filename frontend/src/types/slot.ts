@@ -8,7 +8,8 @@ export type SlotStatus =
   | 'IN_PLAY'
   | 'LATE_OVERDUE'
   | 'NO_SHOW_RELEASED'
-  | 'COMPLETED';
+  | 'COMPLETED'
+  | 'BLOCKED';
 
 export type PitchType = '5s Football' | '7s Football' | '11s Football' | 'Box Cricket';
 
@@ -24,6 +25,9 @@ export interface BookingDetails {
   balance_due: number;
   checked_in_at?: string;
   settled_at?: string;
+  settlement_mode?: PaymentMode;
+  settled_amount?: number;
+  checked_in_by?: string;
   call_attempts: number;
   in_transit?: boolean;
 }
@@ -37,6 +41,8 @@ export interface TurfSlot {
   status: SlotStatus;
   hourly_rate: number;
   hold_expires_at?: string;
+  block_reason?: string;
+  flash_discount_active?: boolean;
   booking?: BookingDetails;
 }
 
@@ -63,7 +69,9 @@ export interface WebSocketSlotEvent {
     | 'SLOT_IN_PLAY'
     | 'SLOT_LATE_OVERDUE'
     | 'SLOT_COMPLETED'
-    | 'SLOT_NO_SHOW_RELEASED';
+    | 'SLOT_NO_SHOW_RELEASED'
+    | 'SLOTS_BULK_BLOCKED'
+    | 'FLASH_FILL_ACTIVE';
   turf_id: string;
   data: {
     slot_id?: string;
@@ -75,5 +83,8 @@ export interface WebSocketSlotEvent {
     captain_phone?: string;
     advance_paid?: number;
     balance_due?: number;
+    discount_rate?: number;
+    slot_ids?: string[];
+    reason?: string;
   };
 }

@@ -120,6 +120,14 @@ export const STATUS_STYLES: Record<
     label: 'NO-SHOW RELEASED',
     hex: '#EF4444',
   },
+  BLOCKED: {
+    bg: 'bg-[#1C1D24]',
+    border: 'border-[#4B5563]',
+    badgeBg: 'bg-[#4B5563]',
+    badgeText: 'text-white',
+    label: 'BLOCKED / MAINTENANCE',
+    hex: '#4B5563',
+  },
 };
 
 function formatTimeRange(startIso: string, endIso: string): string {
