@@ -1,0 +1,109 @@
+name: PitchBox Production CI & Security Gate
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  code-quality-and-security:
+    name: Stage 1 — Static Analysis & Secret Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Ruff Linter
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff
+
+      - name: Run Ruff Syntax & Critical Lint Checks
+        run: |
+          ruff check backend/ --select=E9,F63,F7,F82 --target-version=py312
+
+      - name: Pre-Stage Secret & Credential Leakage Gate
+        run: |
+          echo "Scanning repository for hardcoded API keys, tokens, and private keys..."
+          SECRET_REGEX='(AIzaSy[0-9A-Za-z_-]{33}|ghp_[0-9A-Za-z]{36}|sk-[0-9A-Za-z]{32,}|EAAB[0-9A-Za-z]{20,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)'
+          MATCHES=$(grep -rnE "${SECRET_REGEX}" \
+            --exclude-dir=.git \
+            --exclude-dir=node_modules \
+            --exclude-dir=.venv \
+            --exclude="ci.yml" \
+            . || true)
+          if [[ -n "${MATCHES}" ]]; then
+            echo "::error::Hardcoded secret pattern detected in repository!"
+            echo "${MATCHES}"
+            exit 1
+          fi
+          echo "Zero leaked secrets detected."
+
+  backend-tests:
+    name: Stage 2 — Backend Unit & Integration Tests
+    runs-on: ubuntu-latest
+    needs: code-quality-and-security
+    timeout-minutes: 10
+    env:
+      ENVIRONMENT: test
+      DATABASE_URL: sqlite+aiosqlite:///:memory:
+      TEST_DATABASE_URL: sqlite+aiosqlite:///:memory:
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Backend Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f backend/requirements.txt ]; then
+            pip install -r backend/requirements.txt
+          fi
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+          pip install pytest pytest-asyncio httpx prometheus-client pillow aiosqlite sqlalchemy pydantic-settings fastapi uvicorn
+
+      - name: Execute Pytest Suite
+        run: |
+          pytest backend/tests -v --tb=short
+
+  frontend-tests-and-build:
+    name: Stage 3 — Frontend PWA Tests & Production Build
+    runs-on: ubuntu-latest
+    needs: code-quality-and-security
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Dependencies, Run Vitest & Build PWA
+        run: |
+          cd frontend
+          npm ci
+          npm test -- --run
+          npm run build
