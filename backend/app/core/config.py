@@ -19,6 +19,11 @@ class Settings(BaseSettings):
     )
     PORT: int = Field(default=8000, description="Service listening port")
     HOST: str = Field(default="0.0.0.0", description="Service bind interface")
+    BASE_URL: str = Field(default="http://localhost:8000", description="Base application URL")
+    SECRET_KEY: str = Field(
+        default="dev_insecure_secret_key_pitchbox",
+        description="Application secret key",
+    )
 
     # Database Configuration
     # Canonical PostgreSQL 16 on local Unix domain socket (/var/run/postgresql)
@@ -70,10 +75,12 @@ class Settings(BaseSettings):
     )
     UPI_VPA: str = Field(
         default="pitchbox.venue@icici",
+        validation_alias=AliasChoices("UPI_VPA", "UPI_MERCHANT_VPA"),
         description="Default UPI Virtual Payment Address",
     )
     UPI_PAYEE_NAME: str = Field(
         default="PitchBox Turf",
+        validation_alias=AliasChoices("UPI_PAYEE_NAME", "UPI_MERCHANT_NAME"),
         description="Default UPI Merchant / Payee Name",
     )
 
