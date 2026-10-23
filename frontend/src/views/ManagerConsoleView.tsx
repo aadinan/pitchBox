@@ -140,10 +140,12 @@ export const ManagerConsoleView: React.FC<ManagerConsoleViewProps> = ({
           <form onSubmit={handleBulkBlockSubmit} className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-black uppercase text-gray-300 mb-1">
+                <label htmlFor="target-pitch-select" className="block text-xs font-black uppercase text-gray-300 mb-1">
                   Target Pitch
                 </label>
                 <select
+                  id="target-pitch-select"
+                  name="target_pitch"
                   aria-label="Target Pitch"
                   value={blockPitch}
                   onChange={(e) => setBlockPitch(e.target.value as PitchType)}
@@ -157,10 +159,12 @@ export const ManagerConsoleView: React.FC<ManagerConsoleViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-black uppercase text-gray-300 mb-1">
+                <label htmlFor="bulk-block-reason" className="block text-xs font-black uppercase text-gray-300 mb-1">
                   Block Reason
                 </label>
                 <select
+                  id="bulk-block-reason"
+                  name="block_reason"
                   aria-label="Block Reason"
                   data-testid="bulk-block-reason"
                   value={blockReason}
@@ -180,10 +184,12 @@ export const ManagerConsoleView: React.FC<ManagerConsoleViewProps> = ({
 
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-black uppercase text-gray-300 mb-1">
+                <label htmlFor="block-date-input" className="block text-xs font-black uppercase text-gray-300 mb-1">
                   Date
                 </label>
                 <input
+                  id="block-date-input"
+                  name="block_date"
                   type="date"
                   value={blockDate}
                   onChange={(e) => setBlockDate(e.target.value)}
@@ -191,10 +197,12 @@ export const ManagerConsoleView: React.FC<ManagerConsoleViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-black uppercase text-gray-300 mb-1">
+                <label htmlFor="start-time-input" className="block text-xs font-black uppercase text-gray-300 mb-1">
                   Start Time
                 </label>
                 <input
+                  id="start-time-input"
+                  name="start_time"
                   type="time"
                   value={startHour}
                   onChange={(e) => setStartHour(e.target.value)}
@@ -202,10 +210,12 @@ export const ManagerConsoleView: React.FC<ManagerConsoleViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-black uppercase text-gray-300 mb-1">
+                <label htmlFor="end-time-input" className="block text-xs font-black uppercase text-gray-300 mb-1">
                   End Time
                 </label>
                 <input
+                  id="end-time-input"
+                  name="end_time"
                   type="time"
                   value={endHour}
                   onChange={(e) => setEndHour(e.target.value)}
@@ -274,6 +284,8 @@ export const ManagerConsoleView: React.FC<ManagerConsoleViewProps> = ({
               Flash Offer Rate (₹/hr):
             </label>
             <input
+              id="flash-discount-input"
+              name="flash_discount_rate"
               type="number"
               aria-label="Flash Offer Rate"
               data-testid="flash-discount-input"
@@ -347,6 +359,9 @@ export const ManagerConsoleView: React.FC<ManagerConsoleViewProps> = ({
           <div className="relative w-full sm:w-72">
             <Search className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
             <input
+              id="voucher-phone-search"
+              name="voucher_search"
+              aria-label="Search captain phone or name"
               type="text"
               placeholder="Search captain phone or name..."
               data-testid="voucher-phone-search"

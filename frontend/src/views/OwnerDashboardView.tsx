@@ -208,10 +208,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
           <form onSubmit={handleCloseShift} className="space-y-3">
             <div>
-              <label className="block text-xs font-black uppercase text-gray-300 mb-1">
+              <label htmlFor="caretaker-name-input" className="block text-xs font-black uppercase text-gray-300 mb-1">
                 Caretaker on Duty
               </label>
               <input
+                id="caretaker-name-input"
+                name="caretaker_name"
                 type="text"
                 value={caretakerName}
                 onChange={(e) => setCaretakerName(e.target.value)}
@@ -221,10 +223,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-black uppercase text-gray-300 mb-1">
+                <label htmlFor="expected-cash-input" className="block text-xs font-black uppercase text-gray-300 mb-1">
                   Expected Cash (₹)
                 </label>
                 <input
+                  id="expected-cash-input"
+                  name="expected_cash"
                   type="number"
                   aria-label="Expected Cash"
                   data-testid="shift-expected-cash"
@@ -235,10 +239,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-black uppercase text-gray-300 mb-1">
+                <label htmlFor="actual-cash-input" className="block text-xs font-black uppercase text-gray-300 mb-1">
                   Actual Counted Cash (₹)
                 </label>
                 <input
+                  id="actual-cash-input"
+                  name="actual_cash"
                   type="number"
                   aria-label="Actual Counted Cash"
                   data-testid="shift-actual-cash"
@@ -290,10 +296,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-black uppercase text-gray-300 mb-1">
+              <label htmlFor="handover-notes-input" className="block text-xs font-black uppercase text-gray-300 mb-1">
                 Handover Notes
               </label>
               <input
+                id="handover-notes-input"
+                name="handover_notes"
                 type="text"
                 placeholder="Optional note on petty cash or change..."
                 value={shiftNotes}
