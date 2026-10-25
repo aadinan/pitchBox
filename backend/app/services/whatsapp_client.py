@@ -49,6 +49,26 @@ class WhatsAppClient:
         }
         return await self.send_message(payload)
 
+    async def send_image_message(
+        self,
+        recipient_phone: str,
+        image_url: str,
+        caption: Optional[str] = None,
+    ) -> dict:
+        """Sends an 800x600 cinema-style schedule image or graphic with optional caption."""
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": recipient_phone,
+            "type": "image",
+            "image": {
+                "link": image_url,
+            },
+        }
+        if caption:
+            payload["image"]["caption"] = caption
+        return await self.send_message(payload)
+
     async def send_slot_availability_list(
         self,
         recipient_phone: str,

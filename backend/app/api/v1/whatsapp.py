@@ -180,7 +180,7 @@ async def handle_interactive_or_button(
             )
 
 
-async def process_single_whatsapp_message(msg: dict, metadata: Optional[dict] = None) -> None:
+async def process_single_whatsapp_message(msg: dict, metadata: Optional[dict] = None, base_url: Optional[str] = None) -> None:
     """Processes a single incoming WhatsApp message and dispatches responses."""
     phone_id = (metadata or {}).get("phone_number_id") or settings.META_PHONE_ID
     token = getattr(settings, "META_WHATSAPP_TOKEN", "") or getattr(settings, "WHATSAPP_ACCESS_TOKEN", "")
@@ -233,7 +233,26 @@ async def process_single_whatsapp_message(msg: dict, metadata: Optional[dict] = 
                     "⚡ Lock your pitch with a linear *₹100/hr micro-advance*.\n"
                     "Select your preferred session below or send an audio note (e.g. *'Book 8 PM tonight'*):"
                 )
-                await client.send_text_message(sender, welcome_msg)
+                image_sent = False
+                if base_url:
+                    grid_url = f"{base_url}/api/v1/schedule/grid/{DEFAULT_TURF_ID}"
+                    try:
+                        await client.send_image_message(
+                            sender,
+                            image_url=grid_url,
+                            caption=(
+                                "⚽ *GreenPlay Arena — 7-Day Live Availability Grid*\n"
+                                "🟢 Open (₹800 - ₹1,200/hr)  🟡 Held  🔴 Booked\n\n"
+                                "⚡ Lock your pitch with a linear *₹100/hr micro-advance*."
+                            ),
+                        )
+                        image_sent = True
+                    except Exception as e:
+                        logger.warning("Failed to send schedule grid image to %s: %s", sender, e)
+
+                if not image_sent:
+                    await client.send_text_message(sender, welcome_msg)
+
                 try:
                     await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
                 except Exception as e:
@@ -296,7 +315,7 @@ async def process_single_whatsapp_message(msg: dict, metadata: Optional[dict] = 
         logger.error("Error processing WhatsApp message from %s: %s", sender, ex, exc_info=True)
 
 
-async def dispatch_whatsapp_event(payload: dict, session: Optional[AsyncSession] = None) -> None:
+async def dispatch_whatsapp_event(payload: dict, session: Optional[AsyncSession] = None, base_url: Optional[str] = None) -> None:
     """Background task processing inbound WhatsApp events.
 
     1. Iterates entry[].changes[].value.messages[]
@@ -332,7 +351,7 @@ async def dispatch_whatsapp_event(payload: dict, session: Optional[AsyncSession]
             for msg in messages:
                 if not isinstance(msg, dict):
                     continue
-                await process_single_whatsapp_message(msg, metadata=metadata)
+                await process_single_whatsapp_message(msg, metadata=metadata, base_url=base_url)
 
 
 @router.get("", response_class=PlainTextResponse)
@@ -377,6 +396,11 @@ async def receive_whatsapp_event(
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
+    # Derive public base URL for media links (Cloudflare tunnel / public reverse proxy)
+    forwarded_proto = request.headers.get("x-forwarded-proto", "https")
+    forwarded_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    base_url = f"{forwarded_proto}://{forwarded_host}" if forwarded_host else str(request.base_url).rstrip("/")
+
     # Offload async — return 200 immediately (<20ms SLA)
-    background_tasks.add_task(dispatch_whatsapp_event, payload)
+    background_tasks.add_task(dispatch_whatsapp_event, payload, base_url=base_url)
     return {"status": "ok", "ack": True}
