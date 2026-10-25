@@ -180,9 +180,11 @@ async def handle_interactive_or_button(
             )
 
 
-async def process_single_whatsapp_message(msg: dict) -> None:
+async def process_single_whatsapp_message(msg: dict, metadata: Optional[dict] = None) -> None:
     """Processes a single incoming WhatsApp message and dispatches responses."""
-    client = get_whatsapp_client()
+    phone_id = (metadata or {}).get("phone_number_id") or settings.META_PHONE_ID
+    token = getattr(settings, "META_WHATSAPP_TOKEN", "") or getattr(settings, "WHATSAPP_ACCESS_TOKEN", "")
+    client = WhatsAppClient(token=token, phone_number_id=phone_id)
     msg_id = msg.get("id", "unknown_id")
     sender = msg.get("from", "unknown_sender")
     msg_type = msg.get("type", "")
@@ -301,6 +303,13 @@ async def dispatch_whatsapp_event(payload: dict, session: Optional[AsyncSession]
     2. Runs Jev triage and dispatches interactive responses
     3. Guarantees sub-second feedback to player
     """
+    try:
+        import json
+        with open("last_webhook.json", "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+    except Exception:
+        pass
+
     entries = payload.get("entry", [])
     if not isinstance(entries, list):
         return
@@ -316,13 +325,14 @@ async def dispatch_whatsapp_event(payload: dict, session: Optional[AsyncSession]
             value = change.get("value", {})
             if not isinstance(value, dict):
                 continue
+            metadata = value.get("metadata", {})
             messages = value.get("messages", [])
             if not isinstance(messages, list):
                 continue
             for msg in messages:
                 if not isinstance(msg, dict):
                     continue
-                await process_single_whatsapp_message(msg)
+                await process_single_whatsapp_message(msg, metadata=metadata)
 
 
 @router.get("", response_class=PlainTextResponse)

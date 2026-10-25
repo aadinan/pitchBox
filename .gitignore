@@ -37,3 +37,5 @@ frontend/dist/
 scripts/argon_*.txt
 scripts/prompt_*.txt
 
+
+last_webhook.json
