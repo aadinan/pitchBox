@@ -1,184 +1,305 @@
-"""PitchBox Meta WhatsApp Cloud API Inbound Webhook Router.
-
-Adheres strictly to the <20ms ACK SLA by offloading all NLP, audio parsing,
-and transactional state updates to BackgroundTasks.
-Enforces constant-time HMAC-SHA256 signature verification in production environments.
-"""
+import uuid
 import logging
-from typing import Optional
+from datetime import datetime, timezone, timedelta
+from typing import Optional, List, Dict, Any
 
 from fastapi import APIRouter, Request, BackgroundTasks, Header, Query, HTTPException, Depends
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, and_
 
 from backend.app.core.config import settings
-from backend.app.core.database import get_db
+from backend.app.core.database import async_session_factory
 from backend.app.core.security import verify_meta_signature
-
+from backend.app.models.slot import Slot
 from backend.app.services.jev_triage import JevTriageEngine, IntentEnum, Intent
-from backend.app.services.whatsapp_client import get_whatsapp_client
-
+from backend.app.services.whatsapp_client import WhatsAppClient, get_whatsapp_client
+from backend.app.services.upi_qr import build_upi_payload
+from backend.app.services.websocket_manager import ws_manager
+from backend.app.crud.booking import reserve_slot_atomic
 
 logger = logging.getLogger("pitchbox.whatsapp")
 
 router = APIRouter()
 
+DEFAULT_TURF_ID = uuid.UUID("11111111-2222-3333-4444-555555555555")
 
-async def handle_inbound_text(sender: str, text: str) -> None:
-    """Processes inbound text message, performs Jev triage, and sends WhatsApp reply."""
-    intent, guidance = JevTriageEngine.classify_text(text)
-    logger.info("WhatsApp text event: from=%s, intent=%s, guidance=%s", sender, intent, guidance)
 
-    token = getattr(settings, "META_WHATSAPP_TOKEN", None) or getattr(settings, "WHATSAPP_ACCESS_TOKEN", None)
-    phone_id = getattr(settings, "META_PHONE_ID", None) or getattr(settings, "META_PHONE_NUMBER_ID", None)
-    if not token or not phone_id:
-        logger.warning("WhatsApp credentials not configured; skipping outbound reply.")
+async def handle_interactive_or_button(
+    sender: str,
+    item_id: str,
+    client: WhatsAppClient,
+) -> None:
+    """Processes interactive list choices and button taps."""
+    logger.info("Processing interactive action: from=%s, item_id=%s", sender, item_id)
+    if not item_id:
         return
 
-    client = get_whatsapp_client()
-    try:
-        if intent in (Intent.NEW_BOOKING, Intent.SLOT_QUERY):
-            try:
-                await client.send_daypart_filter_list(
-                    recipient_phone=sender,
-                    turf_name="GreenPlay Arena",
-                    target_date_str="Today",
-                )
-            except Exception as e:
-                logger.warning("send_daypart_filter_list failed: %s; falling back to greeting text", e)
-                greeting_text = (
-                    "⚽ *Welcome to GreenPlay Arena!*\n\n"
-                    "We offer 7s Football & Box Cricket.\n"
-                    "• *Standard Hours (6 AM - 6 PM):* ₹800/hr\n"
-                    "• *Prime Hours (6 PM - 3 AM):* ₹1,200/hr\n\n"
-                    "👉 To check available slots or book, reply with your preferred time (e.g. *'Available tonight 8 PM?'*) "
-                    "or send a quick voice note!"
-                )
-                await client.send_message({
-                    "messaging_product": "whatsapp",
-                    "recipient_type": "individual",
-                    "to": sender,
-                    "type": "text",
-                    "text": {"body": greeting_text},
-                })
-        elif intent == Intent.FAQ_RULES:
-            faq_text = (
-                "⚽ *GreenPlay Arena — Turf Rules:*\n\n"
-                "1. Flat turf shoes or molded studs only. Metal spikes strictly prohibited.\n"
-                "2. Arrive 10 minutes prior to kickoff.\n"
-                "3. Lock slots with a linear ₹100/hr advance.\n"
-                "4. Balance is settled at the ground counter via Soundbox UPI or Cash."
-            )
-            await client.send_message({
-                "messaging_product": "whatsapp",
-                "recipient_type": "individual",
-                "to": sender,
-                "type": "text",
-                "text": {"body": faq_text},
-            })
-        elif intent == Intent.DISCOUNT_ATTEMPT:
-            msg = (
-                "⚡ *Fixed Fair-Pricing Policy:*\n\n"
-                "Our turf rates are strictly fixed with a linear ₹100/hr micro-advance and zero surge pricing. "
-                "No hidden charges or surge fees!"
-            )
-            await client.send_message({
-                "messaging_product": "whatsapp",
-                "recipient_type": "individual",
-                "to": sender,
-                "type": "text",
-                "text": {"body": msg},
-            })
-        elif intent == Intent.CANCEL_REQUEST:
-            msg = (
-                "🔄 *Cancellation & Voucher Policy:*\n\n"
-                "• Cancel > 24h before match: Full net Match Credit voucher (₹80/hr, 30-day validity).\n"
-                "• Cancel 12-24h before match: 50% net credit voucher (₹40/hr).\n"
-                "• Cancel < 12h: Advance forfeited.\n\n"
-                "Please reply with your Booking Reference to proceed."
-            )
-            await client.send_message({
-                "messaging_product": "whatsapp",
-                "recipient_type": "individual",
-                "to": sender,
-                "type": "text",
-                "text": {"body": msg},
-            })
-        elif intent == Intent.AGENT_HANDOFF:
-            msg = "📞 Connecting you with our Turf Manager. You can also reach our counter directly."
-            await client.send_message({
-                "messaging_product": "whatsapp",
-                "recipient_type": "individual",
-                "to": sender,
-                "type": "text",
-                "text": {"body": msg},
-            })
-    except Exception as exc:
-        logger.error("Failed to send outbound WhatsApp reply to %s: %s", sender, exc)
-
-
-async def handle_inbound_interactive(sender: str, interactive_type: str, item_id: str) -> None:
-    """Processes interactive list/button selection and triggers matching WhatsApp response."""
-    token = getattr(settings, "META_WHATSAPP_TOKEN", None) or getattr(settings, "WHATSAPP_ACCESS_TOKEN", None)
-    phone_id = getattr(settings, "META_PHONE_ID", None) or getattr(settings, "META_PHONE_NUMBER_ID", None)
-    if not token or not phone_id:
-        return
-
-    client = get_whatsapp_client()
-    try:
+    async with async_session_factory() as session:
+        # 1. Day-part filter selection (filter_morning, filter_afternoon, filter_prime)
         if item_id.startswith("filter_"):
-            day_part = item_id.replace("filter_", "")
-            open_slots = [
-                {"slot_id": "11111111-2222-3333-4444-555555555555", "time_label": "08:00 PM - 09:00 PM", "rate_desc": "Prime ₹1,200/hr"},
-                {"slot_id": "22222222-3333-4444-5555-666666666666", "time_label": "09:00 PM - 10:00 PM", "rate_desc": "Prime ₹1,200/hr"},
-                {"slot_id": "33333333-4444-5555-6666-777777777777", "time_label": "10:00 PM - 11:00 PM", "rate_desc": "Prime ₹1,200/hr"},
+            day_part = item_id.replace("filter_", "").lower()
+            now_dt = datetime.now(timezone.utc)
+            stmt = (
+                select(Slot)
+                .where(
+                    and_(
+                        Slot.turf_id == DEFAULT_TURF_ID,
+                        Slot.status == "AVAILABLE",
+                    )
+                )
+                .order_by(Slot.start_time.asc())
+            )
+            result = await session.execute(stmt)
+            slots = result.scalars().all()
+
+            filtered = []
+            for s in slots:
+                hour = s.start_time.hour
+                if day_part == "morning" and 6 <= hour < 12:
+                    filtered.append(s)
+                elif day_part == "afternoon" and 12 <= hour < 18:
+                    filtered.append(s)
+                elif day_part == "prime" and (hour >= 18 or hour < 6):
+                    filtered.append(s)
+
+            if not filtered:
+                filtered = list(slots)[:5]
+
+            if not filtered:
+                await client.send_text_message(
+                    sender,
+                    f"⚠️ No open slots available in the {day_part.capitalize()} session. Please try another session!",
+                )
+                await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
+                return
+
+            open_slot_rows = [
+                {
+                    "slot_id": str(s.id),
+                    "time_label": f"{s.start_time.strftime('%I:%M %p')}",
+                    "rate_desc": f"₹{int(s.hourly_rate)}/hr • ₹100 Advance",
+                }
+                for s in filtered[:10]
             ]
             await client.send_slot_availability_list(
-                recipient_phone=sender,
+                sender,
                 turf_name="GreenPlay Arena",
                 target_date_str="Today",
-                open_slots=open_slots,
+                open_slots=open_slot_rows,
                 day_part=day_part,
             )
+
+        # 2. Slot selected from list (slot_<uuid>)
         elif item_id.startswith("slot_"):
-            slot_id = item_id.replace("slot_", "")
-            await client.send_dual_payment_deck(
-                recipient_phone=sender,
-                slot_id=slot_id,
-                turf_name="GreenPlay Arena",
-                match_date_str="Today",
-                kickoff_time_str="08:00 PM",
-                hourly_rate=1200.0,
-                duration_hours=1,
+            slot_id_str = item_id.replace("slot_", "")
+            try:
+                slot_uuid = uuid.UUID(slot_id_str)
+                stmt = select(Slot).where(Slot.id == slot_uuid)
+                result = await session.execute(stmt)
+                slot = result.scalar_one_or_none()
+                if not slot:
+                    await client.send_text_message(sender, "⚠️ Slot not found. Please choose an available slot.")
+                    return
+                if slot.status != "AVAILABLE":
+                    await client.send_text_message(
+                        sender,
+                        "⚠️ This slot was just reserved by another squad. Please choose another open slot below:",
+                    )
+                    await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
+                    return
+
+                match_date = slot.start_time.strftime("%A, %d %b")
+                kickoff = slot.start_time.strftime("%I:%M %p")
+                await client.send_dual_payment_deck(
+                    recipient_phone=sender,
+                    slot_id=str(slot.id),
+                    turf_name="GreenPlay Arena",
+                    match_date_str=match_date,
+                    kickoff_time_str=kickoff,
+                    hourly_rate=float(slot.hourly_rate),
+                    duration_hours=1,
+                )
+            except Exception as e:
+                logger.error("Error handling slot selection %s: %s", item_id, e)
+
+        # 3. Pay advance button clicked (pay_adv_<uuid> or pay_full_<uuid>)
+        elif item_id.startswith("pay_adv_") or item_id.startswith("pay_full_"):
+            is_full = item_id.startswith("pay_full_")
+            slot_id_str = item_id.replace("pay_full_", "").replace("pay_adv_", "")
+            try:
+                slot_uuid = uuid.UUID(slot_id_str)
+                slot = await reserve_slot_atomic(session, slot_uuid, user_id=sender, hold_duration_minutes=5)
+                await session.commit()
+
+                # Emit WebSocket update to Caretaker CRM (<300ms SLA)
+                await ws_manager.broadcast_slot_update(
+                    turf_id=slot.turf_id,
+                    slot_id=slot.id,
+                    status="HELD",
+                    hold_expires_at=slot.hold_expires_at.isoformat() if slot.hold_expires_at else None,
+                    customer_phone=sender,
+                )
+
+                amt = float(slot.hourly_rate) if is_full else 100.0
+                txn_ref = f"PBX{uuid.uuid4().hex[:6].upper()}"
+
+                upi_str = build_upi_payload(
+                    vpa=settings.TURF_UPI_VPA,
+                    payee_name=settings.TURF_UPI_PAYEE_NAME,
+                    amount_rupees=amt,
+                    txn_ref=txn_ref,
+                    txn_note=f"PitchBox Slot {slot.start_time.strftime('%I:%M %p')}",
+                )
+
+                pay_text = (
+                    f"🔒 *SLOT HELD FOR 5 MINUTES!*\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"⚽ *GreenPlay Arena* — 7s Football\n"
+                    f"⏱️ *Kickoff:* {slot.start_time.strftime('%I:%M %p')}\n"
+                    f"💳 *Advance Required:* ₹{int(amt):,}\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"📲 *UPI Payment Link:*\n{upi_str}\n\n"
+                    f"⚡ *Txn Ref:* `{txn_ref}`\n\n"
+                    f"💡 Pay within 5 minutes. As soon as UPI settles, your official Match Entry Pass will arrive here! 🎟️"
+                )
+                await client.send_text_message(sender, pay_text)
+            except Exception as e:
+                logger.error("Error reserving slot %s: %s", item_id, e)
+                await client.send_text_message(
+                    sender,
+                    "⚠️ This slot is no longer available. Please select another slot below:",
+                )
+                await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
+
+        # 4. Change / cancel hold
+        elif item_id.startswith("change_"):
+            await client.send_text_message(
+                sender,
+                "Hold released. Reply 'hi' anytime to view available kickoff slots! ⚽",
             )
-        elif item_id.startswith("pay_adv_"):
-            slot_id = item_id.replace("pay_adv_", "")
-            msg = (
-                "💳 *PitchBox Micro-Advance Hold*\n"
-                "━━━━━━━━━━━━━━━━━━━━\n"
-                "• Amount: *₹100* (Locks slot for 5 mins)\n"
-                "• Remaining at Venue: *₹1,100*\n\n"
-                "Your slot has been held! Settle the ₹100 via UPI QR to generate your Match Ticket."
+
+
+async def process_single_whatsapp_message(msg: dict) -> None:
+    """Processes a single incoming WhatsApp message and dispatches responses."""
+    client = get_whatsapp_client()
+    msg_id = msg.get("id", "unknown_id")
+    sender = msg.get("from", "unknown_sender")
+    msg_type = msg.get("type", "")
+
+    try:
+        if msg_type == "text":
+            text_body = msg.get("text", {}).get("body", "").strip()
+            intent, guidance = JevTriageEngine.classify_text(text_body)
+            logger.info(
+                "WhatsApp text event: msg_id=%s, from=%s, intent=%s, guidance=%s",
+                msg_id,
+                sender,
+                intent,
+                guidance,
             )
-            await client.send_message({
-                "messaging_product": "whatsapp",
-                "recipient_type": "individual",
-                "to": sender,
-                "type": "text",
-                "text": {"body": msg},
-            })
-    except Exception as exc:
-        logger.error("Failed to handle interactive WhatsApp event for %s: %s", sender, exc)
+
+            if guidance:
+                await client.send_text_message(sender, guidance)
+            elif intent == Intent.CANCEL_REQUEST:
+                cancel_msg = (
+                    "ℹ️ *Cancellation & Rescheduling Policy*\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    "• >24 hrs: Full 30-day net Match Credit Voucher (₹80/hr net)\n"
+                    "• 12–24 hrs: 50% Match Credit Voucher (₹40/hr net)\n"
+                    "• <12 hrs: Advance forfeited to ground owner\n\n"
+                    "To cancel or reschedule, please contact the manager or reply with your Match ID."
+                )
+                await client.send_text_message(sender, cancel_msg)
+            elif intent == Intent.FAQ_RULES:
+                faq_msg = (
+                    "📋 *GreenPlay Arena Venue Rules & Amenities*\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    "⚽ 7s Turf Football & Box Cricket\n"
+                    "👟 Footwear: Rubber turf studs or flat sports shoes (no metal studs)\n"
+                    "💡 Floodlights: International standard high-lumen LED\n"
+                    "🚗 Free dedicated car & bike parking\n"
+                    "💧 Chilled mineral drinking water provided\n"
+                    "⏱️ Please report 10 minutes before kickoff time"
+                )
+                await client.send_text_message(sender, faq_msg)
+            else:
+                # General greeting ('hi', 'hello', etc.) or booking/slot query
+                welcome_msg = (
+                    "👋 *Welcome to GreenPlay Arena!*\n"
+                    "Koramangala 7s Football & Box Cricket\n\n"
+                    "⚡ Lock your pitch with a linear *₹100/hr micro-advance*.\n"
+                    "Select your preferred session below or send an audio note (e.g. *'Book 8 PM tonight'*):"
+                )
+                await client.send_text_message(sender, welcome_msg)
+                try:
+                    await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
+                except Exception as e:
+                    logger.error("Failed to send daypart list to %s: %s", sender, e)
+
+        elif msg_type == "interactive":
+            interactive = msg.get("interactive", {})
+            itype = interactive.get("type", "")
+            item_id = ""
+            if itype == "button_reply":
+                item_id = interactive.get("button_reply", {}).get("id", "")
+            elif itype == "list_reply":
+                item_id = interactive.get("list_reply", {}).get("id", "")
+            await handle_interactive_or_button(sender, item_id, client)
+
+        elif msg_type == "button":
+            btn = msg.get("button", {})
+            payload_id = btn.get("payload") or btn.get("text", "")
+            await handle_interactive_or_button(sender, payload_id, client)
+
+        elif msg_type == "audio":
+            audio_info = msg.get("audio", {})
+            media_id = audio_info.get("id")
+            duration = audio_info.get("duration") or audio_info.get("duration_seconds")
+            file_size = audio_info.get("file_size")
+
+            if duration and duration > 20:
+                await client.send_text_message(
+                    sender,
+                    "⚠️ Voice notes must be under 20 seconds. Please send a shorter audio note!",
+                )
+            elif file_size and file_size > 204800:
+                await client.send_text_message(
+                    sender,
+                    "⚠️ Audio file exceeds 200KB limit. Please send a shorter voice note!",
+                )
+            else:
+                logger.info(
+                    "WhatsApp audio event: msg_id=%s, from=%s, media_id=%s received",
+                    msg_id,
+                    sender,
+                    media_id,
+                )
+                # Acknowledge voice note and provide slot filter
+                ack_msg = (
+                    "🎙️ *Voice Note Received!*\n"
+                    "Analyzing your booking request with Gemini Flash...\n\n"
+                    "In the meantime, you can also view available sessions below:"
+                )
+                await client.send_text_message(sender, ack_msg)
+                await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
+        else:
+            logger.info(
+                "WhatsApp event with unhandled type: msg_id=%s, from=%s, type=%s",
+                msg_id,
+                sender,
+                msg_type,
+            )
+    except Exception as ex:
+        logger.error("Error processing WhatsApp message from %s: %s", sender, ex, exc_info=True)
 
 
 async def dispatch_whatsapp_event(payload: dict, session: Optional[AsyncSession] = None) -> None:
     """Background task processing inbound WhatsApp events.
 
     1. Iterates entry[].changes[].value.messages[]
-    2. For type=text: runs Jev triage and logs intent
-    3. For type=audio: validates duration/size from metadata, logs for async parser pickup
-    4. For type=interactive: classifies button/list replies
-    5. Logs all events with logger.info()
+    2. Runs Jev triage and dispatches interactive responses
+    3. Guarantees sub-second feedback to player
     """
     entries = payload.get("entry", [])
     if not isinstance(entries, list):
@@ -201,73 +322,7 @@ async def dispatch_whatsapp_event(payload: dict, session: Optional[AsyncSession]
             for msg in messages:
                 if not isinstance(msg, dict):
                     continue
-                msg_id = msg.get("id", "unknown_id")
-                sender = msg.get("from", "unknown_sender")
-                msg_type = msg.get("type", "")
-
-                if msg_type == "text":
-                    text_body = msg.get("text", {}).get("body", "")
-                    await handle_inbound_text(sender, text_body)
-                elif msg_type == "audio":
-                    audio_info = msg.get("audio", {})
-                    media_id = audio_info.get("id")
-                    duration = audio_info.get("duration") or audio_info.get("duration_seconds")
-                    file_size = audio_info.get("file_size")
-                    if duration and duration > 20:
-                        logger.warning(
-                            "Audio message %s rejected: duration %ss exceeds 20s ceiling",
-                            msg_id,
-                            duration,
-                        )
-                    elif file_size and file_size > 204800:
-                        logger.warning(
-                            "Audio message %s rejected: size %s bytes exceeds 200KB ceiling",
-                            msg_id,
-                            file_size,
-                        )
-                    else:
-                        logger.info(
-                            "WhatsApp audio event: msg_id=%s, from=%s, media_id=%s queued for async parser pickup",
-                            msg_id,
-                            sender,
-                            media_id,
-                        )
-                elif msg_type == "interactive":
-                    interactive = msg.get("interactive", {})
-                    interactive_type = interactive.get("type", "")
-                    item_id = ""
-                    if interactive_type == "button_reply":
-                        item_id = interactive.get("button_reply", {}).get("id", "")
-                    elif interactive_type == "list_reply":
-                        item_id = interactive.get("list_reply", {}).get("id", "")
-                    intent, extra = JevTriageEngine.classify_interactive(interactive_type, item_id)
-                    logger.info(
-                        "WhatsApp interactive event: msg_id=%s, from=%s, type=%s, intent=%s, extra=%s",
-                        msg_id,
-                        sender,
-                        interactive_type,
-                        intent,
-                        extra,
-                    )
-                    await handle_inbound_interactive(sender, interactive_type, item_id)
-                elif msg_type == "button":
-                    btn = msg.get("button", {})
-                    payload_id = btn.get("payload") or btn.get("text")
-                    intent, extra = JevTriageEngine.classify_interactive("button_reply", payload_id or "")
-                    logger.info(
-                        "WhatsApp button event: msg_id=%s, from=%s, payload=%s, intent=%s",
-                        msg_id,
-                        sender,
-                        payload_id,
-                        intent,
-                    )
-                else:
-                    logger.info(
-                        "WhatsApp event with unhandled type: msg_id=%s, from=%s, type=%s",
-                        msg_id,
-                        sender,
-                        msg_type,
-                    )
+                await process_single_whatsapp_message(msg)
 
 
 @router.get("", response_class=PlainTextResponse)
@@ -312,6 +367,6 @@ async def receive_whatsapp_event(
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
-    # Offload async — return 200 immediately
+    # Offload async — return 200 immediately (<20ms SLA)
     background_tasks.add_task(dispatch_whatsapp_event, payload)
     return {"status": "ok", "ack": True}

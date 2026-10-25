@@ -4,10 +4,13 @@ Strictly enforces Meta API payload limits:
 - Interactive List: max 10 rows per section, 24-char title cap, 72-char desc cap.
 - Interactive Button: max 3 buttons.
 """
+import logging
 from typing import List, Dict, Any, Optional
 import httpx
 
 from backend.app.core.config import settings
+
+logger = logging.getLogger("pitchbox.whatsapp_client")
 
 
 class WhatsAppClient:
@@ -20,14 +23,31 @@ class WhatsAppClient:
 
     async def send_message(self, payload: dict) -> dict:
         """Sends a WhatsApp message payload via Meta Cloud API."""
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.post(
                 self._base_url,
                 json=payload,
                 headers={"Authorization": f"Bearer {self.token}"},
             )
+            if response.status_code >= 400:
+                logger.error(
+                    "Meta WhatsApp API error: status=%d, body=%s",
+                    response.status_code,
+                    response.text,
+                )
             response.raise_for_status()
             return response.json()
+
+    async def send_text_message(self, recipient_phone: str, text: str) -> dict:
+        """Sends a simple plain-text message."""
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": recipient_phone,
+            "type": "text",
+            "text": {"body": text},
+        }
+        return await self.send_message(payload)
 
     async def send_slot_availability_list(
         self,
