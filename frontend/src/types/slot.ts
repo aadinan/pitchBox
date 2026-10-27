@@ -44,6 +44,24 @@ export interface TurfSlot {
   block_reason?: string;
   flash_discount_active?: boolean;
   booking?: BookingDetails;
+  date?: string;
+  is_cross_midnight?: boolean;
+  cross_midnight_end_date?: string;
+  ground_name?: string;
+  ground_id?: string;
+}
+
+export interface Ground {
+  ground_id: string;
+  name: string; // e.g. "Ground A", "Ground B"
+  pitch_types: PitchType[];
+  is_active: boolean;
+}
+
+export interface CalendarDay {
+  date: string; // YYYY-MM-DD
+  display_label: string; // e.g. "Today", "Mon 28 Oct"
+  slots: TurfSlot[];
 }
 
 export interface OfflineSettlementItem {

@@ -4,9 +4,9 @@ Enforces online live availability checks, anti-leakage Dual-Pill Drawer, and che
 """
 import uuid
 import logging
-from typing import List, Any
+from typing import List, Any, Optional
 from datetime import datetime, timezone, timedelta
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -95,31 +95,69 @@ class OfflineSettlementBatch(BaseModel):
         return coerce_uuid(v)
 
 
+def _resolve_ground_name(ground_id: Optional[str]) -> str:
+    if not ground_id:
+        return "Ground A"
+    normalized = ground_id.strip().lower()
+    if normalized.endswith("b") or normalized == "ground-b":
+        return "Ground B"
+    if normalized.endswith("c") or normalized == "ground-c":
+        return "Ground C"
+    return "Ground A"
+
+
 @router.get("/slots/{turf_id}")
 async def get_caretaker_slots(
     turf_id: uuid.UUID,
+    ground_id: Optional[str] = Query(default=None, description="Optional ground filter"),
+    days: int = Query(default=1, ge=1, le=7, description="Number of calendar days (1-7)"),
     session: AsyncSession = Depends(get_db),
 ):
-    """Fetches upcoming slots for the caretaker mobile web calendar."""
-    stmt = (
-        select(Slot)
-        .where(Slot.turf_id == turf_id)
-        .order_by(Slot.start_time)
-        .limit(48)
-    )
-    result = await session.execute(stmt)
-    slots = result.scalars().all()
+    """Fetches upcoming slots for the caretaker mobile web calendar with multi-ground and cross-midnight metadata."""
+    max_limit = max(48, days * 24)
+    stmt = select(Slot).where(Slot.turf_id == turf_id)
 
-    return [
-        {
-            "slot_id": str(s.id),
-            "start_time": s.start_time.isoformat(),
-            "end_time": s.end_time.isoformat(),
-            "status": s.status,
-            "hourly_rate": float(s.price),
-        }
-        for s in slots
-    ]
+    if ground_id is not None and hasattr(Slot, "ground_id"):
+        stmt = stmt.where(getattr(Slot, "ground_id") == ground_id)
+
+    stmt = stmt.order_by(Slot.start_time).limit(max_limit)
+    result = await session.execute(stmt)
+    slots = list(result.scalars().all())
+
+    if ground_id is not None and not hasattr(Slot, "ground_id"):
+        slots = [
+            s
+            for s in slots
+            if getattr(s, "ground_id", ground_id) == ground_id
+        ]
+
+    if slots and days < 7:
+        first_date = slots[0].start_time.date()
+        cutoff_date = first_date + timedelta(days=days)
+        slots = [s for s in slots if s.start_time.date() < cutoff_date]
+
+    response_payload = []
+    for s in slots:
+        slot_ground_id = getattr(s, "ground_id", None) or ground_id or "ground-a"
+        slot_ground_name = getattr(s, "ground_name", None) or _resolve_ground_name(slot_ground_id)
+        is_cross_midnight = s.start_time.hour >= 22
+        logical_date = s.start_time.date().isoformat()
+
+        response_payload.append(
+            {
+                "slot_id": str(s.id),
+                "start_time": s.start_time.isoformat(),
+                "end_time": s.end_time.isoformat(),
+                "status": s.status,
+                "hourly_rate": float(s.price),
+                "ground_id": slot_ground_id,
+                "ground_name": slot_ground_name,
+                "date": logical_date,
+                "is_cross_midnight": is_cross_midnight,
+            }
+        )
+
+    return response_payload
 
 
 @router.post("/live-ping")

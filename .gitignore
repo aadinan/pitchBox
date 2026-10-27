@@ -39,3 +39,6 @@ scripts/prompt_*.txt
 
 
 last_webhook.json
+
+scripts/argon_output/
+data/

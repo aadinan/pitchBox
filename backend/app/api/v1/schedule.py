@@ -1,12 +1,14 @@
 """PitchBox Schedule & Availability Grid API Endpoints.
 
-Serves cinema-style 800x600 PNG schedule images generated dynamically via PIL in < 30ms.
+Serves cinema-style 800x600 PNG schedule images generated dynamically via PIL in < 30ms,
+and provides a read-only public slot availability feed for the player booking portal.
 """
 import uuid
 import logging
 from datetime import date, datetime, timezone, timedelta
-from typing import Optional, Dict, Tuple
+from typing import Optional, Dict, Tuple, List, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -18,11 +20,105 @@ from backend.app.services.pil_grid import PILScheduleGridRenderer
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/schedule", tags=["Schedule Grid"])
+router = APIRouter(tags=["Schedule Grid & Public Availability"])
 
 
-@router.get("/grid/{turf_id}", response_class=Response)
-@router.get("/{turf_id}", response_class=Response)
+class PublicSlotItem(BaseModel):
+    slot_id: str
+    pitch_type: str
+    date: str          # YYYY-MM-DD
+    start_time: str    # ISO
+    end_time: str      # ISO
+    status: Literal["AVAILABLE", "BOOKED", "HELD", "BLOCKED"]
+    hourly_rate: float
+    is_cross_midnight: bool
+
+
+def map_to_public_status(raw_status: str) -> Literal["AVAILABLE", "BOOKED", "HELD", "BLOCKED"]:
+    """Maps internal slot states to strictly one of 4 public-safe statuses."""
+    normalized = (raw_status or "").upper()
+    if normalized in ("AVAILABLE", "HELD", "BLOCKED"):
+        return normalized  # type: ignore[return-value]
+    return "BOOKED"
+
+
+@router.get("/public/availability", response_model=List[PublicSlotItem])
+async def get_public_availability(
+    turf_id: str = Query(..., description="Turf UUID"),
+    days: int = Query(7, ge=1, description="Number of days to fetch (capped at 7)"),
+    session: AsyncSession = Depends(get_db),
+) -> List[PublicSlotItem]:
+    """Returns a public-safe slot summary (no captain names, phones, or booking refs)."""
+    effective_days = min(max(days, 1), 7)
+
+    try:
+        turf_uuid = uuid.UUID(turf_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid turf_id UUID format")
+
+    turf = await session.get(Turf, turf_uuid)
+    default_rate = float(turf.hourly_rate_standard) if turf and turf.hourly_rate_standard else 1200.0
+
+    # Map pitch_id -> pitch name / sport type
+    stmt_pitches = select(Pitch).where(Pitch.turf_id == turf_uuid)
+    res_pitches = await session.execute(stmt_pitches)
+    pitches = res_pitches.scalars().all()
+    pitch_map: Dict[uuid.UUID, str] = {}
+    for p in pitches:
+        pitch_map[p.id] = getattr(p, "pitch_type", None) or getattr(p, "name", "7s Football")
+
+    now_utc = datetime.now(timezone.utc)
+    start_date = now_utc.date()
+    end_date = start_date + timedelta(days=effective_days)
+
+    start_dt = datetime(start_date.year, start_date.month, start_date.day, 0, 0, 0, tzinfo=timezone.utc)
+    end_dt = datetime(end_date.year, end_date.month, end_date.day, 0, 0, 0, tzinfo=timezone.utc)
+
+    stmt_slots = (
+        select(Slot)
+        .where(
+            Slot.turf_id == turf_uuid,
+            Slot.start_time >= start_dt,
+            Slot.start_time < end_dt,
+        )
+        .order_by(Slot.start_time.asc())
+    )
+    res_slots = await session.execute(stmt_slots)
+    slots = res_slots.scalars().all()
+
+    public_items: List[PublicSlotItem] = []
+    for s in slots:
+        slot_start: datetime = s.start_time
+        slot_end: datetime = getattr(s, "end_time", None) or (slot_start + timedelta(hours=1))
+        slot_date_str = slot_start.date().isoformat()
+        if (slot_start.date() - start_date).days >= effective_days:
+            continue
+
+        pitch_label = (
+            getattr(s, "pitch_type", None)
+            or pitch_map.get(getattr(s, "pitch_id", None), "7s Football")
+        )
+        rate = float(getattr(s, "hourly_rate", None) or getattr(s, "price", None) or default_rate)
+        is_cross_midnight = slot_end.date() > slot_start.date() or (0 <= slot_start.hour < 4)
+
+        public_items.append(
+            PublicSlotItem(
+                slot_id=str(s.id),
+                pitch_type=str(pitch_label),
+                date=slot_date_str,
+                start_time=slot_start.isoformat(),
+                end_time=slot_end.isoformat(),
+                status=map_to_public_status(str(s.status)),
+                hourly_rate=rate,
+                is_cross_midnight=is_cross_midnight,
+            )
+        )
+
+    return public_items
+
+
+@router.get("/schedule/grid/{turf_id}", response_class=Response)
+@router.get("/schedule/{turf_id}", response_class=Response)
 async def get_schedule_grid_image(
     turf_id: uuid.UUID,
     pitch_id: Optional[uuid.UUID] = Query(None, description="Optional pitch UUID to scope grid"),

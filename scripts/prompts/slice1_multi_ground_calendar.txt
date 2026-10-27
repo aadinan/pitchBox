@@ -1,0 +1,141 @@
+You are an expert React + TypeScript + Tailwind CSS engineer building PitchBox, a sports facility PWA.
+
+## DESIGN SYSTEM — "Stadium Floodlight Neon"
+- Background: `#090D16` (near-black)
+- Primary Emerald: `#10B981`
+- Cyan Accent: `#06B6D4`
+- Amber Warning: `#F59E0B`
+- Rose Alert: `#F43F5E`
+- Typography: `Plus Jakarta Sans` (display), `JetBrains Mono` (numbers/codes)
+- NO white backgrounds. All cards use dark tinted surfaces.
+- DO NOT copy TurfBox colors, logos, or branding.
+
+## TASK: Slice 1 — Multi-Ground Calendar + Cross-Midnight Support
+
+Generate COMPLETE, production-ready TypeScript/React code for:
+
+### 1. `frontend/src/types/slot.ts` (UPDATE — add these fields)
+Add to `TurfSlot`:
+- `date: string` (YYYY-MM-DD, the logical booking date for cross-midnight grouping)
+- `is_cross_midnight: boolean`
+- `cross_midnight_end_date?: string`
+- `ground_name?: string`
+- `ground_id?: string`
+
+Add new types:
+```ts
+export interface Ground {
+  ground_id: string;
+  name: string; // e.g. "Ground A", "Ground B"
+  pitch_types: PitchType[];
+  is_active: boolean;
+}
+
+export interface CalendarDay {
+  date: string; // YYYY-MM-DD
+  display_label: string; // e.g. "Today", "Mon 28 Oct"
+  slots: TurfSlot[];
+}
+```
+
+### 2. `frontend/src/hooks/useMultiGroundSlots.ts` (NEW)
+A custom hook that:
+- Accepts `turf_id: string` and `ground_ids: string[]`
+- Fetches slots for each ground from `GET /api/v1/crm/slots/{turf_id}?ground_id={gid}&days=7`
+- Groups slots by `date` (the LOGICAL booking date, so a 11 PM–1 AM slot belongs to the 11 PM date, NOT the next day)
+- Returns:
+  ```ts
+  {
+    days: CalendarDay[]; // 7-day window
+    grounds: Ground[];
+    selectedGroundId: string | null;
+    setSelectedGroundId: (id: string) => void;
+    selectedDate: string;
+    setSelectedDate: (date: string) => void;
+    isLoading: boolean;
+    error: string | null;
+    refetch: () => void;
+  }
+  ```
+- Cross-midnight logic: if `start_time.hour >= 22`, mark `is_cross_midnight = true`; group under the START date.
+- Uses `useSlotWebSocket` from `frontend/src/hooks/useSlotWebSocket.ts` for real-time updates.
+
+### 3. `frontend/src/components/DayPicker.tsx` (NEW)
+A 7-day horizontal date pill strip:
+- Shows: Today, Tomorrow, then 5 more days
+- Active pill: `bg-[#10B981] text-black font-black`
+- Inactive pill: `bg-[#0F1927] text-gray-300 border border-[#1E2D40]`
+- Scroll-free on mobile (grid-cols-7 or flex-nowrap)
+- Shows slot count badge (available count) on each day
+- Props: `{ days: CalendarDay[]; selectedDate: string; onSelect: (date: string) => void }`
+
+### 4. `frontend/src/components/GroundSelector.tsx` (NEW)
+A horizontal ground tab row:
+- Pill for each ground (Ground A, Ground B, etc.)
+- Selected ground: bold neon emerald border + `#0B2620` tint bg
+- "All Grounds" toggle that shows all grounds side-by-side
+- Props: `{ grounds: Ground[]; selectedGroundId: string | null; onSelect: (id: string | null) => void }`
+
+### 5. `frontend/src/components/CrossMidnightSlotCard.tsx` (NEW)
+Special slot card variant for cross-midnight slots:
+- Renders a slim amber badge: `⚠️ CROSSES MIDNIGHT — Ends next day`
+- Shows: "11:00 PM → 01:00 AM (+1)" with the `+1` next-day badge in amber
+- Otherwise inherits full SlotGrid card behavior (check-in, Dual-Pill, settle buttons)
+- Props: same as a single slot card from SlotGrid
+
+### 6. `frontend/src/components/MultiGroundCalendar.tsx` (NEW)
+Root orchestrator component combining DayPicker + GroundSelector + SlotGrid:
+- Layout: `DayPicker` (top) → `GroundSelector` (below) → `SlotGrid` filtered to selected date + ground
+- If "All Grounds" is selected: renders separate `<section>` for each ground side-by-side (grid-cols-1 md:grid-cols-2)
+- Cross-midnight slots rendered via `CrossMidnightSlotCard`
+- Empty state: neon wireframe "No slots scheduled" card with `[+ Block Slots]` owner action
+- Props:
+  ```ts
+  interface MultiGroundCalendarProps {
+    turf_id: string;
+    isOnline: boolean;
+    onWalkInPing: (slot: TurfSlot, mode: 'UPI_SOUNDBOX' | 'CASH') => Promise<void>;
+    onCheckIn: (slot: TurfSlot) => Promise<void>;
+    onOpenSettleModal: (slot: TurfSlot) => void;
+  }
+  ```
+
+### 7. Update `frontend/src/views/CaretakerDeskView.tsx`
+Replace the existing `<SlotGrid>` usage with `<MultiGroundCalendar>`, passing all required props through.
+
+### 8. Backend: `backend/app/api/v1/caretaker.py` (UPDATE)
+Update `GET /api/v1/crm/slots/{turf_id}` to:
+- Accept optional query params: `ground_id: Optional[str]` and `days: int = 1` (default 1, max 7)
+- Filter Slot by `ground_id` if provided
+- Return slots for the next `days` calendar days
+- Add `ground_id`, `ground_name`, `date`, `is_cross_midnight` fields to response
+- Cross-midnight: if `slot.start_time.hour >= 22`, set `is_cross_midnight=True` and `date` = start_time.date().isoformat()
+
+### 9. Vitest tests: `frontend/src/__tests__/multi_ground_calendar.test.tsx` (NEW)
+Write tests covering:
+- `DayPicker` renders 7 days, selects correct date on click
+- `GroundSelector` "All Grounds" toggle works
+- `CrossMidnightSlotCard` shows amber badge for slots with `is_cross_midnight=true`
+- `MultiGroundCalendar` renders ground sections when "All Grounds" is selected
+- Empty state renders when `filteredSlots.length === 0`
+
+## OUTPUT FORMAT
+Use this exact delimiter format so an unpack script can split files:
+
+=== FILE: frontend/src/types/slot.ts ===
+<full updated file content>
+=== END FILE ===
+
+=== FILE: frontend/src/hooks/useMultiGroundSlots.ts ===
+<full file content>
+=== END FILE ===
+
+(repeat for every file)
+
+## CONSTRAINTS
+- TypeScript strict mode. No `any` unless unavoidable.
+- All Tailwind classes use the Stadium Floodlight Neon palette above.
+- Mobile-first (min-w-0 flex-wrap, no horizontal overflow on 375px screens).
+- No new npm packages — use only what's in the existing package.json (React, Tailwind, Lucide React, Vitest).
+- Preserve all existing AGENTS.md invariants: 10-State FSM, Dual-Pill Drawer, ₹100/hr micro-advance, ₹80/₹20 split.
+- Do NOT break existing tests in `pwa.test.tsx` and `command_center.test.tsx`.

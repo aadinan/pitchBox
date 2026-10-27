@@ -1,135 +1,114 @@
+#!/usr/bin/env python3
 """
-Ask Argon - Helper utility for PitchBox Orchestrator
-Delegates heavy code generation tasks to models/gemini-4-argon using the official google-genai SDK.
-"""
+ask_argon.py — Lightweight helper to delegate code generation to models/gemini-4-argon.
 
+Usage:
+  python scripts/ask_argon.py --prompt "Your prompt here"
+  python scripts/ask_argon.py --prompt-file prompts/my_prompt.txt --context file1.py file2.md
+  python scripts/ask_argon.py --prompt "Build X" --context AGENTS.md Doc/SAD.md --output out.txt
+"""
 import argparse
 import os
 import sys
 from pathlib import Path
-from dotenv import load_dotenv
 
-# Load environment variables (.env)
-load_dotenv()
+def load_env():
+    """Load .env from project root (one level up from scripts/)."""
+    env_path = Path(__file__).parent.parent / ".env"
+    if env_path.exists():
+        with open(env_path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, _, val = line.partition("=")
+                    os.environ.setdefault(key.strip(), val.strip())
 
-DEFAULT_MODEL = "gemini-4-argon"
-
-
-def get_client():
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        sys.stderr.write("Error: GEMINI_API_KEY environment variable is not set.\n")
-        sys.exit(1)
-    
-    try:
-        from google import genai
-        return genai.Client(api_key=api_key)
-    except ImportError:
-        sys.stderr.write("Error: 'google-genai' package is not installed. Run `pip install google-genai`.\n")
-        sys.exit(1)
-
-
-def assemble_context(file_paths: list[str]) -> str:
-    """Read and format content from context files."""
-    context_blocks = []
-    for fp in file_paths:
-        p = Path(fp)
-        if not p.is_file():
-            sys.stderr.write(f"Warning: Context file not found: {fp}\n")
+def build_context_xml(context_files: list[str]) -> str:
+    """Wrap each context file in <file path="...">...</file> XML tags."""
+    parts = []
+    for path_str in context_files:
+        p = Path(path_str)
+        if not p.exists():
+            print(f"[WARN] Context file not found, skipping: {path_str}", file=sys.stderr)
             continue
         try:
-            content = p.read_text(encoding="utf-8")
-            context_blocks.append(f"### Context File: {fp}\n```\n{content}\n```\n")
+            content = p.read_text(encoding="utf-8", errors="replace")
+            parts.append(f'<file path="{p.as_posix()}">\n{content}\n</file>')
         except Exception as e:
-            sys.stderr.write(f"Warning: Failed to read {fp}: {e}\n")
-    return "\n".join(context_blocks)
-
-
-def ask_argon(
-    prompt: str,
-    context_files: list[str] = None,
-    system_instruction: str = None,
-    model: str = DEFAULT_MODEL,
-) -> str:
-    """Send prompt and context files to gemini-4-argon."""
-    client = get_client()
-
-    contents = []
-
-    if context_files:
-        context_str = assemble_context(context_files)
-        if context_str:
-            contents.append(f"REFERENCE / CONTEXT FILES:\n\n{context_str}\n\n---\n")
-
-    contents.append(prompt)
-
-    config = {}
-    if system_instruction:
-        from google.genai import types
-        config["system_instruction"] = system_instruction
-
-    try:
-        if config:
-            from google.genai import types
-            gen_config = types.GenerateContentConfig(**config)
-            response = client.models.generate_content(
-                model=model,
-                contents=contents,
-                config=gen_config,
-            )
-        else:
-            response = client.models.generate_content(
-                model=model,
-                contents=contents,
-            )
-        return response.text or ""
-    except Exception as e:
-        sys.stderr.write(f"Error calling {model}: {e}\n")
-        sys.exit(1)
-
+            print(f"[WARN] Could not read {path_str}: {e}", file=sys.stderr)
+    return "\n\n".join(parts)
 
 def main():
-    parser = argparse.ArgumentParser(description="Query gemini-4-argon with context files.")
-    parser.add_argument("--prompt", "-p", type=str, help="Instruction or prompt to send.")
-    parser.add_argument("--prompt-file", "-pf", type=str, help="Path to file containing prompt text.")
-    parser.add_argument("--files", "-f", nargs="*", default=[], help="List of context file paths.")
-    parser.add_argument("--system", "-s", type=str, default=None, help="System instruction.")
-    parser.add_argument("--output", "-o", type=str, default=None, help="File path to save response.")
-    parser.add_argument("--model", "-m", type=str, default=DEFAULT_MODEL, help=f"Model name (default: {DEFAULT_MODEL}).")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
+    load_env()
+
+    parser = argparse.ArgumentParser(description="Send a prompt (+ optional context files) to models/gemini-4-argon.")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--prompt", type=str, help="Inline prompt string.")
+    group.add_argument("--prompt-file", type=str, help="Path to a plain-text file containing the prompt.")
+    parser.add_argument("--context", nargs="*", default=[], metavar="FILE",
+                        help="List of local file paths to include as XML-tagged context.")
+    parser.add_argument("--model", type=str, default="models/gemini-4-argon",
+                        help="Gemini model to use (default: models/gemini-4-argon).")
+    parser.add_argument("--output", type=str, default=None,
+                        help="Optional file path to save the full response text.")
+    parser.add_argument("--max-tokens", type=int, default=65536,
+                        help="Max output tokens (default: 65536).")
     args = parser.parse_args()
 
-    # Determine prompt content
-    prompt_text = ""
-    if args.prompt_file:
-        p_path = Path(args.prompt_file)
-        if not p_path.is_file():
-            sys.stderr.write(f"Error: Prompt file not found: {args.prompt_file}\n")
-            sys.exit(1)
-        prompt_text = p_path.read_text(encoding="utf-8")
-    elif args.prompt:
+    # Resolve prompt text
+    if args.prompt:
         prompt_text = args.prompt
-    elif not sys.stdin.isatty():
-        prompt_text = sys.stdin.read()
     else:
-        sys.stderr.write("Error: Please provide --prompt, --prompt-file, or pipe input via stdin.\n")
+        pf = Path(args.prompt_file)
+        if not pf.exists():
+            print(f"[ERROR] Prompt file not found: {args.prompt_file}", file=sys.stderr)
+            sys.exit(1)
+        prompt_text = pf.read_text(encoding="utf-8")
+
+    # Build full message
+    api_key = os.environ.get("GEMINI_API_KEY", "")
+    if not api_key:
+        print("[ERROR] GEMINI_API_KEY is not set in environment or .env", file=sys.stderr)
         sys.exit(1)
 
-    result = ask_argon(
-        prompt=prompt_text,
-        context_files=args.files,
-        system_instruction=args.system,
+    context_xml = build_context_xml(args.context) if args.context else ""
+    full_prompt = f"{context_xml}\n\n{prompt_text}".strip() if context_xml else prompt_text
+
+    # Call Gemini API via google-genai SDK
+    try:
+        from google import genai
+        from google.genai import types
+    except ImportError:
+        print("[ERROR] google-genai not installed. Run: pip install google-genai", file=sys.stderr)
+        sys.exit(1)
+
+    client = genai.Client(api_key=api_key)
+
+    print(f"[INFO] Sending to {args.model} ({len(full_prompt):,} chars)...", file=sys.stderr)
+
+    response = client.models.generate_content(
         model=args.model,
+        contents=full_prompt,
+        config=types.GenerateContentConfig(
+            max_output_tokens=args.max_tokens,
+            temperature=0.2,
+        ),
     )
+
+    result_text = response.text
 
     if args.output:
         out_path = Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(result, encoding="utf-8")
-        print(f"Response written to: {args.output}")
-    else:
-        print(result)
+        out_path.write_text(result_text, encoding="utf-8")
+        print(f"[INFO] Response saved to {args.output}", file=sys.stderr)
 
+    print(result_text)
 
 if __name__ == "__main__":
     main()

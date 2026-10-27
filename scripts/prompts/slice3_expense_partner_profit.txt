@@ -1,0 +1,164 @@
+You are an expert FastAPI + React + TypeScript engineer building PitchBox, a sports facility management PWA.
+
+## DESIGN SYSTEM — "Stadium Floodlight Neon"
+- Background: `#090D16`, Primary: `#10B981`, Cyan: `#06B6D4`, Amber: `#F59E0B`, Rose: `#F43F5E`
+- Typography: `Plus Jakarta Sans` (display), `JetBrains Mono` (numbers)
+
+## TASK: Slice 3 — Expense Tracker + Partner Profit Splits
+
+### What to Build
+
+#### A. Backend — `backend/app/api/v1/admin.py` (UPDATE — add endpoints)
+
+Add these endpoints to the existing admin router:
+
+**1. `POST /api/v1/admin/expenses`**
+Logs a turf operating expense.
+
+Request schema:
+```python
+class ExpenseCreate(BaseModel):
+    turf_id: uuid.UUID
+    category: Literal["ELECTRICITY", "WATER", "MAINTENANCE", "GROUNDSKEEPER_SALARY", "EQUIPMENT", "MISCELLANEOUS"]
+    amount: float = Field(..., gt=0)
+    description: str = Field(..., max_length=500)
+    expense_date: date  # Python date
+    recorded_by: str = Field(..., max_length=100)
+```
+
+Response schema:
+```python
+class ExpenseResponse(BaseModel):
+    expense_id: str
+    turf_id: str
+    category: str
+    amount: float
+    description: str
+    expense_date: str
+    recorded_by: str
+    created_at: str
+```
+
+Since there's no Expense model yet, store in a JSON file `data/expenses_{turf_id}.json` (append mode). This is acceptable for the MVP.
+
+**2. `GET /api/v1/admin/expenses`**
+Query params: `turf_id`, `start_date: Optional[date]`, `end_date: Optional[date]`, `category: Optional[str]`
+Returns list of `ExpenseResponse`.
+
+**3. `GET /api/v1/admin/partner-profit`**
+Query params: `turf_id`, `month: int` (1-12), `year: int`
+
+Returns profit split summary:
+```python
+class PartnerProfitResponse(BaseModel):
+    turf_id: str
+    month: int
+    year: int
+    gross_revenue: float
+    total_expenses: float
+    net_profit: float
+    partners: list[PartnerShare]
+
+class PartnerShare(BaseModel):
+    partner_name: str
+    ownership_pct: float  # 0-100
+    profit_share: float   # net_profit * ownership_pct / 100
+```
+
+Use a hardcoded partner config file `data/partners_{turf_id}.json` for MVP (owner can edit the JSON). If file doesn't exist, return a single partner with 100% ownership.
+
+**Pytest tests: `tests/test_admin_expenses.py` (NEW)**
+- `test_log_expense_success`
+- `test_get_expenses_filtered_by_category`
+- `test_partner_profit_split_100pct_when_single_owner`
+- `test_partner_profit_split_multipartner`
+
+Use `pytest` fixtures. Mock file I/O with `tmp_path`.
+
+#### B. Frontend — `frontend/src/components/ExpenseTrackerPanel.tsx` (NEW)
+
+**Layout:**
+1. Header: "💸 Expense Tracker"
+2. Quick-add form (inline, not modal):
+   - Category dropdown: ELECTRICITY, WATER, MAINTENANCE, GROUNDSKEEPER_SALARY, EQUIPMENT, MISCELLANEOUS
+   - Amount: large numeric input (₹ prefix)
+   - Description: text input
+   - Date: `<input type="date">` defaulting to today
+   - Submit: "➕ Log Expense" button in rose accent
+3. Expense list (last 30 days, newest first):
+   - Category icon + label (use Lucide icons: Zap, Droplets, Wrench, Users, Package, MoreHorizontal)
+   - Amount in amber mono font
+   - Date + description in small gray text
+   - Running total at bottom: "Total Expenses This Month: ₹{total}"
+4. Empty state: "No expenses logged yet. Tap ➕ to add."
+
+**Props:**
+```ts
+interface ExpenseTrackerPanelProps {
+  turf_id: string;
+}
+```
+
+#### C. Frontend — `frontend/src/components/PartnerProfitPanel.tsx` (NEW)
+
+**Layout:**
+1. Header: "🤝 Partner Profit Splits — {Month} {Year}"
+2. Month/Year selector (prev/next arrows, no calendar popup)
+3. Summary row:
+   - Gross Revenue (emerald)
+   - Total Expenses (rose)
+   - Net Profit (large, cyan if positive, rose if negative)
+4. Partner cards grid:
+   - Each card: Partner Name + Ownership % badge + "₹{profit_share}" large mono
+   - Color coded by ownership: primary owner = emerald, secondary = cyan, others = amber
+
+**Props:**
+```ts
+interface PartnerProfitPanelProps {
+  turf_id: string;
+}
+```
+
+#### D. Update `frontend/src/views/ManagerConsoleView.tsx`
+Add tabs or accordion sections:
+- "Expenses" tab → `<ExpenseTrackerPanel turf_id={turf_id} />`
+- "Partner Profits" tab → `<PartnerProfitPanel turf_id={turf_id} />`
+
+#### E. Vitest tests: `frontend/src/__tests__/expense_tracker.test.tsx` (NEW)
+- `ExpenseTrackerPanel` renders form fields
+- Form submission calls `POST /api/v1/admin/expenses`
+- `PartnerProfitPanel` renders partner cards
+- `PartnerProfitPanel` shows negative net profit in rose color
+- Month/year navigation works (prev/next buttons update displayed month)
+
+## OUTPUT FORMAT
+=== FILE: backend/app/api/v1/admin.py ===
+<full UPDATED admin.py including all existing endpoints PLUS the new ones>
+=== END FILE ===
+
+=== FILE: tests/test_admin_expenses.py ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/components/ExpenseTrackerPanel.tsx ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/components/PartnerProfitPanel.tsx ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/views/ManagerConsoleView.tsx ===
+<full updated file>
+=== END FILE ===
+
+=== FILE: frontend/src/__tests__/expense_tracker.test.tsx ===
+<full file>
+=== END FILE ===
+
+## CONSTRAINTS
+- Python 3.12+, FastAPI, Pydantic v2 strict mode.
+- TypeScript strict. No `any`.
+- Stadium Floodlight Neon palette only.
+- No new npm packages or PyPI packages beyond what's installed.
+- Preserve all AGENTS.md invariants.

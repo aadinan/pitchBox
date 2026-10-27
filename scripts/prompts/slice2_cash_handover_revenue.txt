@@ -1,0 +1,115 @@
+You are an expert FastAPI + React + TypeScript engineer building PitchBox, a sports facility management PWA.
+
+## DESIGN SYSTEM — "Stadium Floodlight Neon"
+- Background: `#090D16`, Primary: `#10B981`, Cyan: `#06B6D4`, Amber: `#F59E0B`, Rose: `#F43F5E`
+- Typography: `Plus Jakarta Sans` (display), `JetBrains Mono` (numbers)
+- All cards use dark tinted surfaces. NO white backgrounds.
+
+## TASK: Slice 2 — Cash Handover + Revenue Cross-Check
+
+### Context
+The backend already has:
+- `POST /api/v1/admin/shift-close` returning `ShiftCloseResponse` (variance, variance_status, shortfall_alert)
+- `GET /api/v1/admin/ledger-summary` returning `LedgerSummaryResponse` (advances, soundbox_upi_total, cash_total, today_total_revenue, fee_cap_progress)
+
+### What to Build
+
+#### A. Frontend — `frontend/src/components/ShiftHandoverPanel.tsx` (NEW)
+A mobile-first "End of Shift" panel for caretakers:
+
+**Layout:**
+1. Header: "🔒 Shift Close & Cash Handover" with current timestamp
+2. Form fields:
+   - Caretaker Name (text input, pre-filled if stored in localStorage)
+   - Shift Start / End time pickers (HTML `<input type="time">` styled in dark theme)
+   - "💵 Expected Cash in Drawer" (read-only, computed from today's ledger: `cash_total` from ledger-summary)
+   - "💵 Actual Cash Counted" (numeric input, large font for easy field entry)
+3. Variance display (live computed as user types):
+   - If variance = 0: `✅ BALANCED` in emerald
+   - If variance < 0: `⚠️ SHORTFALL ₹{Math.abs(variance)}` in amber (pulsing border)
+   - If variance > 0: `📈 SURPLUS ₹{variance}` in cyan
+4. Submit button: "🔒 Confirm Handover & Lock Shift"
+5. On success: shows a "Handover Receipt" card with:
+   - Handover ID (monospace font)
+   - Expected vs Actual vs Variance
+   - Status badge
+   - Timestamp
+   - Copy-to-clipboard button for WhatsApp sharing
+
+**Props:**
+```ts
+interface ShiftHandoverPanelProps {
+  turf_id: string;
+  onSuccess: (handoverId: string) => void;
+}
+```
+
+Uses `POST /api/v1/admin/shift-close` and `GET /api/v1/admin/ledger-summary`.
+
+#### B. Frontend — `frontend/src/components/RevenueCrossCheckPanel.tsx` (NEW)
+An owner/manager revenue reconciliation panel:
+
+**Layout:**
+1. Header: "📊 Revenue Cross-Check" with Today's date
+2. Three-column metric grid:
+   - "UPI / Soundbox" (soundbox_upi_total) in cyan
+   - "Cash Collected" (cash_total) in amber
+   - "Total Today" (today_total_revenue) in emerald (larger font)
+3. Advance breakdown:
+   - "₹100/hr Micro-Advances" count + total
+   - "Owner Net Share" (₹80/hr) in emerald
+   - "Platform Fee" with capped indicator (`{fee_cap_progress.toFixed(0)}% of ₹2,999/month cap`)
+   - If cap reached: red badge "✅ CAP REACHED — No more fees this month"
+4. "Monthly Fee Cap" progress bar: `#06B6D4` fill, `bg-[#0F1927]` track
+5. Refresh button + last-updated timestamp
+
+**Props:**
+```ts
+interface RevenueCrossCheckPanelProps {
+  turf_id: string;
+}
+```
+
+Uses `GET /api/v1/admin/ledger-summary?turf_id={turf_id}`.
+
+#### C. Frontend — `frontend/src/views/OwnerDashboardView.tsx` (UPDATE)
+Update the existing `OwnerDashboardView` to:
+- Add a `<RevenueCrossCheckPanel turf_id={turf_id} />` at the top
+- Add a tab or accordion section "Shift Handover" containing `<ShiftHandoverPanel turf_id={turf_id} onSuccess={...} />`
+- Keep any existing content in the view
+
+#### D. Vitest tests: `frontend/src/__tests__/cash_handover.test.tsx` (NEW)
+Write tests for:
+- `ShiftHandoverPanel` shows variance badge when actual < expected
+- `ShiftHandoverPanel` shows BALANCED badge when actual === expected
+- `RevenueCrossCheckPanel` renders metric cards with correct labels
+- `RevenueCrossCheckPanel` shows cap-reached badge when `is_cap_reached = true`
+- Form submission calls `POST /api/v1/admin/shift-close` with correct payload
+
+Mock the API calls with `vi.fn()`.
+
+## OUTPUT FORMAT
+Use this exact delimiter format:
+
+=== FILE: frontend/src/components/ShiftHandoverPanel.tsx ===
+<full file content>
+=== END FILE ===
+
+=== FILE: frontend/src/components/RevenueCrossCheckPanel.tsx ===
+<full file content>
+=== END FILE ===
+
+=== FILE: frontend/src/views/OwnerDashboardView.tsx ===
+<full updated file content>
+=== END FILE ===
+
+=== FILE: frontend/src/__tests__/cash_handover.test.tsx ===
+<full file content>
+=== END FILE ===
+
+## CONSTRAINTS
+- TypeScript strict. No `any`.
+- Mobile-first, 375px safe.
+- Stadium Floodlight Neon palette only.
+- No new npm packages.
+- Preserve all AGENTS.md invariants.

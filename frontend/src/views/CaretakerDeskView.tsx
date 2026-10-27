@@ -12,7 +12,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { TurfSlot, PitchType } from '../types/slot';
-import { SlotGrid } from '../components/SlotGrid';
+import { MultiGroundCalendar } from '../components/MultiGroundCalendar';
 import { SosAlert } from '../components/SosAlert';
 
 const ALL_PITCHES: PitchType[] = [
@@ -60,6 +60,7 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
 
   const focusedSlot =
     slots.find((s) => s.slot_id === focusedSlotId) || slots[0] || null;
+  const activeTurfId = slots[0]?.turf_id || 'turf-arena-01';
 
   // Keyboard shortcuts for Desktop Reception POS
   useEffect(() => {
@@ -86,7 +87,7 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
             ? focusedSlot
             : slots.find((s) => s.status === 'AVAILABLE');
         if (candidate) {
-          onWalkInPing(candidate, 'CASH');
+          void onWalkInPing(candidate, 'CASH');
         }
         return;
       }
@@ -117,7 +118,7 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
                 (s) => s.status === 'BOOKED' || s.status === 'LATE_OVERDUE'
               );
         if (candidate) {
-          onCheckIn(candidate);
+          void onCheckIn(candidate);
         }
       }
     };
@@ -142,29 +143,29 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
       {/* Desktop Reception Shortcut Bar */}
       <div
         data-testid="pos-shortcut-bar"
-        className="flex flex-wrap items-center justify-between gap-3 bg-[#111827] border-2 border-gray-700 rounded-2xl px-4 py-2.5"
+        className="flex flex-wrap items-center justify-between gap-3 bg-[#090D16] border-2 border-[#1E2D40] rounded-2xl px-4 py-2.5"
       >
         <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-gray-300">
-          <Keyboard className="w-4 h-4 text-emerald-400" />
+          <Keyboard className="w-4 h-4 text-[#10B981]" />
           <span>Reception Desk Hotkeys:</span>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-          <span className="px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-600 text-emerald-300">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-bold font-mono">
+          <span className="px-2.5 py-1 rounded-lg bg-[#0F1927] border border-[#1E2D40] text-[#10B981]">
             <kbd className="font-black text-white">[N]</kbd> / <kbd className="font-black text-white">[F1]</kbd> 1-Tap Walk-In Lock
           </span>
-          <span className="px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-600 text-amber-300">
+          <span className="px-2.5 py-1 rounded-lg bg-[#0F1927] border border-[#1E2D40] text-[#F59E0B]">
             <kbd className="font-black text-white">[C]</kbd> Check-In Match
           </span>
-          <span className="px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-600 text-sky-300">
+          <span className="px-2.5 py-1 rounded-lg bg-[#0F1927] border border-[#1E2D40] text-[#06B6D4]">
             <kbd className="font-black text-white">[S]</kbd> Soundbox Settle
           </span>
-          <span className="px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-600 text-gray-300">
+          <span className="px-2.5 py-1 rounded-lg bg-[#0F1927] border border-[#1E2D40] text-gray-300">
             <kbd className="font-black text-white">[Esc]</kbd> Close Modal
           </span>
         </div>
       </div>
 
-      {/* Mobile / Tablet Single-Column View (< 1024px) */}
+      {/* Mobile / Tablet Multi-Ground Calendar View (< 1024px) */}
       <div className="lg:hidden">
         <SosAlert
           overdueSlots={overdueSlots}
@@ -172,14 +173,15 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
           onMarkInTransit={onMarkInTransit}
           onReleaseNoShow={onReleaseNoShow}
         />
-        <SlotGrid
-          slots={slots}
-          selectedPitch={selectedPitch}
-          onSelectPitch={onSelectPitch}
+        <MultiGroundCalendar
+          turf_id={activeTurfId}
           isOnline={isOnline}
           onWalkInPing={onWalkInPing}
           onCheckIn={onCheckIn}
           onOpenSettleModal={onOpenSettleModal}
+          initialSlots={slots}
+          selectedPitch={selectedPitch}
+          onSelectPitch={onSelectPitch}
         />
       </div>
 
@@ -196,18 +198,18 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
               <div
                 key={pitch}
                 data-testid={`pitch-column-${pitch}`}
-                className="bg-[#0E1525] border-2 border-gray-800 rounded-2xl p-3 flex flex-col gap-3"
+                className="bg-[#090D16] border-2 border-[#1E2D40] rounded-2xl p-3 flex flex-col gap-3"
               >
-                <div className="border-b border-gray-800 pb-2 flex items-center justify-between">
+                <div className="border-b border-[#1E2D40] pb-2 flex items-center justify-between">
                   <div>
                     <h3 className="text-sm font-black uppercase tracking-wider text-white">
                       {pitch}
                     </h3>
-                    <p className="text-[11px] font-bold text-gray-400">
+                    <p className="text-[11px] font-bold text-gray-400 font-mono">
                       06:00 AM – 01:00 AM
                     </p>
                   </div>
-                  <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-gray-800 text-emerald-400">
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-black font-mono bg-[#0F1927] text-[#10B981]">
                     {pitchSlots.length} Slots
                   </span>
                 </div>
@@ -221,25 +223,25 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
                         onClick={() => setFocusedSlotId(slot.slot_id)}
                         data-testid={`desktop-slot-${slot.slot_id}`}
                         className={`rounded-xl p-3 border-2 transition cursor-pointer ${
-                          isFocused ? 'ring-2 ring-white ' : ''
+                          isFocused ? 'ring-2 ring-[#06B6D4] ' : ''
                         }${
                           slot.status === 'AVAILABLE'
-                            ? 'bg-emerald-950/60 border-emerald-500'
+                            ? 'bg-[#0F291E] border-[#10B981]'
                             : slot.status === 'IN_PLAY'
-                            ? 'bg-sky-950/80 border-sky-400'
+                            ? 'bg-[#0F1E3A] border-[#06B6D4]'
                             : slot.status === 'BOOKED'
-                            ? 'bg-emerald-900/70 border-emerald-300'
+                            ? 'bg-[#0B2620] border-[#10B981]'
                             : slot.status === 'HELD'
-                            ? 'bg-amber-950/75 border-amber-400'
+                            ? 'bg-[#2E2008] border-[#F59E0B]'
                             : slot.status === 'LATE_OVERDUE'
-                            ? 'bg-red-950/90 border-red-500'
+                            ? 'bg-[#311115] border-[#F43F5E]'
                             : slot.status === 'BLOCKED'
-                            ? 'bg-gray-900 border-gray-600 opacity-75'
-                            : 'bg-gray-900 border-gray-700'
+                            ? 'bg-[#1C1D24] border-gray-600 opacity-75'
+                            : 'bg-[#181B20] border-gray-700'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1 mb-1">
-                          <span className="text-xs font-black text-white">
+                          <span className="text-xs font-black font-mono text-white">
                             {formatShortTime(slot.start_time)}
                           </span>
                           <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-black/50 text-white">
@@ -247,21 +249,21 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
                           </span>
                         </div>
 
-                        <div className="flex items-center justify-between text-xs font-bold text-gray-200 mb-2">
+                        <div className="flex items-center justify-between text-xs font-bold font-mono text-gray-200 mb-2">
                           <span>₹{slot.hourly_rate}/hr</span>
                           {slot.flash_discount_active && (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-amber-300">
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-[#F59E0B]">
                               <Sparkles className="w-3 h-3" /> FLASH
                             </span>
                           )}
                         </div>
 
                         {slot.booking && (
-                          <div className="bg-black/40 rounded-lg p-2 mb-2 text-xs">
+                          <div className="bg-black/40 rounded-lg p-2 mb-2 text-xs font-mono">
                             <p className="font-black text-white truncate">
                               {slot.booking.captain_name} (#{slot.booking.booking_ref})
                             </p>
-                            <p className="text-amber-300 font-bold">
+                            <p className="text-[#F59E0B] font-bold">
                               Due: ₹{slot.booking.balance_due}
                             </p>
                           </div>
@@ -274,9 +276,9 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
                               disabled={!isOnline}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onWalkInPing(slot, 'UPI_SOUNDBOX');
+                                void onWalkInPing(slot, 'UPI_SOUNDBOX');
                               }}
-                              className="py-1.5 px-2 rounded-lg bg-emerald-400 text-black font-black text-[11px] uppercase flex items-center justify-center gap-1 disabled:opacity-40"
+                              className="py-1.5 px-2 rounded-lg bg-[#10B981] text-black font-black text-[11px] uppercase flex items-center justify-center gap-1 disabled:opacity-40"
                             >
                               {!isOnline ? <Lock className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
                               UPI
@@ -286,9 +288,9 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
                               disabled={!isOnline}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onWalkInPing(slot, 'CASH');
+                                void onWalkInPing(slot, 'CASH');
                               }}
-                              className="py-1.5 px-2 rounded-lg bg-amber-400 text-black font-black text-[11px] uppercase flex items-center justify-center gap-1 disabled:opacity-40"
+                              className="py-1.5 px-2 rounded-lg bg-[#F59E0B] text-black font-black text-[11px] uppercase flex items-center justify-center gap-1 disabled:opacity-40"
                             >
                               {!isOnline ? <Lock className="w-3 h-3" /> : <Banknote className="w-3 h-3" />}
                               Cash
@@ -302,9 +304,9 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onCheckIn(slot);
+                                void onCheckIn(slot);
                               }}
-                              className="py-1.5 px-2 rounded-lg bg-sky-400 text-black font-black text-[11px] uppercase flex items-center justify-center gap-1"
+                              className="py-1.5 px-2 rounded-lg bg-[#06B6D4] text-black font-black text-[11px] uppercase flex items-center justify-center gap-1"
                             >
                               <Play className="w-3 h-3" /> Check-In
                             </button>
@@ -314,7 +316,7 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
                                 e.stopPropagation();
                                 onOpenSettleModal(slot);
                               }}
-                              className="py-1.5 px-2 rounded-lg bg-emerald-400 text-black font-black text-[11px] uppercase"
+                              className="py-1.5 px-2 rounded-lg bg-[#10B981] text-black font-black text-[11px] uppercase"
                             >
                               ₹ Settle
                             </button>
@@ -328,7 +330,7 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
                               e.stopPropagation();
                               onOpenSettleModal(slot);
                             }}
-                            className="w-full py-2 rounded-lg bg-amber-400 text-black font-black text-xs uppercase"
+                            className="w-full py-2 rounded-lg bg-[#F59E0B] text-black font-black text-xs uppercase"
                           >
                             Collect ₹{slot.booking?.balance_due ?? 0}
                           </button>
@@ -348,18 +350,18 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
           className="col-span-3 space-y-4 sticky top-20"
         >
           {/* SOS Overdue Dock Section */}
-          <div className="bg-red-950/70 border-2 border-red-500 rounded-2xl p-3.5">
+          <div className="bg-[#311115] border-2 border-[#F43F5E] rounded-2xl p-3.5">
             <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-black uppercase tracking-wider text-red-200 flex items-center gap-1.5">
-                <AlertTriangle className="w-4 h-4 text-red-400" />
+              <span className="text-xs font-black uppercase tracking-wider text-rose-200 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-[#F43F5E]" />
                 SOS Overdue (+5m)
               </span>
-              <span className="px-2 py-0.5 rounded-full text-xs font-black bg-red-500 text-black">
+              <span className="px-2 py-0.5 rounded-full text-xs font-black font-mono bg-[#F43F5E] text-black">
                 {overdueSlots.length}
               </span>
             </div>
             {overdueSlots.length === 0 ? (
-              <p className="text-xs text-red-200/70 font-bold">
+              <p className="text-xs text-rose-200/70 font-bold">
                 Zero overdue check-ins.
               </p>
             ) : (
@@ -367,9 +369,9 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
                 {overdueSlots.map((s) => (
                   <div
                     key={s.slot_id}
-                    className="bg-black/50 border border-red-400/50 rounded-xl p-2.5 text-xs space-y-2"
+                    className="bg-black/50 border border-[#F43F5E]/50 rounded-xl p-2.5 text-xs space-y-2"
                   >
-                    <div className="flex justify-between font-black text-white">
+                    <div className="flex justify-between font-black text-white font-mono">
                       <span>{s.booking?.captain_name}</span>
                       <span>#{s.booking?.booking_ref}</span>
                     </div>
@@ -377,14 +379,14 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onCallCaptain(s)}
-                        className="flex-1 py-1.5 rounded-lg bg-white text-black font-black flex items-center justify-center gap-1"
+                        className="flex-1 py-1.5 rounded-lg bg-[#06B6D4] text-black font-black flex items-center justify-center gap-1"
                       >
                         <PhoneCall className="w-3 h-3" /> Call ({s.booking?.call_attempts ?? 0})
                       </button>
                       <button
                         type="button"
                         onClick={() => onReleaseNoShow(s)}
-                        className="py-1.5 px-2 rounded-lg bg-red-500 text-black font-black"
+                        className="py-1.5 px-2 rounded-lg bg-[#F43F5E] text-black font-black"
                       >
                         Release
                       </button>
@@ -396,13 +398,13 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
           </div>
 
           {/* Active IN_PLAY Matches Dock */}
-          <div className="bg-[#0E1525] border-2 border-sky-500/80 rounded-2xl p-3.5">
+          <div className="bg-[#090D16] border-2 border-[#06B6D4]/80 rounded-2xl p-3.5">
             <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
-                <Clock className="w-4 h-4 text-sky-400" />
+              <span className="text-xs font-black uppercase tracking-wider text-[#06B6D4] flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-[#06B6D4]" />
                 Active In-Play Matches
               </span>
-              <span className="px-2 py-0.5 rounded-full text-xs font-black bg-sky-400 text-black">
+              <span className="px-2 py-0.5 rounded-full text-xs font-black font-mono bg-[#06B6D4] text-black">
                 {inPlaySlots.length}
               </span>
             </div>
@@ -415,19 +417,19 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
                 {inPlaySlots.map((s) => (
                   <div
                     key={s.slot_id}
-                    className="bg-sky-950/60 border border-sky-500/50 rounded-xl p-2.5 text-xs space-y-2"
+                    className="bg-[#0F1E3A] border border-[#06B6D4]/50 rounded-xl p-2.5 text-xs space-y-2"
                   >
-                    <div className="flex justify-between font-black text-white">
+                    <div className="flex justify-between font-black text-white font-mono">
                       <span>{s.pitch_type}</span>
-                      <span className="text-amber-300">Due ₹{s.booking?.balance_due}</span>
+                      <span className="text-[#F59E0B]">Due ₹{s.booking?.balance_due}</span>
                     </div>
-                    <p className="text-gray-300 font-bold">
+                    <p className="text-gray-300 font-bold font-mono">
                       {s.booking?.captain_name} • #{s.booking?.booking_ref}
                     </p>
                     <button
                       type="button"
                       onClick={() => onOpenSettleModal(s)}
-                      className="w-full py-1.5 rounded-lg bg-amber-400 text-black font-black uppercase"
+                      className="w-full py-1.5 rounded-lg bg-[#F59E0B] text-black font-black uppercase"
                     >
                       Settle Balance [S]
                     </button>
@@ -438,13 +440,13 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
           </div>
 
           {/* HELD Pending Payment Countdown Dock */}
-          <div className="bg-[#0E1525] border-2 border-amber-500/80 rounded-2xl p-3.5">
+          <div className="bg-[#090D16] border-2 border-[#F59E0B]/80 rounded-2xl p-3.5">
             <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-amber-400" />
+              <span className="text-xs font-black uppercase tracking-wider text-[#F59E0B] flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-[#F59E0B]" />
                 Pending Holds (5m Lock)
               </span>
-              <span className="px-2 py-0.5 rounded-full text-xs font-black bg-amber-400 text-black">
+              <span className="px-2 py-0.5 rounded-full text-xs font-black font-mono bg-[#F59E0B] text-black">
                 {heldSlots.length}
               </span>
             </div>
@@ -457,10 +459,10 @@ export const CaretakerDeskView: React.FC<CaretakerDeskViewProps> = ({
                 {heldSlots.map((s) => (
                   <div
                     key={s.slot_id}
-                    className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-2.5 text-xs"
+                    className="bg-[#2E2008] border border-[#F59E0B]/40 rounded-xl p-2.5 text-xs"
                   >
                     <p className="font-black text-white">{s.pitch_type}</p>
-                    <p className="text-amber-300 font-bold">
+                    <p className="text-[#F59E0B] font-bold font-mono">
                       {formatShortTime(s.start_time)} • Awaiting UPI QR
                     </p>
                   </div>

@@ -13,6 +13,7 @@ import { SoundboxModal } from './components/SoundboxModal';
 import { CaretakerDeskView } from './views/CaretakerDeskView';
 import { ManagerConsoleView } from './views/ManagerConsoleView';
 import { OwnerDashboardView } from './views/OwnerDashboardView';
+import { PublicBookingPortalView } from './views/PublicBookingPortalView';
 
 const DEFAULT_TURF_ID = '11111111-2222-3333-4444-555555555555';
 
@@ -123,9 +124,24 @@ const INITIAL_DEMO_SLOTS: TurfSlot[] = [
   },
 ];
 
+function extractBookingTurfIdFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const hashPath = window.location.hash.replace(/^#/, '');
+  const hashMatch = hashPath.match(/^\/book\/([^/?#]+)/);
+  if (hashMatch) return hashMatch[1];
+
+  const pathMatch = window.location.pathname.match(/^\/book\/([^/?#]+)/);
+  if (pathMatch) return pathMatch[1];
+
+  return null;
+}
+
 export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
   initialSlotsOverride,
 }) => {
+  const [publicBookTurfId, setPublicBookTurfId] = useState<string | null>(() =>
+    extractBookingTurfIdFromLocation()
+  );
   const [activeRole, setActiveRole] = useState<Role>('caretaker');
   const [selectedPitch, setSelectedPitch] = useState<PitchType>('7s Football');
   const [isOnline, setIsOnline] = useState<boolean>(
@@ -136,6 +152,18 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     getOfflineQueue().length
   );
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    const handleRouteChange = () => {
+      setPublicBookTurfId(extractBookingTurfIdFromLocation());
+    };
+    window.addEventListener('hashchange', handleRouteChange);
+    window.addEventListener('popstate', handleRouteChange);
+    return () => {
+      window.removeEventListener('hashchange', handleRouteChange);
+      window.removeEventListener('popstate', handleRouteChange);
+    };
+  }, []);
 
   const {
     slots,
@@ -190,6 +218,20 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     window.addEventListener('pitchbox:ws-event', handleSimulatedWs);
     return () => window.removeEventListener('pitchbox:ws-event', handleSimulatedWs);
   }, [applyEventToSlots]);
+
+  if (publicBookTurfId) {
+    const waNumber =
+      (import.meta.env && import.meta.env.VITE_WHATSAPP_NUMBER) || '919876543210';
+    return (
+      <PublicBookingPortalView
+        turf_id={publicBookTurfId}
+        turf_name="PitchBox Neon Arena"
+        turf_city="Bengaluru"
+        whatsapp_number={waNumber}
+        maps_url="https://maps.google.com"
+      />
+    );
+  }
 
   const handleWalkInPing = async (slot: TurfSlot, mode: 'UPI_SOUNDBOX' | 'CASH') => {
     if (!isOnline) {

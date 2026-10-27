@@ -2,12 +2,15 @@
 
 Provides financial ledger aggregation, ₹2,999/month platform fee cap tracking,
 caretaker shift handover variance auditing, bulk slot blocking, voucher search,
-and 1-tap Flash-Fill discount broadcasts.
+1-tap Flash-Fill discount broadcasts, operating expense logging, and partner
+profit split reconciliation.
 """
+import json
 import uuid
 import logging
+from pathlib import Path
 from typing import List, Optional, Literal
-from datetime import datetime, timezone
+from datetime import datetime, date, timezone
 from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -26,6 +29,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", tags=["Admin Operations"])
 
 MONTHLY_PLATFORM_FEE_CAP = 2999.00
+DATA_DIR = Path("data")
 
 
 # ==========================================
@@ -114,6 +118,107 @@ class FlashFillResponse(BaseModel):
     previous_price: float
     discount_rate: float
     broadcast_sent: bool
+
+
+ExpenseCategory = Literal[
+    "ELECTRICITY",
+    "WATER",
+    "MAINTENANCE",
+    "GROUNDSKEEPER_SALARY",
+    "EQUIPMENT",
+    "MISCELLANEOUS",
+]
+
+
+class ExpenseCreate(BaseModel):
+    turf_id: uuid.UUID
+    category: ExpenseCategory
+    amount: float = Field(..., gt=0)
+    description: str = Field(..., max_length=500)
+    expense_date: date
+    recorded_by: str = Field(..., max_length=100)
+
+
+class ExpenseResponse(BaseModel):
+    expense_id: str
+    turf_id: str
+    category: str
+    amount: float
+    description: str
+    expense_date: str
+    recorded_by: str
+    created_at: str
+
+
+class PartnerShare(BaseModel):
+    partner_name: str
+    ownership_pct: float
+    profit_share: float
+
+
+class PartnerProfitResponse(BaseModel):
+    turf_id: str
+    month: int
+    year: int
+    gross_revenue: float
+    total_expenses: float
+    net_profit: float
+    partners: List[PartnerShare]
+
+
+# ==========================================
+# JSON Persistence Helpers (MVP)
+# ==========================================
+
+def _get_expenses_file(turf_id: uuid.UUID) -> Path:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    return DATA_DIR / f"expenses_{turf_id}.json"
+
+
+def _get_partners_file(turf_id: uuid.UUID) -> Path:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    return DATA_DIR / f"partners_{turf_id}.json"
+
+
+def _read_expenses(turf_id: uuid.UUID) -> List[dict]:
+    file_path = _get_expenses_file(turf_id)
+    if not file_path.exists():
+        return []
+    try:
+        content = file_path.read_text(encoding="utf-8").strip()
+        if not content:
+            return []
+        data = json.loads(content)
+        return data if isinstance(data, list) else []
+    except (json.JSONDecodeError, OSError) as exc:
+        logger.warning("Failed reading expenses file %s: %s", file_path, exc)
+        return []
+
+
+def _append_expense(turf_id: uuid.UUID, record: dict) -> None:
+    file_path = _get_expenses_file(turf_id)
+    existing = _read_expenses(turf_id)
+    existing.append(record)
+    file_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+
+
+def _read_partners(turf_id: uuid.UUID) -> List[dict]:
+    file_path = _get_partners_file(turf_id)
+    if not file_path.exists():
+        return [{"partner_name": "Primary Owner", "ownership_pct": 100.0}]
+    try:
+        content = file_path.read_text(encoding="utf-8").strip()
+        if not content:
+            return [{"partner_name": "Primary Owner", "ownership_pct": 100.0}]
+        data = json.loads(content)
+        if isinstance(data, list) and len(data) > 0:
+            return data
+        if isinstance(data, dict) and isinstance(data.get("partners"), list) and len(data["partners"]) > 0:
+            return data["partners"]
+        return [{"partner_name": "Primary Owner", "ownership_pct": 100.0}]
+    except (json.JSONDecodeError, OSError) as exc:
+        logger.warning("Failed reading partners file %s: %s", file_path, exc)
+        return [{"partner_name": "Primary Owner", "ownership_pct": 100.0}]
 
 
 # ==========================================
@@ -373,4 +478,132 @@ async def trigger_flash_fill(
         previous_price=previous_price,
         discount_rate=payload.discount_rate,
         broadcast_sent=True,
+    )
+
+
+@router.post("/expenses", response_model=ExpenseResponse, status_code=status.HTTP_201_CREATED)
+async def log_turf_expense(
+    payload: ExpenseCreate,
+):
+    """Logs a turf operating expense to data/expenses_{turf_id}.json."""
+    expense_id = f"EXP_{uuid.uuid4().hex[:8].upper()}"
+    created_at = datetime.now(timezone.utc).isoformat()
+
+    record = {
+        "expense_id": expense_id,
+        "turf_id": str(payload.turf_id),
+        "category": payload.category,
+        "amount": round(float(payload.amount), 2),
+        "description": payload.description,
+        "expense_date": payload.expense_date.isoformat(),
+        "recorded_by": payload.recorded_by,
+        "created_at": created_at,
+    }
+    _append_expense(payload.turf_id, record)
+
+    return ExpenseResponse(**record)
+
+
+@router.get("/expenses", response_model=List[ExpenseResponse])
+async def get_turf_expenses(
+    turf_id: uuid.UUID = Query(..., description="Target Turf UUID"),
+    start_date: Optional[date] = Query(None, description="Optional start date inclusive"),
+    end_date: Optional[date] = Query(None, description="Optional end date inclusive"),
+    category: Optional[str] = Query(None, description="Optional expense category filter"),
+):
+    """Lists turf operating expenses with optional date range and category filters."""
+    raw_expenses = _read_expenses(turf_id)
+    filtered: List[ExpenseResponse] = []
+
+    for item in raw_expenses:
+        try:
+            exp_date = date.fromisoformat(item["expense_date"])
+        except (KeyError, ValueError):
+            continue
+
+        if start_date and exp_date < start_date:
+            continue
+        if end_date and exp_date > end_date:
+            continue
+        if category and item.get("category") != category:
+            continue
+
+        filtered.append(ExpenseResponse(**item))
+
+    filtered.sort(key=lambda x: (x.expense_date, x.created_at), reverse=True)
+    return filtered
+
+
+@router.get("/partner-profit", response_model=PartnerProfitResponse)
+async def get_partner_profit_split(
+    turf_id: uuid.UUID = Query(..., description="Target Turf UUID"),
+    month: int = Query(..., ge=1, le=12, description="Target month (1-12)"),
+    year: int = Query(..., ge=2000, le=2100, description="Target year"),
+    session: AsyncSession = Depends(get_db),
+):
+    """Computes monthly gross revenue, total operating expenses, net profit, and partner splits."""
+    # 1. Gross Revenue from EscrowLedger + Bookings in the target month/year
+    escrow_stmt = select(EscrowLedger).where(EscrowLedger.turf_id == turf_id)
+    escrow_res = await session.execute(escrow_stmt)
+    escrow_rows = escrow_res.scalars().all()
+
+    advances_total = 0.0
+    for r in escrow_rows:
+        created_dt = getattr(r, "created_at", None)
+        if created_dt is None or (created_dt.month == month and created_dt.year == year):
+            advances_total += float(r.total_collected or 0.0)
+
+    bookings_stmt = select(Booking).where(Booking.turf_id == turf_id)
+    bookings_res = await session.execute(bookings_stmt)
+    bookings = bookings_res.scalars().all()
+
+    settlement_total = 0.0
+    for b in bookings:
+        b_dt = getattr(b, "settled_at", None) or getattr(b, "created_at", None)
+        if b_dt is not None and (b_dt.month != month or b_dt.year != year):
+            continue
+        mode = getattr(b, "payment_mode", None) or getattr(b, "settlement_mode", None)
+        settled_amt = float(getattr(b, "settled_amount", None) or getattr(b, "balance_due", 0.0) or 0.0)
+        if getattr(b, "settled_at", None) is not None or mode:
+            settlement_total += settled_amt
+
+    gross_revenue = round(advances_total + settlement_total, 2)
+
+    # 2. Total Expenses for the target month/year
+    raw_expenses = _read_expenses(turf_id)
+    total_expenses = 0.0
+    for item in raw_expenses:
+        try:
+            exp_date = date.fromisoformat(item["expense_date"])
+        except (KeyError, ValueError):
+            continue
+        if exp_date.month == month and exp_date.year == year:
+            total_expenses += float(item.get("amount", 0.0))
+
+    total_expenses = round(total_expenses, 2)
+    net_profit = round(gross_revenue - total_expenses, 2)
+
+    # 3. Partner split calculation
+    partner_configs = _read_partners(turf_id)
+    partners: List[PartnerShare] = []
+    for p in partner_configs:
+        name = str(p.get("partner_name", "Partner"))
+        pct = float(p.get("ownership_pct", 0.0))
+        share = round((net_profit * pct) / 100.0, 2)
+        partners.append(
+            PartnerShare(
+                partner_name=name,
+                ownership_pct=pct,
+                profit_share=share,
+            )
+        )
+
+    return PartnerProfitResponse(
+        turf_id=str(turf_id),
+        month=month,
+        year=year,
+        gross_revenue=gross_revenue,
+        total_expenses=total_expenses,
+        net_profit=net_profit,
+        partners=partners,
     )

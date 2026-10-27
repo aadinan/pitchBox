@@ -8,9 +8,13 @@ import {
   Download,
   Printer,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { TurfSlot } from '../types/slot';
 import { ShiftCloseRecord } from '../types/admin';
+import { RevenueCrossCheckPanel } from '../components/RevenueCrossCheckPanel';
+import { ShiftHandoverPanel } from '../components/ShiftHandoverPanel';
 
 interface OwnerDashboardViewProps {
   slots: TurfSlot[];
@@ -27,10 +31,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [shiftNotes, setShiftNotes] = useState<string>('');
   const [shiftHistory, setShiftHistory] = useState<ShiftCloseRecord[]>([]);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [showHandoverAccordion, setShowHandoverAccordion] =
+    useState<boolean>(true);
+  const [lastHandoverId, setLastHandoverId] = useState<string | null>(null);
 
   // Compute live revenue KPIs from slots + baseline ledger activity
   const bookedOrCompleted = slots.filter(
-    (s) => s.booking && (s.status === 'BOOKED' || s.status === 'IN_PLAY' || s.status === 'COMPLETED')
+    (s) =>
+      s.booking &&
+      (s.status === 'BOOKED' ||
+        s.status === 'IN_PLAY' ||
+        s.status === 'COMPLETED')
   );
 
   const advancesCount = bookedOrCompleted.length || 6;
@@ -87,9 +98,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       );
     const csvContent = headers.concat(rows).join('\n');
 
-    if (typeof window !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    if (
+      typeof window !== 'undefined' &&
+      typeof URL.createObjectURL === 'function'
+    ) {
       try {
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const blob = new Blob([csvContent], {
+          type: 'text/csv;charset=utf-8;',
+        });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
@@ -106,6 +122,44 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   return (
     <div data-testid="owner-dashboard-view" className="space-y-6">
+      {/* Live Revenue Cross-Check Panel at top */}
+      <RevenueCrossCheckPanel turf_id={turfId} />
+
+      {/* Shift Handover Accordion Section */}
+      <section className="bg-[#090D16] border-2 border-gray-800 rounded-2xl overflow-hidden">
+        <button
+          type="button"
+          data-testid="toggle-shift-handover-section"
+          onClick={() => setShowHandoverAccordion((prev) => !prev)}
+          className="w-full px-5 py-3.5 bg-[#0F1927] flex items-center justify-between text-left"
+        >
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-black uppercase tracking-wider text-white">
+              Shift Handover
+            </span>
+            {lastHandoverId && (
+              <span className="px-2 py-0.5 rounded bg-[#10B981]/20 border border-[#10B981] text-[#10B981] text-xs font-mono font-bold">
+                Last: {lastHandoverId}
+              </span>
+            )}
+          </div>
+          {showHandoverAccordion ? (
+            <ChevronUp className="w-4 h-4 text-gray-400" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-gray-400" />
+          )}
+        </button>
+
+        {showHandoverAccordion && (
+          <div className="p-4">
+            <ShiftHandoverPanel
+              turf_id={turfId}
+              onSuccess={(id) => setLastHandoverId(id)}
+            />
+          </div>
+        )}
+      </section>
+
       {exportStatus && (
         <div
           data-testid="csv-export-banner"
@@ -199,16 +253,20 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         <section className="lg:col-span-5 bg-[#0E1525] border-2 border-gray-800 rounded-2xl p-5 space-y-4">
           <div className="border-b border-gray-800 pb-3">
             <h2 className="text-base font-black uppercase tracking-wider text-white">
-              Caretaker Shift Handover & Drawer Audit
+              Caretaker Shift Handover &amp; Drawer Audit
             </h2>
             <p className="text-xs font-bold text-gray-400">
-              Compare expected counter cash against actual physical cash handed over
+              Compare expected counter cash against actual physical cash handed
+              over
             </p>
           </div>
 
           <form onSubmit={handleCloseShift} className="space-y-3">
             <div>
-              <label htmlFor="caretaker-name-input" className="block text-xs font-black uppercase text-gray-300 mb-1">
+              <label
+                htmlFor="caretaker-name-input"
+                className="block text-xs font-black uppercase text-gray-300 mb-1"
+              >
                 Caretaker on Duty
               </label>
               <input
@@ -223,7 +281,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label htmlFor="expected-cash-input" className="block text-xs font-black uppercase text-gray-300 mb-1">
+                <label
+                  htmlFor="expected-cash-input"
+                  className="block text-xs font-black uppercase text-gray-300 mb-1"
+                >
                   Expected Cash (₹)
                 </label>
                 <input
@@ -239,7 +300,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               </div>
 
               <div>
-                <label htmlFor="actual-cash-input" className="block text-xs font-black uppercase text-gray-300 mb-1">
+                <label
+                  htmlFor="actual-cash-input"
+                  className="block text-xs font-black uppercase text-gray-300 mb-1"
+                >
                   Actual Counted Cash (₹)
                 </label>
                 <input
@@ -291,12 +355,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 data-testid="shift-variance-amount"
                 className="text-lg font-black"
               >
-                {liveVariance >= 0 ? `+₹${liveVariance}` : `-₹${Math.abs(liveVariance)}`}
+                {liveVariance >= 0
+                  ? `+₹${liveVariance}`
+                  : `-₹${Math.abs(liveVariance)}`}
               </span>
             </div>
 
             <div>
-              <label htmlFor="handover-notes-input" className="block text-xs font-black uppercase text-gray-300 mb-1">
+              <label
+                htmlFor="handover-notes-input"
+                className="block text-xs font-black uppercase text-gray-300 mb-1"
+              >
                 Handover Notes
               </label>
               <input
@@ -315,7 +384,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               data-testid="close-shift-submit-btn"
               className="w-full py-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-black font-black text-sm uppercase tracking-wider"
             >
-              Log Shift Handover & Lock Drawer
+              Log Shift Handover &amp; Lock Drawer
             </button>
           </form>
 
@@ -338,9 +407,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     <span className="font-black">{sh.caretaker_name}</span> •{' '}
                     <span>{sh.variance_status}</span>
                   </div>
-                  <span className="font-black">
-                    Variance: ₹{sh.variance}
-                  </span>
+                  <span className="font-black">Variance: ₹{sh.variance}</span>
                 </div>
               ))}
             </div>
@@ -352,10 +419,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 pb-3">
             <div>
               <h2 className="text-base font-black uppercase tracking-wider text-white">
-                Match Settlement & Anti-Leakage Audit Ledger
+                Match Settlement &amp; Anti-Leakage Audit Ledger
               </h2>
               <p className="text-xs font-bold text-gray-400">
-                Every check-in is tied to a ₹100 online token and verified counter collection
+                Every check-in is tied to a ₹100 online token and verified
+                counter collection
               </p>
             </div>
 
@@ -400,7 +468,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       <td className="py-2.5 px-2 font-black text-white">
                         #{s.booking?.booking_ref}
                       </td>
-                      <td className="py-2.5 px-2 text-gray-300">{s.pitch_type}</td>
+                      <td className="py-2.5 px-2 text-gray-300">
+                        {s.pitch_type}
+                      </td>
                       <td className="py-2.5 px-2 text-white">
                         {s.booking?.captain_name}
                       </td>

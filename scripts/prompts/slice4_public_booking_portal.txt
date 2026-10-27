@@ -1,0 +1,130 @@
+You are an expert FastAPI + React + TypeScript engineer building PitchBox, a sports facility management PWA.
+
+## DESIGN SYSTEM — "Stadium Floodlight Neon"
+- Background: `#090D16`, Primary: `#10B981`, Cyan: `#06B6D4`, Amber: `#F59E0B`, Rose: `#F43F5E`
+- Typography: `Plus Jakarta Sans` (display), `JetBrains Mono` (numbers)
+
+## TASK: Slice 4 — Public Player Booking Portal (Read-Only Week View + WhatsApp Deep-Link)
+
+**Important:** Players book via WhatsApp concierge. This portal is READ-ONLY — no payment processing, no forms. It's a public-facing slot availability display that deep-links players into WhatsApp to complete booking.
+
+### What to Build
+
+#### A. Backend — `backend/app/api/v1/schedule.py` (UPDATE or create)
+Add a public endpoint:
+
+**`GET /api/v1/public/availability`**
+No auth required.
+Query params: `turf_id: str`, `days: int = 7` (max 7)
+Returns a public-safe slot summary (no captain names, no phone numbers):
+```python
+class PublicSlotItem(BaseModel):
+    slot_id: str
+    pitch_type: str
+    date: str          # YYYY-MM-DD
+    start_time: str    # ISO
+    end_time: str      # ISO
+    status: Literal["AVAILABLE", "BOOKED", "HELD", "BLOCKED"]  # Only these 4
+    hourly_rate: float
+    is_cross_midnight: bool
+```
+
+Map all other internal states (IN_PLAY, LATE_OVERDUE, COMPLETED, etc.) → "BOOKED" for the public view.
+
+**Pytest tests: `tests/test_public_availability.py` (NEW)**
+- `test_public_slots_returns_only_4_status_values`
+- `test_public_slots_hides_captain_info`
+- `test_public_slots_limited_to_7_days`
+
+#### B. Frontend — `frontend/src/views/PublicBookingPortalView.tsx` (NEW)
+A standalone public-facing page (no login required):
+
+**Layout:**
+1. Header bar: PitchBox logo text (`font-black text-[#10B981]`) + tagline "Book your pitch in seconds via WhatsApp"
+2. Turf info card:
+   - Turf name + city
+   - Operating hours (e.g., "6:00 AM – 2:00 AM")
+   - Google Maps button (opens maps URL)
+3. 7-Day Availability Grid:
+   - Date pills (same as `DayPicker` from Slice 1)
+   - Pitch type selector tabs
+   - Slot cards (simplified — no Dual-Pill, no check-in buttons):
+     - AVAILABLE: emerald border + "WhatsApp to Book" button
+     - BOOKED / HELD: gray/amber border + "Taken" label
+     - BLOCKED: gray strikethrough
+4. Each "WhatsApp to Book" button deep-links to:
+   ```
+   https://wa.me/{WHATSAPP_NUMBER}?text=Book+{pitch_type}+on+{date}+at+{start_time}
+   ```
+   Where `WHATSAPP_NUMBER` is from `import.meta.env.VITE_WHATSAPP_NUMBER`.
+5. Footer: "Powered by PitchBox" + WhatsApp contact link
+
+**Props:**
+```ts
+interface PublicBookingPortalViewProps {
+  turf_id: string;
+  turf_name: string;
+  turf_city: string;
+  whatsapp_number: string;
+  maps_url?: string;
+}
+```
+
+#### C. Update `frontend/src/App.tsx`
+Add a route `/book/{turf_id}` that renders `<PublicBookingPortalView>` with turf data.
+Use React Router DOM `<Routes>` / `<Route>`. If React Router is not installed, use a simple hash-based router with `window.location.hash`.
+
+#### D. Frontend types — `frontend/src/types/public.ts` (NEW)
+```ts
+export interface PublicSlot {
+  slot_id: string;
+  pitch_type: string;
+  date: string;
+  start_time: string;
+  end_time: string;
+  status: 'AVAILABLE' | 'BOOKED' | 'HELD' | 'BLOCKED';
+  hourly_rate: number;
+  is_cross_midnight: boolean;
+}
+```
+
+#### E. Vitest tests: `frontend/src/__tests__/public_portal.test.tsx` (NEW)
+- `PublicBookingPortalView` renders pitch type tabs
+- AVAILABLE slots show "WhatsApp to Book" button
+- BOOKED slots show "Taken" label without action button
+- WhatsApp button href contains correct wa.me URL with prefilled message
+- Public portal does NOT render any captain name or phone number
+
+## OUTPUT FORMAT
+=== FILE: backend/app/api/v1/schedule.py ===
+<full updated schedule.py>
+=== END FILE ===
+
+=== FILE: tests/test_public_availability.py ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/types/public.ts ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/views/PublicBookingPortalView.tsx ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/App.tsx ===
+<full updated App.tsx>
+=== END FILE ===
+
+=== FILE: frontend/src/__tests__/public_portal.test.tsx ===
+<full file>
+=== END FILE ===
+
+## CONSTRAINTS
+- Python 3.12+, FastAPI, Pydantic v2.
+- TypeScript strict.
+- Stadium Floodlight Neon palette.
+- No new npm packages unless React Router DOM is already in package.json.
+- The public portal must NEVER show captain phone numbers, names, or booking refs.
+- WhatsApp deep-link must use `VITE_WHATSAPP_NUMBER` env var.
+- Preserve all AGENTS.md invariants (do not break existing caretaker flows).
