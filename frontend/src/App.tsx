@@ -1,7 +1,14 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Wifi, WifiOff, RefreshCw, CheckCircle } from 'lucide-react';
+import { CheckCircle } from 'lucide-react';
 import { TurfSlot, PitchType, PaymentMode } from './types/slot';
-import { Role } from './types/admin';
+import {
+  BookingRecord,
+  CalendarSlotCell,
+  FinancialSnapshot,
+  GroundTab,
+  NavigationTab,
+  NewBookingFormPayload,
+} from './types/turfbox';
 import { useSlotWebSocket } from './hooks/useSlotWebSocket';
 import {
   getOfflineQueue,
@@ -10,6 +17,13 @@ import {
   generateSwipeToken,
 } from './utils/offlineQueue';
 import { SoundboxModal } from './components/SoundboxModal';
+import { TurfBoxSidebar } from './components/TurfBoxSidebar';
+import { TurfBoxTopBar } from './components/TurfBoxTopBar';
+import { TurfBoxBottomNav } from './components/TurfBoxBottomNav';
+import { NewBookingPanel } from './components/NewBookingPanel';
+import { TurfBoxCalendarView } from './views/TurfBoxCalendarView';
+import { TurfBoxBookingListView } from './views/TurfBoxBookingListView';
+import { TurfBoxDashboardView } from './views/TurfBoxDashboardView';
 import { CaretakerDeskView } from './views/CaretakerDeskView';
 import { ManagerConsoleView } from './views/ManagerConsoleView';
 import { OwnerDashboardView } from './views/OwnerDashboardView';
@@ -124,6 +138,95 @@ const INITIAL_DEMO_SLOTS: TurfSlot[] = [
   },
 ];
 
+const INITIAL_BOOKING_RECORDS: BookingRecord[] = [
+  {
+    booking_id: 'b-inplay-102',
+    booking_ref: 'PB-802',
+    customer_name: 'Ramesh XI',
+    customer_phone: '9811122233',
+    date: '2026-10-27',
+    slot_label: '07:00 PM - 08:00 PM',
+    duration_hours: 1,
+    ground_id: 'MCGA',
+    pitch_type: '7s Football',
+    total_amount: 1200,
+    advance_paid: 100,
+    due_balance: 1100,
+    payment_status: 'Unpaid',
+    status: 'Confirmed',
+  },
+  {
+    booking_id: 'b-booked-103',
+    booking_ref: 'PB-803',
+    customer_name: 'Vikram Strikers',
+    customer_phone: '9900011122',
+    date: '2026-10-27',
+    slot_label: '08:00 PM - 09:00 PM',
+    duration_hours: 1,
+    ground_id: 'MCGB',
+    pitch_type: '5s Football',
+    total_amount: 800,
+    advance_paid: 100,
+    due_balance: 700,
+    payment_status: 'Unpaid',
+    status: 'Confirmed',
+  },
+  {
+    booking_id: 'b-paid-104',
+    booking_ref: 'PB-804',
+    customer_name: 'Royal Challengers Box',
+    customer_phone: '9845012345',
+    date: '2026-10-27',
+    slot_label: '09:00 PM - 10:00 PM',
+    duration_hours: 1,
+    ground_id: 'MCGC',
+    pitch_type: 'Box Cricket',
+    total_amount: 1000,
+    advance_paid: 1000,
+    due_balance: 0,
+    payment_status: 'Fully Paid',
+    status: 'Confirmed',
+  },
+];
+
+const INITIAL_FINANCIAL_SNAPSHOT: FinancialSnapshot = {
+  revenue_approved: 48600,
+  cash_collected: 19400,
+  online_collected_net: 29200,
+  online_gross_collection: 31000,
+  online_expenses: 1800,
+  physical_cash_with_staff: 6400,
+  pending_approval: 3,
+  total_expenses: 4200,
+  net_revenue: 44400,
+  current_holding_cash: 15200,
+  revenue_by_ground: [
+    { ground_id: 'MCGA', ground_label: '7s Football', revenue: 24000, bookings_count: 20 },
+    { ground_id: 'MCGB', ground_label: '5s Football', revenue: 13600, bookings_count: 17 },
+    { ground_id: 'MCGC', ground_label: 'Box Cricket', revenue: 11000, bookings_count: 11 },
+  ],
+  cash_vs_online: {
+    cash_amount: 19400,
+    online_amount: 29200,
+    cash_pct: 40,
+    online_pct: 60,
+  },
+  staff_holdings: [
+    {
+      staff_name: 'Raju (Night Caretaker)',
+      role: 'CARETAKER',
+      cash_in_hand: 4200,
+      pending_handover: 1200,
+    },
+    {
+      staff_name: 'Imran (Desk Manager)',
+      role: 'MANAGER',
+      cash_in_hand: 2200,
+      pending_handover: 0,
+    },
+  ],
+};
+
 function extractBookingTurfIdFromLocation(): string | null {
   if (typeof window === 'undefined') return null;
   const hashPath = window.location.hash.replace(/^#/, '');
@@ -142,7 +245,24 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
   const [publicBookTurfId, setPublicBookTurfId] = useState<string | null>(() =>
     extractBookingTurfIdFromLocation()
   );
-  const [activeRole, setActiveRole] = useState<Role>('caretaker');
+  const [activeTab, setActiveTab] = useState<NavigationTab>('calendar');
+  const [legacyRoleMode, setLegacyRoleMode] = useState<
+    'none' | 'caretaker' | 'manager' | 'owner'
+  >('caretaker');
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
+  const [isMobileNewBookingOpen, setIsMobileNewBookingOpen] = useState<boolean>(false);
+
+  const [selectedGround, setSelectedGround] = useState<GroundTab>('MCGA');
+  const [selectedDate, setSelectedDate] = useState<string>('2026-10-27');
+  const [prefilledSlot, setPrefilledSlot] = useState<CalendarSlotCell | null>(null);
+
+  const [bookingRecords, setBookingRecords] = useState<BookingRecord[]>(
+    INITIAL_BOOKING_RECORDS
+  );
+  const [financialSnapshot, setFinancialSnapshot] = useState<FinancialSnapshot>(
+    INITIAL_FINANCIAL_SNAPSHOT
+  );
+
   const [selectedPitch, setSelectedPitch] = useState<PitchType>('7s Football');
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -233,6 +353,67 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     );
   }
 
+  const handleCreateNewBooking = (payload: NewBookingFormPayload) => {
+    const newRecord: BookingRecord = {
+      booking_id: `b-${Date.now()}`,
+      booking_ref: `PB-${Math.floor(100 + Math.random() * 900)}`,
+      customer_name: payload.customer_name,
+      customer_phone: payload.customer_phone,
+      date: payload.date,
+      slot_label: `${payload.start_time} - ${payload.end_time}`,
+      duration_hours: 1,
+      ground_id: payload.ground_id,
+      pitch_type:
+        payload.ground_id === 'MCGA'
+          ? '7s Football'
+          : payload.ground_id === 'MCGB'
+          ? '5s Football'
+          : 'Box Cricket',
+      total_amount: payload.total_amount,
+      advance_paid: payload.advance_paid,
+      due_balance: payload.due_balance,
+      payment_status: payload.due_balance === 0 ? 'Fully Paid' : 'Unpaid',
+      status: 'Confirmed',
+      notes: payload.notes,
+    };
+
+    setBookingRecords((prev) => [newRecord, ...prev]);
+    setStatusBanner(
+      `Booking #${newRecord.booking_ref} created for ${newRecord.customer_name} (${newRecord.ground_id}).`
+    );
+    setIsMobileNewBookingOpen(false);
+  };
+
+  const handlePayFromBookingList = (record: BookingRecord) => {
+    const mappedSlot: TurfSlot = {
+      slot_id: `slot-${record.booking_id}`,
+      turf_id: DEFAULT_TURF_ID,
+      pitch_type: record.pitch_type,
+      start_time: new Date().toISOString(),
+      end_time: new Date(Date.now() + 3600000).toISOString(),
+      status: 'IN_PLAY',
+      hourly_rate: record.total_amount,
+      booking: {
+        booking_id: record.booking_id,
+        booking_ref: record.booking_ref,
+        captain_name: record.customer_name,
+        captain_phone: record.customer_phone,
+        total_fee: record.total_amount,
+        advance_paid: record.advance_paid,
+        balance_due: record.due_balance,
+        call_attempts: 0,
+      },
+    };
+    setActiveModalSlot(mappedSlot);
+  };
+
+  const handleCancelBookingRecord = (bookingId: string) => {
+    setBookingRecords((prev) =>
+      prev.map((b) => (b.booking_id === bookingId ? { ...b, status: 'Cancelled' } : b))
+    );
+    setStatusBanner('Booking marked as Cancelled.');
+  };
+
   const handleWalkInPing = async (slot: TurfSlot, mode: 'UPI_SOUNDBOX' | 'CASH') => {
     if (!isOnline) {
       setStatusBanner('Cannot lock walk-in slots while offline.');
@@ -302,6 +483,26 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     swipePercentage: number;
   }) => {
     const swipeToken = generateSwipeToken(payload.bookingId, payload.settledAmount);
+
+    setBookingRecords((prev) =>
+      prev.map((rec) =>
+        rec.booking_id === payload.bookingId
+          ? {
+              ...rec,
+              due_balance: 0,
+              payment_status: 'Fully Paid',
+              status: 'Completed',
+            }
+          : rec
+      )
+    );
+
+    setFinancialSnapshot((prev) => ({
+      ...prev,
+      revenue_approved: prev.revenue_approved + payload.settledAmount,
+      cash_collected: prev.cash_collected + payload.cashComponent,
+      online_collected_net: prev.online_collected_net + payload.upiComponent,
+    }));
 
     if (!isOnline) {
       const updatedQueue = enqueueOfflineSettlement({
@@ -437,36 +638,67 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
       });
   };
 
-  return (
-    <div className="min-h-screen bg-[#090D16] text-white pb-16">
-      {/* Top Bar with 3-Role Command Suite Switcher */}
-      <header className="sticky top-0 z-30 bg-[#0D1322]/95 backdrop-blur border-b-2 border-gray-800 px-4 py-3">
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="h-3 w-3 rounded-full bg-emerald-400 animate-ping" />
-              <h1 className="text-lg sm:text-xl font-black tracking-tight uppercase">
-                PitchBox Command Suite
-              </h1>
-            </div>
-            <p className="text-xs font-bold text-gray-400">
-              Desktop Reception POS • Manager Operations • Owner Anti-Leakage HQ
-            </p>
-          </div>
+  const openQuickSettleModal = () => {
+    const inPlaySlot =
+      slots.find((s) => s.status === 'IN_PLAY' && s.booking) ||
+      slots.find((s) => s.booking && s.booking.balance_due > 0);
+    if (inPlaySlot) {
+      setActiveModalSlot(inPlaySlot);
+    }
+  };
 
-          {/* 3-Role Switcher Pills */}
-          <nav
-            aria-label="Role Switcher"
-            className="flex items-center gap-1.5 bg-gray-900/90 p-1.5 rounded-2xl border border-gray-700"
-          >
+  return (
+    <div className="min-h-screen flex bg-[#090D16] text-white pb-20 lg:pb-0">
+      {/* Left Desktop Collapsible Sidebar */}
+      <TurfBoxSidebar
+        activeTab={activeTab}
+        onSelectTab={(tab) => {
+          setLegacyRoleMode('none');
+          setActiveTab(tab);
+        }}
+        isCollapsed={isSidebarCollapsed}
+        onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
+      />
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <TurfBoxTopBar
+          activeTab={activeTab}
+          onSelectTab={(tab) => {
+            setLegacyRoleMode('none');
+            setActiveTab(tab);
+          }}
+          isOnline={isOnline}
+          isConnected={isConnected}
+          pendingOfflineCount={pendingOfflineCount}
+          onSyncOffline={syncOfflineQueue}
+          onToggleMobileMenu={() => setIsSidebarCollapsed((prev) => !prev)}
+          onToggleNewBookingDrawer={() => setIsMobileNewBookingOpen(true)}
+        />
+
+        {/* Role Quick-Switch Sub-Bar (Preserves Caretaker POS / Manager / Owner Desk access) */}
+        <div className="bg-[#0B1120]/60 border-b border-[#1E293B] px-4 py-1.5 flex items-center justify-between gap-2 overflow-x-auto">
+          <div className="flex items-center gap-1.5 text-[11px]">
+            <span className="font-mono uppercase text-slate-400 mr-1"> Ops Mode:</span>
+            <button
+              type="button"
+              onClick={() => setLegacyRoleMode('none')}
+              className={`px-2.5 py-1 rounded-lg font-extrabold transition ${
+                legacyRoleMode === 'none'
+                  ? 'bg-[#0D9488] text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              ⚡ TurfBox SaaS
+            </button>
             <button
               type="button"
               data-testid="role-tab-caretaker"
-              onClick={() => setActiveRole('caretaker')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-black uppercase transition ${
-                activeRole === 'caretaker'
-                  ? 'bg-emerald-400 text-black shadow'
-                  : 'text-gray-300 hover:text-white'
+              onClick={() => setLegacyRoleMode('caretaker')}
+              className={`px-2.5 py-1 rounded-lg font-extrabold transition ${
+                legacyRoleMode === 'caretaker'
+                  ? 'bg-emerald-400 text-black'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
               🎮 Caretaker POS
@@ -474,11 +706,11 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
             <button
               type="button"
               data-testid="role-tab-manager"
-              onClick={() => setActiveRole('manager')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-black uppercase transition ${
-                activeRole === 'manager'
-                  ? 'bg-amber-400 text-black shadow'
-                  : 'text-gray-300 hover:text-white'
+              onClick={() => setLegacyRoleMode('manager')}
+              className={`px-2.5 py-1 rounded-lg font-extrabold transition ${
+                legacyRoleMode === 'manager'
+                  ? 'bg-amber-400 text-black'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
               🛠️ Manager Console
@@ -486,106 +718,130 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
             <button
               type="button"
               data-testid="role-tab-owner"
-              onClick={() => setActiveRole('owner')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-black uppercase transition ${
-                activeRole === 'owner'
-                  ? 'bg-sky-400 text-black shadow'
-                  : 'text-gray-300 hover:text-white'
+              onClick={() => setLegacyRoleMode('owner')}
+              className={`px-2.5 py-1 rounded-lg font-extrabold transition ${
+                legacyRoleMode === 'owner'
+                  ? 'bg-sky-400 text-black'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
               👑 Owner HQ
             </button>
-          </nav>
-
-          {/* Network & Offline Queue Status */}
-          <div className="flex items-center gap-2 self-end md:self-auto">
-            {pendingOfflineCount > 0 && (
-              <button
-                type="button"
-                onClick={syncOfflineQueue}
-                data-testid="offline-queue-badge"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 text-black font-black text-xs uppercase border border-white"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Queue: {pendingOfflineCount}
-              </button>
-            )}
-
-            <div
-              data-testid="network-status-pill"
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black text-xs uppercase border-2 ${
-                isOnline
-                  ? 'bg-emerald-950 text-emerald-300 border-emerald-500'
-                  : 'bg-red-950 text-red-200 border-red-500'
-              }`}
-            >
-              {isOnline ? (
-                <>
-                  <Wifi className="w-4 h-4 text-emerald-400" />
-                  <span>{isConnected ? 'WS LIVE' : '4G ONLINE'}</span>
-                </>
-              ) : (
-                <>
-                  <WifiOff className="w-4 h-4 text-red-400" />
-                  <span>OFFLINE</span>
-                </>
-              )}
-            </div>
           </div>
         </div>
-      </header>
 
-      {/* Main Content Container */}
-      <main className="max-w-7xl mx-auto px-4 pt-4">
-        {statusBanner && (
-          <div
-            role="status"
-            data-testid="status-banner"
-            className="mb-4 flex items-center justify-between gap-2 p-3 rounded-xl bg-emerald-950 border-2 border-emerald-400 text-emerald-100 text-xs font-bold"
-          >
-            <div className="flex items-center gap-2">
-              <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>{statusBanner}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setStatusBanner(null)}
-              className="text-xs font-black underline uppercase ml-2"
-            >
-              Dismiss
-            </button>
+        {/* Main Workspace + Persistent Right NewBookingPanel */}
+        <main className="flex-1 max-w-[1600px] w-full mx-auto px-4 py-5 flex gap-5 items-start">
+          <div className="flex-1 min-w-0 space-y-4">
+            {statusBanner && (
+              <div
+                role="status"
+                data-testid="status-banner"
+                className="flex items-center justify-between gap-2 p-3 rounded-xl bg-emerald-950 border border-emerald-400 text-emerald-100 text-xs font-bold"
+              >
+                <div className="flex items-center gap-2">
+                  <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>{statusBanner}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStatusBanner(null)}
+                  className="text-xs font-black underline uppercase ml-2"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {legacyRoleMode === 'caretaker' ? (
+              <CaretakerDeskView
+                slots={slots}
+                selectedPitch={selectedPitch}
+                onSelectPitch={setSelectedPitch}
+                isOnline={isOnline}
+                onWalkInPing={handleWalkInPing}
+                onCheckIn={handleCheckIn}
+                onOpenSettleModal={(slot) => setActiveModalSlot(slot)}
+                onCallCaptain={handleCallCaptain}
+                onMarkInTransit={handleMarkInTransit}
+                onReleaseNoShow={handleReleaseNoShow}
+                onCloseModals={() => setActiveModalSlot(null)}
+              />
+            ) : legacyRoleMode === 'manager' ? (
+              <ManagerConsoleView
+                slots={slots}
+                onBulkBlockSlots={handleBulkBlockSlots}
+                onTriggerFlashFill={handleTriggerFlashFill}
+                onUpdatePitchPricing={handleUpdatePitchPricing}
+              />
+            ) : legacyRoleMode === 'owner' ? (
+              <OwnerDashboardView slots={slots} turfId={DEFAULT_TURF_ID} />
+            ) : activeTab === 'dashboard' || activeTab === 'partner_profit' ? (
+              <TurfBoxDashboardView
+                snapshot={financialSnapshot}
+                onOpenNewBooking={() => setIsMobileNewBookingOpen(true)}
+                onNavigateTab={setActiveTab}
+                onOpenOfflineSettle={openQuickSettleModal}
+              />
+            ) : activeTab === 'bookings' ? (
+              <TurfBoxBookingListView
+                bookings={bookingRecords}
+                onOpenNewBooking={() => setIsMobileNewBookingOpen(true)}
+                onPayBooking={handlePayFromBookingList}
+                onCancelBooking={handleCancelBookingRecord}
+              />
+            ) : activeTab === 'vouchers' || activeTab === 'bulk_rules' ? (
+              <ManagerConsoleView
+                slots={slots}
+                onBulkBlockSlots={handleBulkBlockSlots}
+                onTriggerFlashFill={handleTriggerFlashFill}
+                onUpdatePitchPricing={handleUpdatePitchPricing}
+              />
+            ) : activeTab === 'finance' || activeTab === 'handover' ? (
+              <OwnerDashboardView slots={slots} turfId={DEFAULT_TURF_ID} />
+            ) : (
+              <TurfBoxCalendarView
+                selectedGround={selectedGround}
+                onSelectGround={setSelectedGround}
+                selectedDate={selectedDate}
+                onSelectDate={setSelectedDate}
+                onSelectSlotForBooking={(slotCell) => {
+                  setPrefilledSlot(slotCell);
+                  setIsMobileNewBookingOpen(true);
+                }}
+              />
+            )}
           </div>
-        )}
 
-        {activeRole === 'caretaker' && (
-          <CaretakerDeskView
-            slots={slots}
-            selectedPitch={selectedPitch}
-            onSelectPitch={setSelectedPitch}
-            isOnline={isOnline}
-            onWalkInPing={handleWalkInPing}
-            onCheckIn={handleCheckIn}
-            onOpenSettleModal={(slot) => setActiveModalSlot(slot)}
-            onCallCaptain={handleCallCaptain}
-            onMarkInTransit={handleMarkInTransit}
-            onReleaseNoShow={handleReleaseNoShow}
-            onCloseModals={() => setActiveModalSlot(null)}
-          />
-        )}
+          {/* Persistent Right-Side New Booking Panel on Calendar & Bookings Views */}
+          {legacyRoleMode === 'none' &&
+            (activeTab === 'calendar' ||
+              activeTab === 'bookings' ||
+              isMobileNewBookingOpen) && (
+              <NewBookingPanel
+                selectedGround={selectedGround}
+                selectedDate={selectedDate}
+                prefilledStartTime={prefilledSlot?.start_time}
+                prefilledEndTime={prefilledSlot?.end_time}
+                prefilledRate={prefilledSlot?.price}
+                isOpenMobile={isMobileNewBookingOpen}
+                onCloseMobile={() => setIsMobileNewBookingOpen(false)}
+                onCreateBooking={handleCreateNewBooking}
+              />
+            )}
+        </main>
+      </div>
 
-        {activeRole === 'manager' && (
-          <ManagerConsoleView
-            slots={slots}
-            onBulkBlockSlots={handleBulkBlockSlots}
-            onTriggerFlashFill={handleTriggerFlashFill}
-            onUpdatePitchPricing={handleUpdatePitchPricing}
-          />
-        )}
-
-        {activeRole === 'owner' && (
-          <OwnerDashboardView slots={slots} turfId={DEFAULT_TURF_ID} />
-        )}
-      </main>
+      {/* Fixed Mobile Bottom Navigation */}
+      <TurfBoxBottomNav
+        activeTab={activeTab}
+        onSelectTab={(tab) => {
+          setLegacyRoleMode('none');
+          setActiveTab(tab);
+        }}
+        onOpenNewBooking={() => setIsMobileNewBookingOpen(true)}
+        onOpenSettleModal={openQuickSettleModal}
+      />
 
       {/* Anti-Leakage Soundbox Settle Modal */}
       <SoundboxModal

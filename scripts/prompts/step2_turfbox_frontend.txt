@@ -1,0 +1,161 @@
+You are an expert React + TypeScript + Tailwind CSS engineer building PitchBox, a professional sports facility SaaS management suite.
+
+## TASK: STEP 2 — Unified Frontend PWA & TurfBox SaaS UI Overhaul
+
+Rebuild the frontend UI to match the professional SaaS layout of **TurfBox** (as seen in the reference screenshots), while unifying Manager, Owner, and Caretaker roles into a single cohesive mobile-first PWA.
+
+---
+
+### DESIGN SYSTEM — "Emerald/Teal & Deep Slate"
+- Primary Teals: `#0D9488` (teal-600), `#0F766E` (teal-700), `#14B8A6` (teal-500)
+- Deep Slate Backgrounds: `#090D16`, `#0B1120`, `#0F172A`, `#1E293B`
+- Borders & Dividers: `#1E293B` / `#334155`
+- Accent Badges: Emerald (`#10B981`), Amber (`#F59E0B`), Rose (`#F43F5E`), Cyan (`#06B6D4`)
+- Typography: `Plus Jakarta Sans` (display/UI) and `JetBrains Mono` (financials and numeric badges)
+
+---
+
+### CORE DELIVERABLES
+
+#### 1. `frontend/src/types/turfbox.ts` (NEW)
+Define TypeScript types for:
+- `GroundTab`: `'MCGA' | 'MCGB' | 'MCGC'`
+- `BookingRecord`: `booking_id`, `booking_ref`, `customer_name`, `customer_phone`, `date`, `slot_label`, `ground_id`, `pitch_type`, `total_amount`, `advance_paid`, `due_balance`, `payment_status` ('Unpaid' | 'Partially Paid' | 'Fully Paid'), `status` ('Confirmed' | 'In-Play' | 'Completed' | 'Cancelled'), `notes`
+- `FinancialSnapshot`: 8 metrics matching Image 4 (`revenue_approved`, `cash_collected`, `online_collected_net`, `physical_cash_with_staff`, `pending_approval`, `total_expenses`, `net_revenue`, `current_holding_cash`, `revenue_by_ground`, `cash_vs_online`)
+- `DayPart`: `'Morning' | 'Afternoon' | 'Evening'`
+- `NavigationTab`: `'dashboard' | 'calendar' | 'bookings' | 'finance' | 'handover' | 'vouchers' | 'bulk_rules'`
+
+#### 2. `frontend/src/components/TurfBoxSidebar.tsx` (NEW)
+Desktop left collapsible sidebar:
+- Header: Box Cricket Manager / PitchBox Enterprise with trophy icon (`MCG Manager / Arena Operations`).
+- Navigation links grouped cleanly:
+  - `OVERVIEW`: `Dashboard`
+  - `BOOKINGS`: `Booking Calendar`, `Booking List`, `Coupons / Vouchers`, `Bulk Rules`
+  - `FINANCE`: `Expenses`, `Cash Handover`, `Partner Profit`
+- Footer profile pill: `admin / ADMIN` with logout/settings icon.
+- Active item indicator: teal left pill bar (`bg-[#0D9488]`).
+
+#### 3. `frontend/src/components/TurfBoxTopBar.tsx` (NEW)
+Top navigation bar across desktop views:
+- Pill tabs: `Dashboard`, `Schedule`, `Bookings`, `Reports`.
+- Right side: Date label (`27 Oct 2026, Tuesday`), notification bell with badge (`12`), user dropdown (`admin`).
+- Responsive toggle button for mobile sidebar.
+
+#### 4. `frontend/src/components/TurfBoxBottomNav.tsx` (NEW)
+Fixed mobile bottom navigation bar (matching Image 5):
+- 5 items: `[📊 Dashboard]`, `[📅 Calendar]`, `[📋 Bookings]`, `[➕ New Booking]`, `[💵 Settle]`.
+- Active item highlighted in teal.
+
+#### 5. `frontend/src/components/NewBookingPanel.tsx` (NEW)
+Persistent right-side panel on desktop (slides out / modal on mobile):
+- Header: `+ New Booking` (dark green background).
+- Form inputs:
+  - `CUSTOMER *`: Text input (`Full Name`).
+  - `MOBILE *`: Tel input (`9876543210`).
+  - `START` and `END` time dropdowns.
+  - Row: `PRICE/H` (default 800), `DISC.` (default 0), `ADV.` (default 0).
+  - Displays: `TOTAL AMOUNT: ₹{total}`, `DUE BALANCE: ₹{due}` with JetBrains Mono numbers.
+  - `NOTES (OPTIONAL)`: Textarea.
+  - Button: `📅 Create Booking` in vibrant teal (`bg-[#0D9488] hover:bg-[#0F766E]`).
+- Submits to `POST /api/v1/crm/bookings` and triggers parent refresh.
+
+#### 6. `frontend/src/views/TurfBoxCalendarView.tsx` (NEW)
+Matches Images 2 & 3:
+- Green/teal header card: `BOOKINGS` pill, title `Booking Calendar`, subtitle `Create a new booking`.
+- Ground selector tabs: `MCGA` (7s Football), `MCGB` (5s Football), `MCGC` (Box Cricket).
+- Horizontal date scroller ribbon: cards for 7-9 days (`SUN 25`, `MON 26`, `TUE 27` [Today - teal highlight], `WED 28`, ...).
+- Day-part sections:
+  - `🌅 Morning (6am – 12pm)`
+  - `☀️ Afternoon (12pm – 6pm)`
+  - `🌙 Evening / Prime (6pm – 12am)`
+- 4-column grid of slot cards: Time range (e.g. `6:00 AM - 6:30 AM`), sun/moon icon, status dot + text (`Available`, `Booked`, `Held`), price (`₹500` in teal). Clicking an available slot pre-fills the New Booking Panel!
+
+#### 7. `frontend/src/views/TurfBoxBookingListView.tsx` (NEW)
+Matches Image 1:
+- Green/teal header banner: `BOOKINGS` pill, title `Booking List`, subtitle `Manage sessions & reservations`.
+- Subheader: `Showing: {count} confirmed | Revenue: ₹{total_revenue}`.
+- Action buttons: `+ New Booking` (teal pill), `Filters` button.
+- Full-width table:
+  - Columns: `#`, `CUSTOMER`, `MOBILE`, `DATE`, `SLOT` (badge with duration), `TOTAL` (amount + Unpaid/Fully Paid badge), `STATUS` (`Confirmed` pill), `ACTIONS`.
+  - Action buttons: View, Cancel, `$ PAY` button.
+  - Clicking `$ PAY` opens `SoundboxModal` with the booking's due balance!
+
+#### 8. `frontend/src/views/TurfBoxDashboardView.tsx` (NEW)
+Matches Image 4:
+- Top banner: `OVERVIEW` pill, title `Dashboard`, subtitle `October 2026 · Financial snapshot`.
+- Month selector pill (`October 2026`, status `Open`).
+- Quick actions: `+ New Booking`, `Booking List`.
+- 8-metric financial cards (4x2 grid):
+  1. `REVENUE (APPROVED)`: trend icon, value
+  2. `CASH COLLECTED`: cash note icon, value
+  3. `ONLINE COLLECTED (NET)`: mobile icon, value + coll/exp sub-label
+  4. `PHYSICAL CASH WITH STAFF`: wallet icon, value
+  5. `PENDING APPROVAL`: hourglass icon, count
+  6. `TOTAL EXPENSES`: receipt icon, value
+  7. `NET REVENUE`: trophy icon, value
+  8. `CURRENT HOLDING CASH`: drawer icon, value + sub-label
+- Action buttons bar: `Offline Payment`, `Add Expense` (rose), `Reports`, `Partner Profit`.
+- Visual breakdown cards: `Revenue by Ground` (MCGA, MCGB, MCGC), `Cash vs Online`, `User Wise Holding Balances`.
+
+#### 9. Update `frontend/src/App.tsx`
+- Integrate `TurfBoxSidebar`, `TurfBoxTopBar`, `TurfBoxBottomNav`, and `NewBookingPanel`.
+- Seamless view switching: `Dashboard`, `Booking Calendar`, `Booking List`, `Finance / Expenses`, `Cash Handover`, `Partner Profit`.
+- Preserve existing `SoundboxModal` settlement drawer and public portal route (`/book/:turf_id`).
+- Fully responsive (collapsible sidebar on desktop, bottom navigation on mobile).
+
+#### 10. `frontend/src/__tests__/turfbox_ui.test.tsx` (NEW)
+Vitest unit tests:
+- `TurfBoxSidebar` renders navigation sections and links.
+- `TurfBoxCalendarView` renders ground tabs (`MCGA`, `MCGB`, `MCGC`) and day-parts.
+- `NewBookingPanel` auto-calculates total amount and due balance correctly.
+- `TurfBoxBookingListView` renders bookings table and `$ PAY` action.
+- `TurfBoxDashboardView` renders all 8 financial snapshot KPI cards.
+
+---
+
+## OUTPUT FORMAT
+=== FILE: frontend/src/types/turfbox.ts ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/components/TurfBoxSidebar.tsx ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/components/TurfBoxTopBar.tsx ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/components/TurfBoxBottomNav.tsx ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/components/NewBookingPanel.tsx ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/views/TurfBoxCalendarView.tsx ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/views/TurfBoxBookingListView.tsx ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/views/TurfBoxDashboardView.tsx ===
+<full file>
+=== END FILE ===
+
+=== FILE: frontend/src/App.tsx ===
+<full updated App.tsx>
+=== END FILE ===
+
+=== FILE: frontend/src/__tests__/turfbox_ui.test.tsx ===
+<full file>
+=== END FILE ===
+
+## CONSTRAINTS
+- TypeScript strict mode (no `any`).
+- Tailwind CSS with Emerald/Teal & Deep Slate theme.
+- Do not import `React` directly in test files if unused to prevent `TS6133`.
+- No new external npm packages.

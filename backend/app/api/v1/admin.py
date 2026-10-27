@@ -9,7 +9,7 @@ import json
 import uuid
 import logging
 from pathlib import Path
-from typing import List, Optional, Literal
+from typing import List, Optional, Literal, Dict
 from datetime import datetime, date, timezone
 from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -23,6 +23,7 @@ from backend.app.models.booking import Booking
 from backend.app.models.ledger import TurfBalance, EscrowLedger, OwnerAutoOffsetLedger
 from backend.app.models.voucher import CreditVoucher
 from backend.app.services.websocket_manager import ws_manager
+from backend.app.api.v1.caretaker import _BOOKING_EXT_METADATA, coerce_uuid
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,22 @@ class LedgerSummaryResponse(BaseModel):
     auto_offset_balance: float
     today_total_revenue: float
     completed_matches_count: int
+
+
+class FinancialSnapshotResponse(BaseModel):
+    turf_id: uuid.UUID
+    month: int
+    year: int
+    revenue_approved: float          # Total approved bookings revenue
+    cash_collected: float            # Total cash settled on-ground
+    online_collected_net: float      # Total UPI Soundbox + online advance net
+    physical_cash_with_staff: float  # Current cash held by caretakers (cash_collected - petty cash)
+    pending_approval: int            # Count of unsettled / pending bookings
+    total_expenses: float            # Sum of logged expenses for this month
+    net_revenue: float               # revenue_approved - total_expenses
+    current_holding_cash: float      # cash_collected - total_expenses
+    revenue_by_ground: Dict[str, float]  # {"MCGA": ..., "MCGB": ..., "MCGC": ...}
+    cash_vs_online: Dict[str, float]     # {"cash": ..., "online": ...}
 
 
 class ShiftCloseRequest(BaseModel):
@@ -305,6 +322,130 @@ async def get_ledger_summary(
         auto_offset_balance=round(auto_offset_balance, 2),
         today_total_revenue=round(today_total_revenue, 2),
         completed_matches_count=completed_matches_count,
+    )
+
+
+@router.get("/financial-snapshot", response_model=FinancialSnapshotResponse)
+async def get_financial_snapshot(
+    turf_id: uuid.UUID = Query(..., description="Target Turf UUID"),
+    month: Optional[int] = Query(default=None, ge=1, le=12, description="Target month (1-12)"),
+    year: Optional[int] = Query(default=None, ge=2000, le=2100, description="Target year"),
+    session: AsyncSession = Depends(get_db),
+):
+    """Calculates the 8-metric financial snapshot for the TurfBox Owner Dashboard."""
+    now = datetime.now(timezone.utc)
+    target_month = month or now.month
+    target_year = year or now.year
+
+    # 1. Fetch EscrowLedger entries for online advances
+    escrow_stmt = select(EscrowLedger).where(EscrowLedger.turf_id == turf_id)
+    escrow_res = await session.execute(escrow_stmt)
+    escrow_rows = escrow_res.scalars().all()
+
+    escrow_net = 0.0
+    for r in escrow_rows:
+        c_dt = getattr(r, "created_at", None)
+        if c_dt is None or (c_dt.month == target_month and c_dt.year == target_year):
+            escrow_net += float(r.turf_owner_share or r.total_collected or 0.0)
+
+    # 2. Fetch Bookings
+    bookings_stmt = select(Booking).where(Booking.turf_id == turf_id)
+    bookings_res = await session.execute(bookings_stmt)
+    bookings = bookings_res.scalars().all()
+
+    cash_collected = 0.0
+    online_booking_collected = 0.0
+    pending_approval = 0
+    revenue_by_ground: Dict[str, float] = {"MCGA": 0.0, "MCGB": 0.0, "MCGC": 0.0}
+
+    for b in bookings:
+        b_dt = getattr(b, "settled_at", None) or getattr(b, "created_at", None)
+        if b_dt is not None and (b_dt.month != target_month or b_dt.year != target_year):
+            continue
+
+        meta = _BOOKING_EXT_METADATA.get(str(b.id), {})
+        b_ground = meta.get("ground_id")
+        if not b_ground:
+            if b.pitch_id == coerce_uuid(f"{turf_id}-MCGB"):
+                b_ground = "MCGB"
+            elif b.pitch_id == coerce_uuid(f"{turf_id}-MCGC"):
+                b_ground = "MCGC"
+            else:
+                b_ground = "MCGA"
+        b_ground = b_ground.upper()
+        if b_ground not in revenue_by_ground:
+            revenue_by_ground[b_ground] = 0.0
+
+        adv = float(b.advance_paid or 0.0)
+        due = float(b.balance_due or 0.0)
+        mode = (b.payment_mode or "UPI_SOUNDBOX").upper()
+        is_settled = b.settled_at is not None
+
+        if not is_settled and due > 0:
+            pending_approval += 1
+
+        # Calculate collected amounts from this booking
+        booking_collected = adv + (due if is_settled or mode in ("CASH", "UPI_SOUNDBOX") and due == 0 else 0.0)
+        if is_settled:
+            settled_val = float(getattr(b, "settled_amount", None) or due)
+            booking_collected = adv + settled_val
+            if mode == "CASH":
+                cash_collected += settled_val
+                online_booking_collected += adv
+            else:
+                online_booking_collected += adv + settled_val
+        else:
+            if mode == "CASH":
+                cash_collected += adv
+            else:
+                online_booking_collected += adv
+
+        booking_total_rev = float(meta.get("total_amount", adv + due))
+        revenue_by_ground[b_ground] = round(revenue_by_ground[b_ground] + booking_total_rev, 2)
+
+    online_collected_net = round(max(online_booking_collected, escrow_net), 2)
+    cash_collected = round(cash_collected, 2)
+    revenue_approved = round(
+        max(
+            cash_collected + online_collected_net,
+            sum(revenue_by_ground.values()),
+        ),
+        2,
+    )
+
+    # 3. Fetch Expenses for the month
+    raw_expenses = _read_expenses(turf_id)
+    total_expenses = 0.0
+    for item in raw_expenses:
+        try:
+            exp_date = date.fromisoformat(item["expense_date"])
+        except (KeyError, ValueError):
+            continue
+        if exp_date.month == target_month and exp_date.year == target_year:
+            total_expenses += float(item.get("amount", 0.0))
+
+    total_expenses = round(total_expenses, 2)
+    net_revenue = round(revenue_approved - total_expenses, 2)
+    current_holding_cash = round(cash_collected - total_expenses, 2)
+    physical_cash_with_staff = round(max(0.0, cash_collected - total_expenses), 2)
+
+    return FinancialSnapshotResponse(
+        turf_id=turf_id,
+        month=target_month,
+        year=target_year,
+        revenue_approved=revenue_approved,
+        cash_collected=cash_collected,
+        online_collected_net=online_collected_net,
+        physical_cash_with_staff=physical_cash_with_staff,
+        pending_approval=pending_approval,
+        total_expenses=total_expenses,
+        net_revenue=net_revenue,
+        current_holding_cash=current_holding_cash,
+        revenue_by_ground=revenue_by_ground,
+        cash_vs_online={
+            "cash": cash_collected,
+            "online": online_collected_net,
+        },
     )
 
 

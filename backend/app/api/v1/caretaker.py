@@ -3,18 +3,20 @@
 Enforces online live availability checks, anti-leakage Dual-Pill Drawer, and check-in workflows.
 """
 import uuid
+import random
 import logging
-from typing import List, Any, Optional
+from typing import List, Any, Optional, Dict
 from datetime import datetime, timezone, timedelta
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from backend.app.core.database import get_db
 from backend.app.models.slot import Slot
 from backend.app.models.booking import Booking
-from backend.app.models.base import SlotStatus
+from backend.app.models.base import SlotStatus, CheckinStatus
 from backend.app.crud.booking import (
     caretaker_checkin_match,
     caretaker_settle_match,
@@ -25,6 +27,9 @@ from backend.app.services.websocket_manager import ws_manager
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/crm", tags=["Caretaker CRM"])
+
+# In-memory metadata store for extended TurfBox fields (ground_id, pitch_type, notes, discount)
+_BOOKING_EXT_METADATA: Dict[str, Dict[str, Any]] = {}
 
 
 def coerce_uuid(val: Any) -> uuid.UUID:
@@ -95,15 +100,93 @@ class OfflineSettlementBatch(BaseModel):
         return coerce_uuid(v)
 
 
+class CreateBookingRequest(BaseModel):
+    turf_id: uuid.UUID
+    ground_id: str = "MCGA"
+    pitch_type: Optional[str] = "7s Football"
+    customer_name: str = Field(..., min_length=1, max_length=100)
+    customer_phone: str = Field(..., min_length=5, max_length=20)
+    start_time: datetime
+    end_time: datetime
+    price_per_hour: float = Field(default=800.0, ge=0.0)
+    discount: float = Field(default=0.0, ge=0.0)
+    advance_paid: float = Field(default=0.0, ge=0.0)
+    notes: Optional[str] = None
+    payment_mode: Optional[str] = "UPI_SOUNDBOX"  # UPI_SOUNDBOX, CASH, UNPAID
+
+    @field_validator("turf_id", mode="before")
+    @classmethod
+    def validate_turf_id(cls, v):
+        return coerce_uuid(v)
+
+
+class BookingDetailResponse(BaseModel):
+    booking_id: str
+    booking_ref: str
+    customer_name: str
+    customer_phone: str
+    start_time: str
+    end_time: str
+    slot_label: str
+    date: str
+    ground_id: str
+    ground_name: str
+    pitch_type: str
+    total_amount: float
+    advance_paid: float
+    due_balance: float
+    payment_status: str
+    status: str
+    notes: Optional[str] = None
+
+
 def _resolve_ground_name(ground_id: Optional[str]) -> str:
     if not ground_id:
-        return "Ground A"
+        return "MCGA (7s Football)"
     normalized = ground_id.strip().lower()
-    if normalized.endswith("b") or normalized == "ground-b":
-        return "Ground B"
-    if normalized.endswith("c") or normalized == "ground-c":
-        return "Ground C"
-    return "Ground A"
+    if normalized in ("mcgb", "ground-b") or normalized.endswith("b"):
+        return "MCGB (5s Football)"
+    if normalized in ("mcgc", "ground-c") or normalized.endswith("c"):
+        return "MCGC (Box Cricket)"
+    if normalized in ("mcga", "ground-a") or normalized.endswith("a"):
+        return "MCGA (7s Football)"
+    return "MCGA (7s Football)"
+
+
+def _normalize_ground_code(ground_id: Optional[str]) -> str:
+    if not ground_id:
+        return "MCGA"
+    normalized = ground_id.strip().lower()
+    if normalized in ("mcgb", "ground-b") or normalized.endswith("b"):
+        return "MCGB"
+    if normalized in ("mcgc", "ground-c") or normalized.endswith("c"):
+        return "MCGC"
+    return "MCGA"
+
+
+def _resolve_pitch_type(ground_code: str, custom_pitch_type: Optional[str] = None) -> str:
+    if custom_pitch_type:
+        return custom_pitch_type
+    code = ground_code.upper()
+    if code == "MCGB":
+        return "5s Football"
+    if code == "MCGC":
+        return "Box Cricket"
+    return "7s Football"
+
+
+def _format_slot_label(start_dt: datetime, end_dt: datetime) -> str:
+    s_str = start_dt.strftime("%I:%M %p").lstrip("0")
+    e_str = end_dt.strftime("%I:%M %p").lstrip("0")
+    return f"{s_str} - {e_str}"
+
+
+def _compute_payment_status(advance_paid: float, due_balance: float) -> str:
+    if advance_paid <= 0 and due_balance > 0:
+        return "Unpaid"
+    if due_balance > 0:
+        return "Partially Paid"
+    return "Fully Paid"
 
 
 @router.get("/slots/{turf_id}")
@@ -158,6 +241,229 @@ async def get_caretaker_slots(
         )
 
     return response_payload
+
+
+@router.post("/bookings", response_model=BookingDetailResponse, status_code=status.HTTP_201_CREATED)
+async def create_crm_booking(
+    payload: CreateBookingRequest,
+    session: AsyncSession = Depends(get_db),
+):
+    """Creates a new turf booking from the TurfBox CRM modal with automatic duration, discount, and balance calculation."""
+    if payload.end_time <= payload.start_time:
+        raise HTTPException(status_code=400, detail="end_time must be after start_time")
+
+    duration_hours = max(
+        0.5,
+        round((payload.end_time - payload.start_time).total_seconds() / 3600.0, 2),
+    )
+    total_amount = max(0.0, round((payload.price_per_hour * duration_hours) - payload.discount, 2))
+    due_balance = max(0.0, round(total_amount - payload.advance_paid, 2))
+
+    ground_code = _normalize_ground_code(payload.ground_id)
+    ground_name = _resolve_ground_name(ground_code)
+    pitch_type = _resolve_pitch_type(ground_code, payload.pitch_type)
+    pitch_uuid = coerce_uuid(f"{payload.turf_id}-{ground_code}")
+
+    # Find or create corresponding Slot
+    slot_stmt = select(Slot).where(
+        Slot.turf_id == payload.turf_id,
+        Slot.start_time == payload.start_time,
+    )
+    slot_res = await session.execute(slot_stmt)
+    slot = slot_res.scalars().first()
+
+    if slot:
+        slot.status = SlotStatus.BOOKED.value
+        slot.price = total_amount
+        slot.updated_at = datetime.now(timezone.utc)
+        pitch_uuid = slot.pitch_id
+    else:
+        slot = Slot(
+            id=uuid.uuid4(),
+            turf_id=payload.turf_id,
+            pitch_id=pitch_uuid,
+            start_time=payload.start_time,
+            end_time=payload.end_time,
+            status=SlotStatus.BOOKED.value,
+            price=total_amount,
+        )
+        session.add(slot)
+        await session.flush()
+
+    booking_ref = f"#{random.randint(100, 999)}"
+    # Ensure uniqueness of booking_ref
+    ref_check = await session.execute(select(Booking).where(Booking.booking_ref == booking_ref))
+    if ref_check.scalar_one_or_none() is not None:
+        booking_ref = f"#{random.randint(1000, 9999)}"
+
+    booking_id = uuid.uuid4()
+    new_booking = Booking(
+        id=booking_id,
+        booking_ref=booking_ref,
+        turf_id=payload.turf_id,
+        pitch_id=pitch_uuid,
+        slot_id=slot.id,
+        customer_phone=payload.customer_phone,
+        customer_name=payload.customer_name,
+        advance_paid=payload.advance_paid,
+        balance_due=due_balance,
+        payment_mode=payload.payment_mode,
+        checkin_status=CheckinStatus.PENDING.value,
+    )
+    session.add(new_booking)
+    await session.commit()
+
+    payment_status = _compute_payment_status(payload.advance_paid, due_balance)
+    slot_label = _format_slot_label(payload.start_time, payload.end_time)
+    logical_date = payload.start_time.date().isoformat()
+
+    _BOOKING_EXT_METADATA[str(booking_id)] = {
+        "ground_id": ground_code,
+        "ground_name": ground_name,
+        "pitch_type": pitch_type,
+        "total_amount": total_amount,
+        "discount": payload.discount,
+        "notes": payload.notes,
+        "start_time": payload.start_time,
+        "end_time": payload.end_time,
+        "status": "Confirmed",
+    }
+
+    response_data = BookingDetailResponse(
+        booking_id=str(booking_id),
+        booking_ref=booking_ref,
+        customer_name=payload.customer_name,
+        customer_phone=payload.customer_phone,
+        start_time=payload.start_time.isoformat(),
+        end_time=payload.end_time.isoformat(),
+        slot_label=slot_label,
+        date=logical_date,
+        ground_id=ground_code,
+        ground_name=ground_name,
+        pitch_type=pitch_type,
+        total_amount=total_amount,
+        advance_paid=round(float(payload.advance_paid), 2),
+        due_balance=due_balance,
+        payment_status=payment_status,
+        status="Confirmed",
+        notes=payload.notes,
+    )
+
+    await ws_manager.broadcast_event(
+        turf_id=str(payload.turf_id),
+        event_type="BOOKING_CREATED",
+        data=response_data.model_dump(),
+    )
+
+    return response_data
+
+
+@router.get("/bookings", response_model=List[BookingDetailResponse])
+async def list_crm_bookings(
+    turf_id: uuid.UUID = Query(..., description="Target Turf UUID"),
+    ground_id: Optional[str] = Query(default=None, description="Filter by ground (MCGA, MCGB, MCGC)"),
+    date: Optional[str] = Query(default=None, description="Filter by YYYY-MM-DD date"),
+    status: Optional[str] = Query(default=None, description="Filter by booking status"),
+    search: Optional[str] = Query(default=None, description="Search by customer name, phone, or booking_ref"),
+    session: AsyncSession = Depends(get_db),
+):
+    """Returns detailed bookings list for the TurfBox Booking List table view."""
+    stmt = (
+        select(Booking)
+        .options(selectinload(Booking.slot))
+        .where(Booking.turf_id == turf_id)
+        .order_by(Booking.created_at.desc())
+    )
+    result = await session.execute(stmt)
+    bookings = list(result.scalars().all())
+
+    items: List[ tuple[datetime, BookingDetailResponse] ] = []
+    target_ground = _normalize_ground_code(ground_id) if ground_id else None
+    search_q = search.strip().lower() if search else None
+
+    for b in bookings:
+        meta = _BOOKING_EXT_METADATA.get(str(b.id), {})
+        b_slot = getattr(b, "slot", None)
+
+        start_dt: datetime = (
+            meta.get("start_time")
+            or (b_slot.start_time if b_slot else None)
+            or b.created_at
+            or datetime.now(timezone.utc)
+        )
+        end_dt: datetime = (
+            meta.get("end_time")
+            or (b_slot.end_time if b_slot else None)
+            or (start_dt + timedelta(hours=1))
+        )
+
+        # Infer ground code from metadata or deterministic pitch_id
+        b_ground = meta.get("ground_id")
+        if not b_ground:
+            if b.pitch_id == coerce_uuid(f"{turf_id}-MCGB"):
+                b_ground = "MCGB"
+            elif b.pitch_id == coerce_uuid(f"{turf_id}-MCGC"):
+                b_ground = "MCGC"
+            else:
+                b_ground = "MCGA"
+
+        if target_ground and b_ground.upper() != target_ground.upper():
+            continue
+
+        b_date = start_dt.date().isoformat()
+        if date and b_date != date:
+            continue
+
+        adv = round(float(b.advance_paid or 0.0), 2)
+        due = round(float(b.balance_due or 0.0), 2)
+        tot = round(float(meta.get("total_amount", adv + due)), 2)
+
+        if b.settled_at is not None:
+            b_status = "Completed"
+            due = 0.0
+        elif b.checkin_status == CheckinStatus.ON_GROUND.value:
+            b_status = "In Play"
+        else:
+            b_status = meta.get("status", "Confirmed")
+
+        if status and b_status.lower() != status.strip().lower():
+            continue
+
+        cust_name = b.customer_name or "Walk-in Squad"
+        cust_phone = b.customer_phone or ""
+
+        if search_q:
+            haystack = f"{cust_name} {cust_phone} {b.booking_ref}".lower()
+            if search_q not in haystack:
+                continue
+
+        pay_status = _compute_payment_status(adv, due)
+        ground_name = _resolve_ground_name(b_ground)
+        pitch_type = _resolve_pitch_type(b_ground, meta.get("pitch_type"))
+
+        detail = BookingDetailResponse(
+            booking_id=str(b.id),
+            booking_ref=b.booking_ref,
+            customer_name=cust_name,
+            customer_phone=cust_phone,
+            start_time=start_dt.isoformat(),
+            end_time=end_dt.isoformat(),
+            slot_label=_format_slot_label(start_dt, end_dt),
+            date=b_date,
+            ground_id=b_ground,
+            ground_name=ground_name,
+            pitch_type=pitch_type,
+            total_amount=tot,
+            advance_paid=adv,
+            due_balance=due,
+            payment_status=pay_status,
+            status=b_status,
+            notes=meta.get("notes"),
+        )
+        items.append((start_dt, detail))
+
+    items.sort(key=lambda pair: pair[0], reverse=True)
+    return [pair[1] for pair in items]
 
 
 @router.post("/live-ping")

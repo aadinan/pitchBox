@@ -1,0 +1,106 @@
+You are an expert FastAPI engineer building PitchBox, a high-performance sports turf management suite.
+
+## TASK: STEP 1 — Backend API & Data Model Extensions for TurfBox SaaS Layout
+
+Update `backend/app/api/v1/caretaker.py` and `backend/app/api/v1/admin.py` to support the TurfBox SaaS UI capabilities:
+1. Multi-ground / multi-pitch tabs (`MCGA` - 7s Football, `MCGB` - 5s Football, `MCGC` - Box Cricket).
+2. Detailed booking creation and booking list endpoint (matching the TurfBox "Booking List" table).
+3. 8-metric financial snapshot endpoint matching the TurfBox Dashboard.
+4. Comprehensive PyTest suite in `tests/test_turfbox_backend.py`.
+
+---
+
+### A. Update `backend/app/api/v1/caretaker.py`
+Preserve ALL existing endpoints (`/slots/{turf_id}`, `/live-ping`, `/checkin`, `/settle`, `/settle-offline`, `/ws/{turf_id}`).
+
+1. Update `_resolve_ground_name` to support `mcga`, `mcgb`, `mcgc`:
+   - `mcga` / `ground-a` -> "MCGA (7s Football)"
+   - `mcgb` / `ground-b` -> "MCGB (5s Football)"
+   - `mcgc` / `ground-c` -> "MCGC (Box Cricket)"
+
+2. Add `POST /api/v1/crm/bookings`:
+   Request schema:
+   ```python
+   class CreateBookingRequest(BaseModel):
+       turf_id: uuid.UUID
+       ground_id: str = "MCGA"
+       pitch_type: Optional[str] = "7s Football"
+       customer_name: str = Field(..., min_length=1, max_length=100)
+       customer_phone: str = Field(..., min_length=5, max_length=20)
+       start_time: datetime
+       end_time: datetime
+       price_per_hour: float = Field(default=800.0, ge=0.0)
+       discount: float = Field(default=0.0, ge=0.0)
+       advance_paid: float = Field(default=0.0, ge=0.0)
+       notes: Optional[str] = None
+       payment_mode: Optional[str] = "UPI_SOUNDBOX"  # UPI_SOUNDBOX, CASH, UNPAID
+   ```
+   Logic:
+   - Compute `duration_hours = max(0.5, round((end_time - start_time).total_seconds() / 3600.0, 2))`
+   - Compute `total_amount = max(0.0, round((price_per_hour * duration_hours) - discount, 2))`
+   - Compute `due_balance = max(0.0, round(total_amount - advance_paid, 2))`
+   - Generate `booking_ref` (e.g. `f"#{random.randint(300, 999)}"`)
+   - Create and commit `Booking` (and associated `Slot` if needed). If DB slot exists, update status to `BOOKED`.
+   - Broadcast `BOOKING_CREATED` via `ws_manager`.
+   - Return detailed booking schema:
+     `booking_id`, `booking_ref`, `customer_name`, `customer_phone`, `start_time`, `end_time`, `slot_label`, `date`, `ground_id`, `pitch_type`, `total_amount`, `advance_paid`, `due_balance`, `payment_status` ("Unpaid" if advance_paid == 0, "Partially Paid" if due_balance > 0, else "Fully Paid"), `status` ("Confirmed"), `notes`.
+
+3. Add `GET /api/v1/crm/bookings`:
+   Query params: `turf_id: uuid.UUID`, `ground_id: Optional[str] = None`, `date: Optional[str] = None`, `status: Optional[str] = None`, `search: Optional[str] = None`.
+   Returns list of `BookingDetailResponse` ordered by `start_time` descending.
+
+---
+
+### B. Update `backend/app/api/v1/admin.py`
+Preserve ALL existing endpoints (`/ledger-summary`, `/shift-close`, `/bulk-block`, `/vouchers`, `/flash-fill`, `/expenses`, `/partner-profit`).
+
+Add `GET /api/v1/admin/financial-snapshot`:
+Query params: `turf_id: uuid.UUID`, `month: Optional[int] = None`, `year: Optional[int] = None`.
+
+Calculates the 8 metrics shown on TurfBox Dashboard (Image 4):
+```python
+class FinancialSnapshotResponse(BaseModel):
+    turf_id: uuid.UUID
+    month: int
+    year: int
+    revenue_approved: float          # Total approved bookings revenue
+    cash_collected: float            # Total cash settled on-ground
+    online_collected_net: float      # Total UPI Soundbox + online advance net
+    physical_cash_with_staff: float  # Current cash held by caretakers (cash_collected - petty cash)
+    pending_approval: int            # Count of unsettled / pending bookings
+    total_expenses: float            # Sum of logged expenses for this month
+    net_revenue: float               # revenue_approved - total_expenses
+    current_holding_cash: float      # cash_collected - total_expenses
+    revenue_by_ground: dict[str, float]  # {"MCGA": ..., "MCGB": ..., "MCGC": ...}
+    cash_vs_online: dict[str, float]     # {"cash": ..., "online": ...}
+```
+Compute from DB (Bookings, EscrowLedger, Expenses JSON/file for this month). Provide robust default calculations if tables are empty.
+
+---
+
+### C. Create `tests/test_turfbox_backend.py`
+Write PyTest tests:
+- `test_create_booking_calculates_total_and_due`
+- `test_list_bookings_filtered_by_ground_and_search`
+- `test_financial_snapshot_8_metrics`
+- `test_ground_tab_resolution_mcga_mcgb_mcgc`
+
+---
+
+## OUTPUT FORMAT
+=== FILE: backend/app/api/v1/caretaker.py ===
+<full updated caretaker.py>
+=== END FILE ===
+
+=== FILE: backend/app/api/v1/admin.py ===
+<full updated admin.py>
+=== END FILE ===
+
+=== FILE: tests/test_turfbox_backend.py ===
+<full file>
+=== END FILE ===
+
+## CONSTRAINTS
+- Python 3.12+, FastAPI, Pydantic v2.
+- Preserve 100% of existing tests and endpoint behaviors.
+- Do NOT remove any existing functions or routes.
