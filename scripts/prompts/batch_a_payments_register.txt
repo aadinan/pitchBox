@@ -1,0 +1,33 @@
+### OBJECTIVE: Batch A (Payments, Offline Payment, Master Daily Register)
+Implement the backend endpoints and React Light-Theme views for:
+1. Payments View (`payments.php`):
+   - Track online advances (₹100/hr), Soundbox UPI, and Cash collections.
+   - Approval workflow: PENDING_APPROVAL -> APPROVED / REJECTED with 1-click action buttons.
+   - Revenue cross-check banner comparing expected slot revenue vs approved collections.
+2. Offline Payment View (`payment_add.php`):
+   - Form and table to log counter/walk-in collections (Customer/Booking Ref, Ground, Amount, Mode: CASH / UPI_SOUNDBOX, Staff Name, Notes).
+   - Enters approval queue and updates staff holding cash balance.
+3. Master Daily Register (`daily_book.php`):
+   - Daily Cash Book ledger with Ground tabs (MCGA, MCGB, MCGC, ALL).
+   - Shows Opening Balance, Credits (Inflow: Advance, Counter Cash, Soundbox), Debits (Outflow: Turf Expenses, Cash Handovers), and auto-calculated Closing Balance.
+   - Date picker filter + 1-click Export CSV download.
+
+DESIGN SYSTEM: 100% Light Theme.
+Page canvas: `bg-slate-50 text-slate-900`.
+Cards: `bg-white border border-slate-200 shadow-sm rounded-2xl text-slate-800`.
+Tables: `bg-white divide-y divide-slate-200` with `bg-slate-50 text-slate-600 font-bold text-[10px] uppercase`.
+Inputs/Selects: `bg-white border border-slate-300 text-slate-900 focus:ring-2 focus:ring-teal-500`.
+
+Output format:
+<file path="backend/app/api/v1/payments.py">
+...
+</file>
+<file path="frontend/src/views/TurfBoxPaymentsView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxOfflinePaymentView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxMasterRegisterView.tsx">
+...
+</file>

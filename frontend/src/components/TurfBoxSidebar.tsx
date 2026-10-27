@@ -4,16 +4,26 @@ import {
   LayoutDashboard,
   Calendar,
   ClipboardList,
-  Ticket,
-  Sliders,
-  Receipt,
+  MonitorCheck,
+  CreditCard,
+  PlusCircle,
+  BookOpen,
   ArrowLeftRight,
+  Receipt,
   PieChart,
-  LogOut,
+  BarChart3,
+  Sliders,
+  Ticket,
+  TrendingUp,
+  MessageSquare,
+  Landmark,
+  Users,
+  Building,
+  Settings,
+  ShieldCheck,
   ChevronLeft,
   ChevronRight,
-  MonitorCheck,
-  ShieldCheck,
+  LogOut,
 } from 'lucide-react';
 import { NavigationTab } from '../types/turfbox';
 
@@ -28,7 +38,6 @@ interface NavItemConfig {
   id: NavigationTab;
   label: string;
   icon: React.ReactNode;
-  badge?: string;
   testId?: string;
 }
 
@@ -43,86 +52,162 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
       id: 'dashboard',
       label: 'Dashboard',
       icon: <LayoutDashboard className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-dashboard',
     },
-  ];
-
-  const bookingItems: NavItemConfig[] = [
     {
       id: 'calendar',
       label: 'Booking Calendar',
       icon: <Calendar className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-calendar',
     },
     {
       id: 'bookings',
       label: 'Booking List',
       icon: <ClipboardList className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-bookings',
     },
     {
       id: 'pos',
       label: 'Caretaker POS / Check-in',
       icon: <MonitorCheck className="w-4 h-4 shrink-0" />,
-    },
-    {
-      id: 'vouchers',
-      label: 'Coupons / Vouchers',
-      icon: <Ticket className="w-4 h-4 shrink-0" />,
-    },
-    {
-      id: 'bulk_rules',
-      label: 'Bulk Rules',
-      icon: <Sliders className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-pos',
     },
   ];
 
   const financeItems: NavItemConfig[] = [
     {
-      id: 'finance',
-      label: 'Expenses',
-      icon: <Receipt className="w-4 h-4 shrink-0" />,
+      id: 'payments',
+      label: 'Payments & Approvals',
+      icon: <CreditCard className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-payments',
+    },
+    {
+      id: 'offline_payment',
+      label: 'Offline Payment',
+      icon: <PlusCircle className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-offline-payment',
+    },
+    {
+      id: 'daily_register',
+      label: 'Master Daily Register',
+      icon: <BookOpen className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-daily-register',
     },
     {
       id: 'handover',
       label: 'Cash Handover',
       icon: <ArrowLeftRight className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-handover',
+    },
+    {
+      id: 'finance',
+      label: 'Expenses',
+      icon: <Receipt className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-finance',
     },
     {
       id: 'partner_profit',
       label: 'Partner Profit',
       icon: <PieChart className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-partner-profit',
+    },
+    {
+      id: 'reports',
+      label: 'Reports & Analytics',
+      icon: <BarChart3 className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-reports',
+    },
+  ];
+
+  const growthItems: NavItemConfig[] = [
+    {
+      id: 'bulk_rules',
+      label: 'Bulk Slot Actions',
+      icon: <Sliders className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-bulk-rules',
+    },
+    {
+      id: 'coupons',
+      label: 'Coupons & Vouchers',
+      icon: <Ticket className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-coupons',
+    },
+    {
+      id: 'growth',
+      label: 'Growth Insights',
+      icon: <TrendingUp className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-growth',
+    },
+    {
+      id: 'whatsapp_hub',
+      label: 'WhatsApp Concierge Hub',
+      icon: <MessageSquare className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-whatsapp-hub',
+    },
+  ];
+
+  const settingsItems: NavItemConfig[] = [
+    {
+      id: 'grounds',
+      label: 'Ground Management',
+      icon: <Landmark className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-grounds',
+    },
+    {
+      id: 'users',
+      label: 'User & Staff',
+      icon: <Users className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-users',
+    },
+    {
+      id: 'partners',
+      label: 'Partner Settings',
+      icon: <Building className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-partners',
+    },
+    {
+      id: 'settings',
+      label: 'System Settings',
+      icon: <Settings className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-settings',
     },
     {
       id: 'owner',
       label: 'Owner HQ',
       icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
+      testId: 'sidebar-link-owner',
     },
   ];
 
   const renderSection = (title: string, items: NavItemConfig[]) => (
-    <div className="mb-5">
+    <div className="mb-4">
       {!isCollapsed && (
-        <div className="px-3 mb-2 text-[10px] font-extrabold uppercase tracking-widest text-slate-400">
+        <div className="px-3 mb-1.5 text-[10px] font-extrabold uppercase tracking-widest text-slate-400">
           {title}
         </div>
       )}
-      <div className="space-y-1">
+      <div className="space-y-0.5">
         {items.map((item) => {
-          const isActive = activeTab === item.id;
+          const isActive =
+            activeTab === item.id ||
+            (item.id === 'finance' && activeTab === 'expenses') ||
+            (item.id === 'coupons' && activeTab === 'vouchers');
           return (
             <button
               key={item.id}
               type="button"
-              data-testid={`sidebar-link-${item.id}`}
+              data-testid={item.testId || `sidebar-link-${item.id}`}
               onClick={() => onSelectTab(item.id)}
-              className={`relative w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${
+              className={`relative w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all ${
                 isActive
-                  ? 'bg-gradient-to-r from-teal-600/25 to-emerald-600/15 text-teal-300 border border-teal-500/40 shadow-sm'
+                  ? 'bg-teal-500/15 text-teal-400 border border-teal-500/30 shadow-sm'
                   : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
               }`}
             >
               {isActive && (
                 <span
                   data-testid={`active-pill-${item.id}`}
-                  className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-teal-400"
+                  className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-teal-500"
                 />
               )}
               {item.icon}
@@ -142,8 +227,8 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
       }`}
     >
       {/* Top Brand Header */}
-      <div>
-        <div className="flex items-center justify-between px-4 py-4 border-b border-slate-800">
+      <div className="flex-1 overflow-y-auto">
+        <div className="sticky top-0 bg-slate-900 z-10 flex items-center justify-between px-4 py-4 border-b border-slate-800">
           <div className="flex items-center gap-3 overflow-hidden">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500 via-emerald-600 to-indigo-600 flex items-center justify-center text-white shadow-md shrink-0">
               <Trophy className="w-5 h-5" />
@@ -177,23 +262,24 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
         {/* Navigation Links */}
         <nav className="p-3" aria-label="Sidebar Navigation">
           {renderSection('OVERVIEW', overviewItems)}
-          {renderSection('BOOKINGS & OPS', bookingItems)}
-          {renderSection('FINANCE & HQ', financeItems)}
+          {renderSection('FINANCE & REGISTER', financeItems)}
+          {renderSection('GROWTH & WHATSAPP AI', growthItems)}
+          {renderSection('SETTINGS & ADMIN', settingsItems)}
         </nav>
       </div>
 
       {/* Footer Admin Profile Pill */}
-      <div className="p-3 border-t border-slate-800">
-        <div className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-800/70 border border-slate-700/80">
+      <div className="p-3 border-t border-slate-800 bg-slate-900">
+        <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-800/80 border border-slate-700/60">
           <div className="flex items-center gap-2.5 overflow-hidden">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-teal-600 to-emerald-600 text-white font-extrabold text-xs flex items-center justify-center shrink-0">
+            <div className="w-7 h-7 rounded-lg bg-teal-600 text-white font-extrabold text-xs flex items-center justify-center shrink-0">
               AD
             </div>
             {!isCollapsed && (
               <div className="leading-tight truncate">
                 <div className="text-xs font-extrabold text-white">admin</div>
                 <div className="text-[10px] font-mono uppercase text-emerald-400">
-                  UNIFIED ADMIN
+                  ADMIN • TURFBOX
                 </div>
               </div>
             )}
@@ -204,7 +290,7 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
               aria-label="Logout"
               className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 transition-colors"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
@@ -212,3 +298,5 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
     </aside>
   );
 };
+
+export default TurfBoxSidebar;

@@ -131,19 +131,19 @@ export const SoundboxModal: React.FC<SoundboxModalProps> = ({
       aria-modal="true"
       aria-labelledby="soundbox-modal-title"
       data-testid="soundbox-modal"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4"
     >
-      <div className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-[#111726] border-t-4 sm:border-4 border-emerald-500 p-6 text-white outdoor-shadow space-y-5">
+      <div className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-white border border-slate-200 shadow-2xl p-6 text-slate-900 space-y-5">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-gray-700 pb-4">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <div>
-            <span className="text-xs font-black uppercase tracking-widest text-emerald-400">
+            <span className="text-xs font-black uppercase tracking-widest text-emerald-600">
               Anti-Leakage Dual-Pill Drawer
             </span>
-            <h2 id="soundbox-modal-title" className="text-2xl font-black">
+            <h2 id="soundbox-modal-title" className="text-2xl font-black text-slate-900">
               Confirm ₹{balanceDue} Received?
             </h2>
-            <p className="text-xs font-bold text-gray-300 mt-0.5">
+            <p className="text-xs font-bold text-slate-500 mt-0.5">
               Ref: #{slot.booking.booking_ref} • {slot.booking.captain_name}
             </p>
           </div>
@@ -151,7 +151,7 @@ export const SoundboxModal: React.FC<SoundboxModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-2 rounded-xl bg-gray-800 text-gray-300 hover:text-white border border-gray-600"
+            className="p-2 rounded-xl bg-slate-100 text-slate-500 hover:text-slate-800 hover:bg-slate-200 border border-slate-200 transition-colors"
           >
             <X className="w-6 h-6" />
           </button>
@@ -165,8 +165,8 @@ export const SoundboxModal: React.FC<SoundboxModalProps> = ({
             onClick={() => handleModeSelect('UPI_SOUNDBOX')}
             className={`flex flex-col items-center justify-center p-3.5 rounded-2xl font-black text-xs uppercase border-2 transition-all ${
               paymentMode === 'UPI_SOUNDBOX'
-                ? 'bg-emerald-500 text-black border-white shadow-lg scale-[1.02]'
-                : 'bg-gray-900 text-gray-300 border-gray-700'
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-lg scale-[1.02]'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
             }`}
           >
             <Volume2 className="w-6 h-6 mb-1" />
@@ -179,8 +179,8 @@ export const SoundboxModal: React.FC<SoundboxModalProps> = ({
             onClick={() => handleModeSelect('CASH')}
             className={`flex flex-col items-center justify-center p-3.5 rounded-2xl font-black text-xs uppercase border-2 transition-all ${
               paymentMode === 'CASH'
-                ? 'bg-amber-400 text-black border-white shadow-lg scale-[1.02]'
-                : 'bg-gray-900 text-gray-300 border-gray-700'
+                ? 'bg-amber-500 text-white border-amber-500 shadow-lg scale-[1.02]'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
             }`}
           >
             <Banknote className="w-6 h-6 mb-1" />
@@ -193,8 +193,8 @@ export const SoundboxModal: React.FC<SoundboxModalProps> = ({
             onClick={() => handleModeSelect('SPLIT')}
             className={`flex flex-col items-center justify-center p-3.5 rounded-2xl font-black text-xs uppercase border-2 transition-all ${
               paymentMode === 'SPLIT'
-                ? 'bg-blue-500 text-white border-white shadow-lg scale-[1.02]'
-                : 'bg-gray-900 text-gray-300 border-gray-700'
+                ? 'bg-blue-600 text-white border-blue-600 shadow-lg scale-[1.02]'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
             }`}
           >
             <Split className="w-6 h-6 mb-1" />
@@ -204,12 +204,12 @@ export const SoundboxModal: React.FC<SoundboxModalProps> = ({
 
         {/* Split Payment Inputs */}
         {paymentMode === 'SPLIT' && (
-          <div className="p-4 rounded-2xl bg-black/60 border-2 border-blue-500/60 space-y-3">
+          <div className="p-4 rounded-2xl bg-blue-50/60 border-2 border-blue-200 space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label
                   htmlFor="split-cash-input"
-                  className="block text-xs font-black uppercase text-amber-300 mb-1"
+                  className="block text-xs font-black uppercase text-amber-800 mb-1"
                 >
                   💵 Cash Component (₹)
                 </label>
@@ -221,13 +221,13 @@ export const SoundboxModal: React.FC<SoundboxModalProps> = ({
                   max={balanceDue}
                   value={cashAmount}
                   onChange={(e) => handleCashChange(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-gray-900 border-2 border-gray-600 text-white font-black text-lg focus:border-amber-400 focus:outline-none"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white border-2 border-slate-300 text-slate-900 font-black text-lg focus:border-amber-500 focus:outline-none"
                 />
               </div>
               <div>
                 <label
                   htmlFor="split-upi-input"
-                  className="block text-xs font-black uppercase text-emerald-300 mb-1"
+                  className="block text-xs font-black uppercase text-emerald-800 mb-1"
                 >
                   🔊 UPI Component (₹)
                 </label>
@@ -239,21 +239,21 @@ export const SoundboxModal: React.FC<SoundboxModalProps> = ({
                   max={balanceDue}
                   value={upiAmount}
                   onChange={(e) => handleUpiChange(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-gray-900 border-2 border-gray-600 text-white font-black text-lg focus:border-emerald-400 focus:outline-none"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white border-2 border-slate-300 text-slate-900 font-black text-lg focus:border-emerald-500 focus:outline-none"
                 />
               </div>
             </div>
 
             <div className="flex items-center justify-between text-xs font-extrabold pt-1">
-              <span className="text-gray-300">
+              <span className="text-slate-600">
                 Entered Total: ₹{totalEntered} / Required: ₹{balanceDue}
               </span>
               {isSplitValid ? (
-                <span data-testid="split-valid-badge" className="text-emerald-400">
+                <span data-testid="split-valid-badge" className="text-emerald-700">
                   ✓ Exact Match
                 </span>
               ) : (
-                <span data-testid="split-error-badge" className="text-red-400">
+                <span data-testid="split-error-badge" className="text-red-600">
                   ✕ Diff: ₹{Math.abs(totalEntered - balanceDue)}
                 </span>
               )}
@@ -266,9 +266,9 @@ export const SoundboxModal: React.FC<SoundboxModalProps> = ({
           <div
             role="alert"
             data-testid="modal-error"
-            className="flex items-center gap-2 p-3 rounded-xl bg-red-950 border-2 border-red-500 text-red-200 text-xs font-bold"
+            className="flex items-center gap-2 p-3 rounded-xl bg-red-50 border-2 border-red-300 text-red-700 text-xs font-bold"
           >
-            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+            <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
             <span>{errorMessage}</span>
           </div>
         )}
@@ -276,11 +276,11 @@ export const SoundboxModal: React.FC<SoundboxModalProps> = ({
         {/* Swipe-to-Confirm Slider (>= 85% threshold) */}
         <div className="space-y-2 pt-2">
           <div className="flex items-center justify-between text-xs font-black uppercase tracking-wider">
-            <span className="text-gray-300 flex items-center gap-1">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <span className="text-slate-700 flex items-center gap-1">
+              <ShieldCheck className="w-4 h-4 text-emerald-600" />
               Swipe to Confirm ₹{balanceDue} ({SWIPE_THRESHOLD}% Threshold)
             </span>
-            <span data-testid="swipe-percentage" className="text-emerald-400 font-mono">
+            <span data-testid="swipe-percentage" className="text-emerald-600 font-mono">
               {swipeProgress}%
             </span>
           </div>
@@ -302,10 +302,10 @@ export const SoundboxModal: React.FC<SoundboxModalProps> = ({
               onTouchEnd={(e) =>
                 evaluateSwipeRelease(Number((e.target as HTMLInputElement).value))
               }
-              className="w-full h-14 accent-emerald-400 bg-gray-800 rounded-2xl cursor-pointer border-2 border-emerald-500/80 px-2 disabled:opacity-40"
+              className="w-full h-14 accent-emerald-600 bg-slate-100 rounded-2xl cursor-pointer border-2 border-slate-300 px-2 disabled:opacity-40"
             />
           </div>
-          <p className="text-[11px] font-bold text-gray-400 text-center">
+          <p className="text-[11px] font-bold text-slate-500 text-center">
             {isOnline
               ? 'Real-time ledger sync active • Instant WhatsApp GST Receipt'
               : 'Offline Queue Active • Will sync to /api/v1/crm/settle-offline when 4G restores'}

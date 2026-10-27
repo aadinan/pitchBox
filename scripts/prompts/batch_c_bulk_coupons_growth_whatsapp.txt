@@ -1,0 +1,34 @@
+### OBJECTIVE: Batch C (Bulk Slot Actions, Coupons/Vouchers, Growth Insights, WhatsApp Hub)
+Implement the React Light-Theme views and any needed backend models/endpoints for:
+1. Bulk Slot Actions View (`bulk_slot_rules.php` & `bulk_slot_rule_add.php`):
+   - Form + active rules table.
+   - Configure rules across selected Grounds (MCGA, MCGB, MCGC), Date Range, Days of Week (Mon-Sun), and Time Window.
+   - Supports both Price Rules (e.g. ₹600/hr morning, ₹1,200/hr prime floodlight) and Slot Blocks (MAINTENANCE, ACADEMY, TOURNAMENT, RAIN).
+2. Coupons & Match Pass Vouchers View (`coupons.php`):
+   - Table of promotional discount coupons AND PitchBox 30-Day Match Pass Credit Vouchers (₹80/hr net advance vouchers from >24h cancellations and late webhooks).
+   - Actions: Create Coupon, Pause, 1-tap Redeem, Copy WhatsApp Ticket / Voucher text.
+3. Growth Insights View (`growth_insights.php`):
+   - Smart Recommendations, Revenue Intelligence, Occupancy Intelligence (Peak vs Dead-hour occupancy %), Customer Intelligence (Repeat Captain retention rate), Top 10 High-Value Squads, Prime-Slot Wastage.
+   - 1-click actionable triggers (e.g. Broadcast Flash-Fill WhatsApp Coupon to inactive squads for vacant weekday slots).
+4. WhatsApp Booking Concierge Hub:
+   - Dedicated interactive console showing Meta WhatsApp Cloud API live webhook status, Jev Sub-200ms Triage monitor (NEW_BOOKING, SLOT_QUERY, DISCOUNT_ATTEMPT, FAQ, AGENT_HANDOFF), Gemini 1.5 Flash Voice-Note Parser test runner, and Pillow 7-Day Schedule Grid PNG live preview (<30ms VPS renderer).
+
+DESIGN SYSTEM: 100% Light Theme.
+Page canvas: `bg-slate-50 text-slate-900`.
+Cards: `bg-white border border-slate-200 shadow-sm rounded-2xl text-slate-800`.
+Tables: `bg-white divide-y divide-slate-200` with `bg-slate-50 text-slate-600 font-bold text-[10px] uppercase`.
+Inputs/Selects: `bg-white border border-slate-300 text-slate-900 focus:ring-2 focus:ring-teal-500`.
+
+Output format:
+<file path="frontend/src/views/TurfBoxBulkSlotView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxCouponsView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxGrowthInsightsView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxWhatsAppHubView.tsx">
+...
+</file>

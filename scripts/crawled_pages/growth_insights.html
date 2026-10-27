@@ -1,0 +1,2631 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <style id="tbBootPaint">
+html.tb-booting, html.tb-booting body {
+    background: #14532d !important;
+    background-color: #14532d !important;
+}
+</style>
+<script>
+(function () {
+  try {
+    var standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    var done = false;
+    try { done = sessionStorage.getItem('tb_admin_splash_done') === '1'; } catch (e) {}
+    var isLogin = document.documentElement.classList.contains('login-page');
+    if (standalone) document.documentElement.classList.add('pwa-standalone');
+    if (!done && (standalone || isLogin)) {
+      document.documentElement.classList.add('tb-booting');
+    }
+  } catch (e) {}
+})();
+</script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <script>
+    (function () {
+        var isPwa = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+        if (!isPwa) return;
+        document.documentElement.classList.add('pwa-standalone');
+
+        // iOS / iPadOS Home Screen PWA only (leave Android Chrome PWA on frame-gap path)
+        var ua = navigator.userAgent || '';
+        var isAppleDevice = /iPad|iPhone|iPod/.test(ua) ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        var isIosPwa = isAppleDevice || window.navigator.standalone === true;
+        if (isIosPwa) {
+            document.documentElement.classList.add('ios-pwa');
+        }
+
+        function measureEnvSafeBottom() {
+            var el = document.createElement('div');
+            el.setAttribute('style', 'position:fixed;left:-9999px;visibility:hidden;padding-bottom:constant(safe-area-inset-bottom);padding-bottom:env(safe-area-inset-bottom);');
+            document.documentElement.appendChild(el);
+            var px = parseFloat(window.getComputedStyle(el).paddingBottom) || 0;
+            document.documentElement.removeChild(el);
+            return px;
+        }
+
+        function measureFrameGap() {
+            if (isIosPwa) return 0;
+            if (!window.screen || !window.screen.height) return 0;
+            var gap = Math.round(window.screen.height - window.innerHeight);
+            if (gap > 0 && gap < 120) return gap;
+            return 0;
+        }
+
+        /**
+         * iOS standalone: 100dvh/innerHeight is short by ~safe-area.
+         * Shell height = physical screen (or innerHeight + missing band).
+         * Nav stays in-flow (flex) — never position:fixed to the short viewport.
+         */
+        function syncIosPwaShell() {
+            var root = document.documentElement;
+            var envSafe = measureEnvSafeBottom();
+            var innerH = window.innerHeight || 0;
+            var screenH = (window.screen && window.screen.height) ? window.screen.height : 0;
+            var shortfall = 0;
+            if (screenH > innerH) {
+                shortfall = Math.round(screenH - innerH);
+                if (shortfall < 20 || shortfall > 120) shortfall = 0;
+            }
+            var safe = Math.max(envSafe, shortfall, 34);
+            var shellH = innerH + safe;
+            if (screenH > 0 && shortfall > 0) {
+                shellH = screenH;
+                safe = Math.max(safe, shortfall);
+            }
+
+            root.style.setProperty('--pwa-safe-bottom', safe + 'px');
+            root.style.setProperty('--pwa-shell-h', shellH + 'px');
+            root.style.setProperty('--pwa-frame-gap', '0px');
+            root.style.removeProperty('--pwa-vh');
+            root.style.removeProperty('--am-bottom-nav-offset');
+            root.style.height = shellH + 'px';
+            root.style.minHeight = shellH + 'px';
+            if (document.body) {
+                document.body.style.height = '100%';
+                document.body.style.minHeight = '100%';
+            }
+            var fill = document.getElementById('pwaIosFrameFill');
+            if (fill) fill.remove();
+
+            var nav = document.querySelector('.am-bottom-nav');
+            if (nav) {
+                nav.style.transform = 'none';
+                nav.style.webkitTransform = 'none';
+                nav.style.bottom = '';
+                nav.style.position = '';
+            }
+        }
+
+        function applyPwaHeights(viewportH, frameGap) {
+            var px = viewportH + 'px';
+            document.documentElement.style.setProperty('--pwa-vh', px);
+            document.documentElement.style.setProperty('--pwa-frame-gap', frameGap + 'px');
+            document.documentElement.style.setProperty('--pwa-safe-bottom', measureEnvSafeBottom() + 'px');
+            document.documentElement.style.height = px;
+            document.documentElement.style.minHeight = px;
+            if (document.body) {
+                document.body.style.height = px;
+                document.body.style.minHeight = px;
+            }
+        }
+
+        function ensureIosFrameFill(frameGap) {
+            var fill = document.getElementById('pwaIosFrameFill');
+            if (isIosPwa) {
+                if (fill) fill.remove();
+                return;
+            }
+            if (frameGap < 1) {
+                if (fill) fill.remove();
+                return;
+            }
+            if (!fill) {
+                fill = document.createElement('div');
+                fill.id = 'pwaIosFrameFill';
+                fill.setAttribute('aria-hidden', 'true');
+                document.body.appendChild(fill);
+            }
+            fill.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:' + frameGap + 'px;' +
+                'transform:translate3d(0,' + frameGap + 'px,0);background:#fff;z-index:1059;pointer-events:none;';
+        }
+
+        function syncPwaNavOffset() {
+            if (isIosPwa) return;
+            var nav = document.querySelector('.am-bottom-nav');
+            var frameGap = measureFrameGap();
+            if (!nav || window.getComputedStyle(nav).display === 'none') {
+                document.documentElement.style.removeProperty('--am-bottom-nav-offset');
+                ensureIosFrameFill(frameGap);
+                return;
+            }
+            var navH = Math.round(nav.getBoundingClientRect().height);
+            if (navH > 0) {
+                document.documentElement.style.setProperty('--am-bottom-nav-offset', navH + 'px');
+            }
+            if (frameGap > 0) {
+                nav.style.transform = 'translate3d(0,' + frameGap + 'px,0)';
+                nav.style.webkitTransform = 'translate3d(0,' + frameGap + 'px,0)';
+            } else {
+                nav.style.transform = '';
+                nav.style.webkitTransform = '';
+            }
+            ensureIosFrameFill(frameGap);
+        }
+
+        function syncPwaViewport() {
+            if (isIosPwa) {
+                syncIosPwaShell();
+                return;
+            }
+            var vv = window.visualViewport;
+            var h = window.innerHeight;
+            if (vv) {
+                h = Math.round(vv.height + vv.offsetTop);
+            }
+            var frameGap = measureFrameGap();
+            applyPwaHeights(h, frameGap);
+            requestAnimationFrame(function () {
+                requestAnimationFrame(syncPwaNavOffset);
+            });
+        }
+        syncPwaViewport();
+        window.addEventListener('DOMContentLoaded', function () {
+            document.body.classList.add('pwa-standalone');
+            if (isIosPwa) {
+                document.body.classList.add('ios-pwa');
+            }
+            syncPwaViewport();
+
+            // Intercept clicks to keep navigation inside the standalone PWA on iOS/Android
+            document.addEventListener('click', function (e) {
+                var anchor = e.target.closest('a');
+                if (!anchor) return;
+                var href = anchor.getAttribute('href');
+                if (!href) return;
+                if (anchor.target === '_blank' || href.startsWith('javascript:') || href.startsWith('#')) return;
+                var linkUrl = new URL(href, window.location.href);
+                if (linkUrl.origin === window.location.origin) {
+                    e.preventDefault();
+                    window.location.href = href;
+                }
+            }, false);
+        });
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', syncPwaViewport);
+            window.visualViewport.addEventListener('scroll', syncPwaViewport);
+        }
+        window.addEventListener('resize', syncPwaViewport);
+        window.addEventListener('orientationchange', function () { setTimeout(syncPwaViewport, 150); });
+        window.addEventListener('load', syncPwaViewport);
+    })();
+    </script>
+    <title>Growth Insights - Box Cricket Manager</title>
+
+    <!-- PWA -->
+    <link rel="manifest" href="/desk/manifest.php">
+    <meta name="theme-color" content="#0d6efd">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="MCG Manager">
+    <link rel="apple-touch-icon" href="/uploads/branding/pwa_icon_192.png">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="application-name" content="MCG Manager">
+    <meta name="msapplication-TileColor" content="#0d6efd">
+    <meta name="msapplication-TileImage" content="/uploads/branding/pwa_icon_192.png">
+    
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css" rel="stylesheet">
+        <link href="assets/css/style.css?v=1792517919" rel="stylesheet">
+        <link href="assets/css/admin-mobile.css?v=1792517919" rel="stylesheet">
+        <link href="assets/css/admin-page-hero.css?v=1792517919" rel="stylesheet">
+        <link href="assets/css/admin-desktop-nav.css?v=1792517918" rel="stylesheet">
+        <link href="assets/css/admin-pwa-loading.css?v=1792517919" rel="stylesheet">
+        <link href="assets/css/growth-insights.css?v=1792517919" rel="stylesheet">
+        <style>
+    :root {
+        --primary: #2563eb;
+        --success: #16a34a;
+        --dark: #1e293b;
+        --tb-splash-bg: #0d6efd;
+        --tb-splash-bg-2: #0d6efd;
+        --tb-loader-fg: #2563eb;
+    }
+    .sidebar { background: #1e293b; }
+    .btn-primary, .bg-primary { background-color: #116a63 !important; border-color: #116a63 !important; }
+    .btn-primary:hover { filter: brightness(0.9); }
+    .text-primary { color: #2563eb !important; }
+    .login-container { background: linear-gradient(135deg, #1e293b 0%, #2563eb 100%); }
+    
+    /* CRITICAL ACCORDION FIXES */
+    .sidebar-nav { display: block !important; }
+    .nav-label-collapse {
+        display: flex !important; justify-content: space-between; align-items: center;
+        padding: 0.65rem 1.25rem; margin-top: 0.25rem;
+        font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px;
+        color: rgba(255,255,255,0.45) !important; font-weight: 600; 
+        text-decoration: none !important; transition: all 0.2s; cursor: pointer;
+        width: 100%; border: none !important; background: transparent;
+    }
+    .nav-label-collapse:hover, .nav-label-collapse[aria-expanded="true"] { 
+        color: #ffffff !important; background: rgba(255,255,255,0.04) !important;
+    }
+    .nav-label-collapse .bi-chevron-down { transition: transform 0.2s ease; font-size: 0.7rem; }
+    .nav-label-collapse[aria-expanded="true"] .bi-chevron-down { transform: rotate(180deg); }
+    
+    .nav-collapse-wrapper {
+        background: rgba(0,0,0,0.15); border-left: 2px solid rgba(255,255,255,0.05); margin-left: 0.5rem;
+        display: block !important;
+    }
+    .nav-collapse-wrapper .nav-link { padding-left: 1.5rem !important; border-left: 2px solid transparent !important; }
+    .nav-collapse-wrapper .nav-link.active { border-left: 2px solid var(--primary) !important; background: transparent !important; }
+
+    /* Nested submenu accordions (Inventory / Configuration) */
+    .nav-sub-collapse {
+        display: flex !important; justify-content: space-between; align-items: center;
+        padding: 0.55rem 1.25rem 0.55rem 1.5rem;
+        font-size: 0.8rem; font-weight: 600;
+        color: rgba(255,255,255,0.65) !important;
+        text-decoration: none !important; cursor: pointer;
+        border: none !important; background: transparent; width: 100%;
+        gap: 0.5rem;
+    }
+    .nav-sub-collapse:hover, .nav-sub-collapse[aria-expanded="true"] {
+        color: #ffffff !important; background: rgba(255,255,255,0.04) !important;
+    }
+    .nav-sub-collapse i.nav-sub-icon { margin-right: 0.5rem; font-size: 0.95rem; opacity: 0.85; }
+    .nav-sub-toggle {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 1.15rem;
+        height: 1.15rem;
+        flex-shrink: 0;
+        border-radius: 4px;
+        background: rgba(255,255,255,0.08);
+        font-size: 0.7rem;
+        line-height: 1;
+    }
+    .nav-sub-toggle .nav-sub-minus { display: none; }
+    .nav-sub-collapse[aria-expanded="true"] .nav-sub-toggle .nav-sub-plus { display: none; }
+    .nav-sub-collapse[aria-expanded="true"] .nav-sub-toggle .nav-sub-minus { display: inline-block; }
+    .nav-sub-collapse-wrapper {
+        background: rgba(0,0,0,0.12);
+        margin-left: 0.75rem;
+        border-left: 2px solid rgba(255,255,255,0.06);
+    }
+    .nav-sub-collapse-wrapper .nav-link {
+        padding-left: 2rem !important;
+        font-size: 0.82rem;
+    }
+    </style>
+
+        <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    </head>
+<body class="page-growth_insights has-mobile-nav">
+<style id="tbSplashCritical">
+/* iOS PWA: shell is short by safe-area — splash height must add it back (same as app shell) */
+#tbAdminSplash{position:fixed;top:0;left:0;width:100%;height:var(--pwa-shell-h,calc(100dvh + var(--pwa-safe-bottom,34px)));min-height:var(--pwa-shell-h,calc(100dvh + var(--pwa-safe-bottom,34px)));z-index:20000;display:flex;align-items:center;justify-content:center;padding:max(1.5rem,env(safe-area-inset-top,0px)) max(1.25rem,env(safe-area-inset-right,0px)) max(1.5rem,var(--pwa-safe-bottom,34px)) max(1.25rem,env(safe-area-inset-left,0px));background:linear-gradient(165deg,#39A34B 0%,#39A34B 42%,#14532d 100%);background-color:#14532d;color:#fff;box-sizing:border-box}
+#tbAdminSplash.is-hidden{opacity:0;visibility:hidden;pointer-events:none;transition:opacity .35s ease,visibility .35s ease}
+.tb-splash__inner{text-align:center;max-width:18rem}
+.tb-splash__logo-wrap{width:5.5rem;height:5.5rem;margin:0 auto 1.15rem;border-radius:1.35rem;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22);display:flex;align-items:center;justify-content:center;overflow:hidden;box-shadow:0 12px 36px rgba(0,0,0,.22)}
+.tb-splash__logo-wrap img{width:100%;height:100%;object-fit:cover}
+.tb-splash__logo-wrap i{font-size:2.25rem;color:#fff}
+.tb-splash__title{font-family:'Plus Jakarta Sans',system-ui,sans-serif;font-size:1.55rem;font-weight:800;letter-spacing:-.03em;margin:0 0 .35rem}
+.tb-splash__sub{font-family:'Plus Jakarta Sans',system-ui,sans-serif;font-size:.78rem;font-weight:500;opacity:.88;margin:0;line-height:1.4}
+.tb-splash__pulse{width:2rem;height:3px;margin:1.35rem auto 0;border-radius:99px;background:rgba(255,255,255,.35);overflow:hidden;position:relative}
+.tb-splash__pulse:after{content:'';position:absolute;inset:0;background:#fff;transform:translateX(-100%);animation:tbSplashPulse 1s ease-in-out infinite}
+@keyframes tbSplashPulse{to{transform:translateX(100%)}}
+html.ios-pwa:has(#tbAdminSplash:not(.is-hidden)),
+html.ios-pwa:has(#tbAdminSplash:not(.is-hidden)) body{background:#14532d!important}
+html.ios-pwa #pwaIosFrameFill{display:none!important}
+/* Never flash pure white while PWA wakes from background */
+html.pwa-standalone,html.ios-pwa,html.pwa-standalone body,html.ios-pwa body{background:#14532d!important}
+#tbResumeCover{position:fixed;inset:0;z-index:21000;display:none;align-items:center;justify-content:center;padding:1.5rem;box-sizing:border-box;background:linear-gradient(165deg,#39A34B 0%,#39A34B 42%,#14532d 100%);background-color:#14532d;color:#fff;text-align:center}
+#tbResumeCover.is-visible{display:flex!important}
+#tbResumeCover .tb-resume__title{font-family:'Plus Jakarta Sans',system-ui,sans-serif;font-size:1.15rem;font-weight:700;margin:0 0 .4rem}
+#tbResumeCover .tb-resume__sub{font-size:.82rem;opacity:.88;margin:0 0 1rem}
+#tbResumeCover .tb-resume__retry{display:none;margin-top:.75rem;border:0;border-radius:12px;padding:.75rem 1.25rem;background:#fff;color:#14532d;font-weight:700;font-size:.9rem}
+#tbResumeCover.is-slow .tb-resume__retry{display:inline-block}
+</style>
+<script>
+(function(){
+  try {
+    var ua = navigator.userAgent || '';
+    var isApple = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    var standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    if (standalone) {
+      document.documentElement.classList.add('pwa-standalone');
+    }
+    if (standalone && (isApple || window.navigator.standalone === true)) {
+      document.documentElement.classList.add('ios-pwa');
+      // Early shell vars so splash height matches physical screen before header JS
+      var envEl = document.createElement('div');
+      envEl.setAttribute('style', 'position:fixed;left:-9999px;visibility:hidden;padding-bottom:constant(safe-area-inset-bottom);padding-bottom:env(safe-area-inset-bottom);');
+      document.documentElement.appendChild(envEl);
+      var envSafe = parseFloat(window.getComputedStyle(envEl).paddingBottom) || 0;
+      document.documentElement.removeChild(envEl);
+      var innerH = window.innerHeight || 0;
+      var screenH = (window.screen && window.screen.height) ? window.screen.height : 0;
+      var shortfall = 0;
+      if (screenH > innerH) {
+        shortfall = Math.round(screenH - innerH);
+        if (shortfall < 20 || shortfall > 120) shortfall = 0;
+      }
+      var safe = Math.max(envSafe, shortfall, 34);
+      var shellH = (screenH > 0 && shortfall > 0) ? screenH : (innerH + safe);
+      document.documentElement.style.setProperty('--pwa-safe-bottom', safe + 'px');
+      document.documentElement.style.setProperty('--pwa-shell-h', shellH + 'px');
+    }
+    var isLogin = document.documentElement.classList.contains('login-page') ||
+      (document.body && document.body.classList.contains('login-page'));
+    if (isLogin) {
+      sessionStorage.removeItem('tb_admin_splash_done');
+    }
+    var done = sessionStorage.getItem('tb_admin_splash_done') === '1';
+    if (done || (!standalone && !isLogin)) {
+      document.documentElement.classList.add('tb-skip-splash');
+    }
+    // If we soft-reloaded after long idle, show resume cover before paint
+    if (sessionStorage.getItem('tb_resume_reload') === '1') {
+      document.documentElement.classList.add('tb-resuming');
+    }
+  } catch (e) {}
+  // Hard failsafe: never leave splash covering the app (even if loading.js fails)
+  function tbForceHideSplash() {
+    try {
+      var el = document.getElementById('tbAdminSplash');
+      if (!el) return;
+      el.classList.add('is-hidden');
+      el.style.display = 'none';
+      try { sessionStorage.setItem('tb_admin_splash_done', '1'); } catch (e2) {}
+    } catch (e3) {}
+  }
+  setTimeout(tbForceHideSplash, 2500);
+  if (document.readyState === 'complete') {
+    setTimeout(tbForceHideSplash, 400);
+  } else {
+    window.addEventListener('load', function () { setTimeout(tbForceHideSplash, 400); });
+  }
+})();
+</script>
+<style>
+.tb-skip-splash #tbAdminSplash{display:none!important}
+html.tb-resuming #tbResumeCover{display:flex!important}
+</style>
+
+<div id="tbAdminSplash" role="status" aria-live="polite" aria-label="Loading Box Cricket Manager">
+    <div class="tb-splash__inner">
+        <div class="tb-splash__logo-wrap">
+                            <img src="/uploads/branding/pwa_icon_512.png" alt="Box Cricket Manager" width="88" height="88" decoding="async">
+                    </div>
+        <h1 class="tb-splash__title">Box Cricket Manager</h1>
+        <p class="tb-splash__sub">Smart Turf &amp; Box Cricket Management</p>
+        <div class="tb-splash__pulse" aria-hidden="true"></div>
+    </div>
+</div>
+
+<div id="tbAppLoader" aria-hidden="true">
+    <div class="tb-app-loader__card">
+        <div class="tb-app-loader__logo">
+                            <img src="/uploads/branding/pwa_icon_512.png" alt="" width="52" height="52" decoding="async">
+                    </div>
+        <div class="tb-app-loader__spin" aria-hidden="true"></div>
+        <div class="tb-app-loader__label">Loading…</div>
+    </div>
+</div>
+
+<div id="tbNavProgress" aria-hidden="true"><span></span></div>
+
+<div id="tbResumeCover" aria-hidden="true" role="status" aria-live="polite">
+    <div class="tb-resume__inner">
+        <div class="tb-splash__logo-wrap" style="margin-bottom:1rem;">
+                            <img src="/uploads/branding/pwa_icon_512.png" alt="" width="72" height="72" decoding="async">
+                    </div>
+        <p class="tb-resume__title" id="tbResumeTitle">Refreshing…</p>
+        <p class="tb-resume__sub" id="tbResumeSub">Waking the app up</p>
+        <div class="tb-splash__pulse" aria-hidden="true"></div>
+        <button type="button" class="tb-resume__retry" id="tbResumeRetry">Retry</button>
+    </div>
+</div>
+
+<!-- Sidebar Overlay (mobile) -->
+<div class="sidebar-overlay" id="sidebarOverlay" aria-hidden="true"></div>
+
+<!-- Sidebar -->
+<aside class="sidebar" id="sidebar">
+    <a href="dashboard.php" class="sidebar-brand d-flex align-items-center gap-2 text-decoration-none">
+                    <i class="bi bi-trophy-fill text-primary" style="font-size:1.4rem;"></i>
+                <div>
+            <h5>Box Cricket Manager</h5>
+            <small>MCG Manager</small>
+        </div>
+    </a>
+
+    <nav class="sidebar-nav" id="sidebarNavAccordion">
+        
+        <!-- OVERVIEW SECTION -->
+                <a class="nav-label-collapse collapsed" data-bs-toggle="collapse" href="#collapseMain" aria-expanded="false">
+            OVERVIEW <i class="bi bi-chevron-down"></i>
+        </a>
+        <div class="collapse " id="collapseMain" data-bs-parent="#sidebarNavAccordion">
+            <div class="nav-collapse-wrapper">
+                                <a href="dashboard.php" class="nav-link ">
+                    <i class="bi bi-grid-1x2-fill"></i> Dashboard
+                </a>
+                                
+                                <a href="payments.php" class="nav-link ">
+                    <i class="bi bi-cash-stack"></i> Payments
+                </a>
+                                
+                                <a href="payment_add.php" class="nav-link ">
+                    <i class="bi bi-plus-circle-fill"></i> Offline Payment
+                </a>
+                            </div>
+        </div>
+
+        <!-- BOOKINGS SECTION -->
+                <a class="nav-label-collapse collapsed" data-bs-toggle="collapse" href="#collapseBookings" aria-expanded="false">
+            BOOKINGS <i class="bi bi-chevron-down"></i>
+        </a>
+        <div class="collapse " id="collapseBookings" data-bs-parent="#sidebarNavAccordion">
+            <div class="nav-collapse-wrapper">
+                                <a href="booking_dashboard.php" class="nav-link ">
+                    <i class="bi bi-calendar-check-fill"></i> Dashboard
+                </a>
+                                
+                                <a href="booking_v2.php" class="nav-link ">
+                    <i class="bi bi-calendar3"></i> Booking Calendar
+                </a>
+                                
+                                <a href="bookings.php" class="nav-link ">
+                    <i class="bi bi-list-check"></i> Booking List
+                </a>
+                
+                                <a href="coupons.php" class="nav-link ">
+                    <i class="bi bi-ticket-perforated-fill"></i> Coupons
+                </a>
+                
+                                <a href="bulk_slot_rules.php" class="nav-link ">
+                    <i class="bi bi-layers-fill"></i> Bulk Rules
+                </a>
+                
+            </div>
+        </div>
+        
+        <!-- FINANCE SECTION -->
+                <a class="nav-label-collapse " data-bs-toggle="collapse" href="#collapseFinance" aria-expanded="true">
+            FINANCE <i class="bi bi-chevron-down"></i>
+        </a>
+        <div class="collapse show" id="collapseFinance" data-bs-parent="#sidebarNavAccordion">
+            <div class="nav-collapse-wrapper">
+                                <a href="expenses.php" class="nav-link ">
+                    <i class="bi bi-receipt-cutoff"></i> Expenses
+                </a>
+                                
+                                
+                                <a href="reports.php" class="nav-link ">
+                    <i class="bi bi-bar-chart-line-fill"></i> Reports
+                </a>
+                                
+                                <a href="cash_handover.php" class="nav-link ">
+                    <i class="bi bi-wallet2"></i> Cash Handover
+                </a>
+                
+                                <a href="daily_book.php" class="nav-link ">
+                    <i class="bi bi-check2-square"></i> Daily Book
+                </a>
+                                
+                                <a href="partner_profit.php" class="nav-link ">
+                    <i class="bi bi-people-fill"></i> Partner Profit
+                </a>
+                
+                                <a href="growth_insights.php" class="nav-link active">
+                    <i class="bi bi-lightning-charge-fill"></i> Growth Insights
+                </a>
+                            </div>
+        </div>
+        
+        <!-- ACADEMY SECTION -->
+                <a class="nav-label-collapse collapsed" data-bs-toggle="collapse" href="#collapseAcademy" aria-expanded="false">
+            ACADEMY <i class="bi bi-chevron-down"></i>
+        </a>
+        <div class="collapse " id="collapseAcademy" data-bs-parent="#sidebarNavAccordion">
+            <div class="nav-collapse-wrapper">
+                                <a href="academic/academic_dashboard.php" class="nav-link ">
+                    <i class="bi bi-mortarboard-fill"></i> Dashboard
+                </a>
+                                                <a href="academic/academic_students.php" class="nav-link ">
+                    <i class="bi bi-people-fill"></i> Students
+                </a>
+                                                <a href="academic/academic_attendance.php" class="nav-link ">
+                    <i class="bi bi-calendar-check-fill"></i> Attendance
+                </a>
+                                                <a href="academic/academic_attendance_reports.php" class="nav-link ">
+                    <i class="bi bi-clipboard2-data-fill"></i> Attendance Reports
+                </a>
+                                                <a href="academic/academic_coach_attendance.php" class="nav-link ">
+                    <i class="bi bi-person-check-fill"></i> Coach Attendance
+                </a>
+                                                <a href="academic/academic_payments.php" class="nav-link ">
+                    <i class="bi bi-cash-stack"></i> Fees & Payments
+                </a>
+                                                <a href="daily_book.php" class="nav-link ">
+                    <i class="bi bi-check2-square"></i> Daily Book
+                </a>
+                                                <a href="academic/academic_reports.php" class="nav-link ">
+                    <i class="bi bi-bar-chart-line-fill"></i> Reports
+                </a>
+                
+                                <a class="nav-sub-collapse collapsed" data-bs-toggle="collapse" href="#collapseAcademyConfig" aria-expanded="false">
+                    <span><i class="bi bi-gear-fill nav-sub-icon"></i> Configuration</span>
+                    <span class="nav-sub-toggle" aria-hidden="true">
+                        <i class="bi bi-plus-lg nav-sub-plus"></i>
+                        <i class="bi bi-dash-lg nav-sub-minus"></i>
+                    </span>
+                </a>
+                <div class="collapse " id="collapseAcademyConfig">
+                    <div class="nav-sub-collapse-wrapper">
+                                                <a href="academic/academic_sports.php" class="nav-link ">
+                            <i class="bi bi-trophy-fill"></i> Sports
+                        </a>
+                                                                        <a href="academic/academic_coaches.php" class="nav-link ">
+                            <i class="bi bi-person-badge-fill"></i> Coaches
+                        </a>
+                                                                        <a href="academic/academic_batches.php" class="nav-link ">
+                            <i class="bi bi-calendar3"></i> Batches
+                        </a>
+                                            </div>
+                </div>
+                
+                                <a class="nav-sub-collapse collapsed" data-bs-toggle="collapse" href="#collapseAcademyInventory" aria-expanded="false">
+                    <span><i class="bi bi-box-seam-fill nav-sub-icon"></i> Inventory</span>
+                    <span class="nav-sub-toggle" aria-hidden="true">
+                        <i class="bi bi-plus-lg nav-sub-plus"></i>
+                        <i class="bi bi-dash-lg nav-sub-minus"></i>
+                    </span>
+                </a>
+                <div class="collapse " id="collapseAcademyInventory">
+                    <div class="nav-sub-collapse-wrapper">
+                                                <a href="academic/academic_inventory_issue.php" class="nav-link ">
+                            <i class="bi bi-send-fill"></i> Issue Items
+                        </a>
+                                                                        <a href="academic/academic_inventory.php" class="nav-link ">
+                            <i class="bi bi-box-seam-fill"></i> Inventory Items
+                        </a>
+                                                                        <a href="academic/academic_inventory_reports.php" class="nav-link ">
+                            <i class="bi bi-clipboard-data-fill"></i> Inventory Reports
+                        </a>
+                                            </div>
+                </div>
+                            </div>
+        </div>
+        
+        <!-- SETTINGS SECTION -->
+                <a class="nav-label-collapse collapsed" data-bs-toggle="collapse" href="#collapseSettings" aria-expanded="false">
+            SETTINGS <i class="bi bi-chevron-down"></i>
+        </a>
+        <div class="collapse " id="collapseSettings" data-bs-parent="#sidebarNavAccordion">
+            <div class="nav-collapse-wrapper">
+                                <a href="system_settings.php" class="nav-link ">
+                    <i class="bi bi-gear-fill"></i> System Settings
+                </a>
+                                                <a href="ground_settings.php" class="nav-link ">
+                    <i class="bi bi-building"></i> Grounds
+                </a>
+                                                <a href="users.php" class="nav-link ">
+                    <i class="bi bi-person-gear"></i> User Management
+                </a>
+                                                <a href="ground_facilities.php" class="nav-link ">
+                    <i class="bi bi-stars"></i> Facilities
+                </a>
+                                                <a href="partner_settings.php" class="nav-link ">
+                    <i class="bi bi-pie-chart-fill"></i> Partners
+                </a>
+                            </div>
+        </div>
+            </nav>
+
+    <!-- TEMP: PWA layout debug — remove before production release -->
+    <div class="pwa-debug-menu-item" id="pwaDebugMenuWrap" hidden>
+        <button type="button" class="pwa-debug-menu-btn" id="pwaDebugMenuBtn" onclick="togglePwaDebugMode()">
+            <i class="bi bi-bug"></i>
+            <span id="pwaDebugMenuLabel">Enable PWA Debug</span>
+        </button>
+    </div>
+
+        <div class="sidebar-dock">
+        <div class="am-get-app-wrap" id="amGetAppWrap" data-app-name="MCG Manager">
+            <button type="button" class="am-get-app" id="amGetAppBtn" aria-label="Get the app, add to Home Screen">
+                <img src="/uploads/branding/pwa_icon_192.png" alt="" width="32" height="32">
+                <span class="am-get-app-copy">
+                    <span class="am-get-app-title">Get the app</span>
+                    <span class="am-get-app-sub">Add to Home Screen</span>
+                </span>
+                <i class="bi bi-chevron-right" aria-hidden="true"></i>
+            </button>
+        </div>
+        <div class="sidebar-user">
+            <div class="d-flex align-items-center justify-content-between">
+                <div>
+                    <div class="user-name">admin</div>
+                    <div class="user-role">Admin</div>
+                </div>
+                <a href="logout.php" class="text-white-50" title="Logout">
+                    <i class="bi bi-box-arrow-right" style="font-size:1.1rem;"></i>
+                </a>
+            </div>
+        </div>
+    </div>
+</aside>
+
+<div class="am-pwa-root" id="amPwaRoot">
+
+<!-- App shell (mobile: scrollable main + pinned bottom nav) -->
+<div class="am-app-shell">
+<div class="main-content">
+    <!-- Top Navbar -->
+        <div class="top-navbar">
+        <div class="top-navbar-start d-flex align-items-center gap-2">
+            <button class="hamburger-btn" onclick="toggleSidebar()" aria-label="Open menu">
+                <i class="bi bi-list"></i>
+            </button>
+            <h1 class="page-title mb-0">Growth Insights</h1>
+                <nav class="am-desktop-quick-nav" aria-label="Primary navigation">
+                <div class="am-desktop-quick-nav__track">
+                        <a href="dashboard.php"
+               class="am-dq-item"
+                              title="Dashboard">
+                <i class="bi bi-speedometer2" aria-hidden="true"></i>
+                <span>Dashboard</span>
+            </a>
+                        <a href="booking_dashboard.php"
+               class="am-dq-item"
+                              title="Schedule">
+                <i class="bi bi-calendar-week" aria-hidden="true"></i>
+                <span>Schedule</span>
+            </a>
+                        <a href="bookings.php"
+               class="am-dq-item"
+                              title="Bookings">
+                <i class="bi bi-calendar2-week" aria-hidden="true"></i>
+                <span>Bookings</span>
+            </a>
+                        <a href="reports.php"
+               class="am-dq-item is-active"
+               aria-current="page"               title="Reports">
+                <i class="bi bi-bar-chart-line" aria-hidden="true"></i>
+                <span>Reports</span>
+            </a>
+                    </div>
+    </nav>
+            </div>
+        <a href="dashboard.php" class="top-navbar-brand" title="Go to Dashboard">
+            <span class="top-navbar-brand__mark" aria-hidden="true">
+                                    <i class="bi bi-trophy-fill"></i>
+                            </span>
+            <span class="top-navbar-brand__name">Box Cricket Manager</span>
+        </a>
+        <div class="top-navbar-end d-flex align-items-center gap-3">
+            <small class="text-muted d-none d-md-inline">
+                <i class="bi bi-calendar3 me-1"></i>27 Oct 2026, Tuesday            </small>
+
+            <!-- Notification Bell -->
+            <div class="dropdown">
+                <button class="btn btn-sm btn-light rounded-pill position-relative" data-bs-toggle="dropdown" id="notifBell" title="Notifications">
+                    <i class="bi bi-bell"></i>
+                    <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger notif-badge" id="notifBadge" style="; font-size:0.6rem;">
+                        12                    </span>
+                </button>
+                <div class="dropdown-menu dropdown-menu-end p-0" style="width:320px; max-height:400px; overflow-y:auto;" id="notifDropdown">
+                    <div class="d-flex justify-content-between align-items-center px-3 py-2 border-bottom">
+                        <strong class="small">Notifications</strong>
+                        <button class="btn btn-sm btn-link p-0 text-decoration-none small" onclick="markAllRead()" id="markAllBtn">Mark all read</button>
+                    </div>
+                    <div id="notifList">
+                        <div class="text-center text-muted py-3 small">Loading...</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="dropdown">
+                <button class="btn btn-sm btn-light rounded-pill dropdown-toggle" data-bs-toggle="dropdown">
+                    <i class="bi bi-person-circle me-1"></i>
+                    <span class="d-none d-sm-inline">admin</span>
+                </button>
+                <ul class="dropdown-menu dropdown-menu-end">
+                    <li><span class="dropdown-item-text small text-muted">admin@demo.com</span></li>
+                    <li><span class="dropdown-item-text small"><span class="badge bg-primary">Admin</span></span></li>
+                    <li><hr class="dropdown-divider"></li>
+                    <li><a class="dropdown-item" href="logout.php"><i class="bi bi-box-arrow-right me-2"></i>Logout</a></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- Content Area -->
+    <div class="content-area fade-in">
+        
+<div class="gi-app">
+
+<!-- Hero: Business Snapshot -->
+<header class="gi-hero">
+    <div class="gi-hero-top">
+        <div class="gi-hero-main">
+            <div class="gi-hero-badge"><i class="bi bi-lightning-charge-fill"></i> Business Intelligence</div>
+            <h1 class="gi-hero-title">Growth Insights</h1>
+            <p class="gi-hero-sub">Clear numbers and next steps — built for turf owners.</p>
+        </div>
+        <span class="gi-period-chip gi-period-chip--hero"><i class="bi bi-calendar3"></i> October 2026</span>
+    </div>
+
+    <div class="gi-snapshot">
+        <div class="gi-snapshot-item">
+            <span class="gi-snapshot-label">Revenue Growth</span>
+            <span class="gi-snapshot-value gi-snapshot-value--up">
+                <i class="bi bi-arrow-up"></i>
+                +965.0%
+            </span>
+            <span class="gi-snapshot-hint">vs prior month</span>
+        </div>
+        <div class="gi-snapshot-item">
+            <span class="gi-snapshot-label">Paid Sessions</span>
+            <span class="gi-snapshot-value">10</span>
+            <span class="gi-snapshot-hint">+900.0% vs prior</span>
+        </div>
+        <div class="gi-snapshot-item">
+            <span class="gi-snapshot-label">Occupancy</span>
+            <span class="gi-snapshot-value">0.8%</span>
+            <span class="gi-snapshot-hint">₹ 10,650.00 revenue</span>
+        </div>
+        <div class="gi-snapshot-item">
+            <span class="gi-snapshot-label">Avg Session Value</span>
+            <span class="gi-snapshot-value">₹ 1,065.00</span>
+            <span class="gi-snapshot-hint">per paid session</span>
+        </div>
+    </div>
+</header>
+
+<!-- Filters -->
+<div class="gi-toolbar card">
+    <div class="card-body">
+        <form method="GET" class="row g-2 align-items-end" id="giFilterForm">
+            <div class="col-6 col-md-2">
+                <label class="form-label">Period</label>
+                <select class="form-select form-select-sm" name="preset" id="presetSelect">
+                                            <option value="today" >Today</option>
+                                            <option value="yesterday" >Yesterday</option>
+                                            <option value="thisweek" >This Week</option>
+                                            <option value="lastweek" >Last Week</option>
+                                            <option value="7days" >Last 7 Days</option>
+                                            <option value="15days" >Last 15 Days</option>
+                                            <option value="month" selected>This Month</option>
+                                            <option value="lastmonth" >Last Month</option>
+                                            <option value="30days" >Last 30 Days</option>
+                                            <option value="custom" >Custom Range</option>
+                                    </select>
+            </div>
+            <div class="col-6 col-md-2 custom-dates d-none">
+                <label class="form-label">From</label>
+                <input type="date" class="form-control form-control-sm" name="date_from" value="">
+            </div>
+            <div class="col-6 col-md-2 custom-dates d-none">
+                <label class="form-label">To</label>
+                <input type="date" class="form-control form-control-sm" name="date_to" value="">
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label">Ground</label>
+                <select class="form-select form-select-sm" name="ground">
+                    <option value="">All grounds</option>
+                                            <option value="MCGA" >MCGA</option>
+                                            <option value="MCGB" >MCGB</option>
+                                            <option value="MCGC" >MCGC</option>
+                                    </select>
+            </div>
+            <div class="col-6 col-md-2">
+                <button type="submit" class="btn btn-primary btn-sm w-100">Apply</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Sticky tab navigation -->
+<nav class="gi-tabs-wrap" aria-label="Growth Insights sections">
+    <p class="gi-tabs-scroll-hint d-lg-none" id="giTabsScrollHint">
+        <i class="bi bi-arrow-left-right" aria-hidden="true"></i>
+        <span>6 sections — swipe or tap Marketing & Forecasting</span>
+    </p>
+    <div class="gi-tabs" role="tablist" id="giTabsList">
+        <button type="button" class="gi-tab active" role="tab" aria-selected="true" data-tab="overview" id="tab-btn-overview"><i class="bi bi-grid-1x2"></i> Overview</button>
+        <button type="button" class="gi-tab" role="tab" aria-selected="false" data-tab="revenue" id="tab-btn-revenue"><i class="bi bi-currency-rupee"></i> Revenue</button>
+        <button type="button" class="gi-tab" role="tab" aria-selected="false" data-tab="occupancy" id="tab-btn-occupancy"><i class="bi bi-grid-3x3-gap"></i> Occupancy</button>
+        <button type="button" class="gi-tab" role="tab" aria-selected="false" data-tab="customers" id="tab-btn-customers"><i class="bi bi-people"></i> Customers</button>
+        <button type="button" class="gi-tab" role="tab" aria-selected="false" data-tab="marketing" id="tab-btn-marketing"><i class="bi bi-megaphone"></i> Marketing</button>
+        <button type="button" class="gi-tab" role="tab" aria-selected="false" data-tab="forecasting" id="tab-btn-forecasting"><i class="bi bi-graph-up-arrow"></i> Forecasting</button>
+    </div>
+</nav>
+
+<div class="gi-tab-panels">
+
+<!-- ========== OVERVIEW ========== -->
+<div class="gi-tab-panel active" id="tab-overview" role="tabpanel" aria-labelledby="tab-btn-overview">
+
+        <article class="gi-top-opportunity">
+        <div class="gi-top-opportunity-badge"><i class="bi bi-bullseye"></i> Top Opportunity</div>
+        <h2 class="gi-top-opportunity-title">Promotion opportunity</h2>
+        <p class="gi-top-opportunity-body">Monday 12:00 AM–03:00 AM occupancy is only 0%. Run a weekday promotion or flash discount.</p>
+        <div class="gi-top-opportunity-action">Launch targeted promo for this window</div>
+    </article>
+    
+    <section class="gi-section">
+        <div class="gi-section-head">
+            <h2><i class="bi bi-stars"></i> Smart Recommendations</h2>
+            <p>Priority actions for this period</p>
+        </div>
+        <div class="gi-rec-grid">
+                        <article class="gi-rec-card gi-rec--promo">
+                <div class="gi-rec-icon"><i class="bi bi-megaphone-fill"></i></div>
+                <div class="gi-rec-body">
+                    <h3>Promotion opportunity</h3>
+                    <p>Monday 12:00 AM–03:00 AM occupancy is only 0%. Run a weekday promotion or flash discount.</p>
+                    <span class="gi-rec-action">Launch targeted promo for this window</span>
+                </div>
+            </article>
+                        <article class="gi-rec-card gi-rec--retention">
+                <div class="gi-rec-icon"><i class="bi bi-chat-dots-fill"></i></div>
+                <div class="gi-rec-body">
+                    <h3>Retention opportunity</h3>
+                    <p>63 customers have not booked in 30+ days. Send WhatsApp reminders or loyalty offers.</p>
+                    <span class="gi-rec-action">Re-engage inactive customers</span>
+                </div>
+            </article>
+                        <article class="gi-rec-card gi-rec--promo">
+                <div class="gi-rec-icon"><i class="bi bi-calendar-week"></i></div>
+                <div class="gi-rec-body">
+                    <h3>Weakest day boost</h3>
+                    <p>Saturday is your weakest day at 0% occupancy. Bundle offers or corporate bookings can fill this gap.</p>
+                    <span class="gi-rec-action">Plan Saturday campaign</span>
+                </div>
+            </article>
+                        <article class="gi-rec-card gi-rec--promo">
+                <div class="gi-rec-icon"><i class="bi bi-clock-history"></i></div>
+                <div class="gi-rec-body">
+                    <h3>Capacity headroom</h3>
+                    <p>Overall occupancy is 1% — significant unused capacity. Corporate packages and academy tie-ups can help.</p>
+                    <span class="gi-rec-action">Fill empty slots</span>
+                </div>
+            </article>
+                    </div>
+    </section>
+
+    <div class="row g-3">
+        <div class="col-md-4">
+            <div class="gi-summary-card">
+                <div class="gi-summary-head"><i class="bi bi-currency-rupee"></i> Revenue Summary <button type="button" class="gi-summary-link" data-goto-tab="revenue">View all</button></div>
+                <div class="gi-summary-body">
+                    <div class="gi-summary-row"><span>Total revenue</span><strong>₹ 10,650.00</strong></div>
+                    <div class="gi-summary-row"><span>Best day (rev)</span><strong>Sunday</strong></div>
+                    <div class="gi-summary-row"><span>Weakest day (rev)</span><strong>Saturday</strong></div>
+                    <div class="gi-summary-row"><span>Avg / paid session</span><strong>₹ 1,065.00</strong></div>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="gi-summary-card">
+                <div class="gi-summary-head"><i class="bi bi-grid-3x3-gap"></i> Occupancy Summary <button type="button" class="gi-summary-link" data-goto-tab="occupancy">View all</button></div>
+                <div class="gi-summary-body">
+                    <div class="gi-summary-row"><span>Overall utilization</span><strong>0.8%</strong></div>
+                                        <div class="gi-summary-row"><span>Peak slot</span><strong class="text-success">Sunday 01:00 AM</strong></div>
+                                                            <div class="gi-summary-row"><span>Weakest slot</span><strong class="text-warning">Monday 12:00 AM</strong></div>
+                                        <div class="gi-summary-row"><span>Paid hours</span><strong>16.0 hrs</strong></div>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="gi-summary-card">
+                <div class="gi-summary-head"><i class="bi bi-people"></i> Customer Summary <button type="button" class="gi-summary-link" data-goto-tab="customers">View all</button></div>
+                <div class="gi-summary-body">
+                    <div class="gi-summary-row"><span>New customers</span><strong>3</strong></div>
+                    <div class="gi-summary-row"><span>Repeat customers</span><strong>3</strong></div>
+                    <div class="gi-summary-row"><span>Inactive 30+ days</span><strong class="text-danger">63</strong></div>
+                    <div class="gi-summary-row"><span>Repeat rate</span><strong>50%</strong></div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ========== REVENUE ========== -->
+<div class="gi-tab-panel" id="tab-revenue" role="tabpanel" aria-labelledby="tab-btn-revenue" hidden>
+    <section class="gi-section">
+        <div class="gi-section-head">
+            <h2><i class="bi bi-currency-rupee"></i> Revenue Intelligence</h2>
+            <p>Where money comes from — and when to push harder</p>
+        </div>
+        <div class="row g-3 mb-3">
+            <div class="col-6 col-md-3">
+                <div class="gi-kpi gi-kpi--accent">
+                    <span class="gi-kpi-label">Period revenue</span>
+                    <span class="gi-kpi-value">₹ 10,650.00</span>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="gi-kpi">
+                    <span class="gi-kpi-label">Best day</span>
+                    <span class="gi-kpi-value gi-kpi-value--sm">Sunday</span>
+                    <span class="gi-kpi-hint">₹ 4,400.00</span>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="gi-kpi">
+                    <span class="gi-kpi-label">Weakest day</span>
+                    <span class="gi-kpi-value gi-kpi-value--sm">Saturday</span>
+                    <span class="gi-kpi-hint">₹ 0.00</span>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="gi-kpi">
+                    <span class="gi-kpi-label">Avg / paid session</span>
+                    <span class="gi-kpi-value">₹ 1,065.00</span>
+                </div>
+            </div>
+        </div>
+        <div class="row g-3">
+            <div class="col-lg-8">
+                <div class="gi-panel">
+                    <div class="gi-panel-head">Revenue trend</div>
+                    <div class="gi-panel-body"><div class="gi-chart-wrap"><canvas id="revTrendChart"></canvas></div></div>
+                </div>
+            </div>
+            <div class="col-lg-4">
+                <div class="gi-panel">
+                    <div class="gi-panel-head">Revenue by ground</div>
+                    <div class="gi-panel-body"><div class="gi-chart-wrap gi-chart-wrap--donut"><canvas id="groundRevChart"></canvas></div></div>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="gi-panel">
+                    <div class="gi-panel-head">Revenue by day of week</div>
+                    <div class="gi-panel-body"><div class="gi-chart-wrap"><canvas id="dowRevChart"></canvas></div></div>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="gi-panel">
+                    <div class="gi-panel-head">Revenue by time slot</div>
+                    <div class="gi-panel-body"><div class="gi-chart-wrap"><canvas id="hourRevChart"></canvas></div></div>
+                </div>
+            </div>
+        </div>
+    </section>
+</div>
+
+<!-- ========== OCCUPANCY ========== -->
+<div class="gi-tab-panel" id="tab-occupancy" role="tabpanel" aria-labelledby="tab-btn-occupancy" hidden>
+    <section class="gi-section">
+        <div class="gi-section-head">
+            <h2><i class="bi bi-grid-3x3-gap-fill"></i> Occupancy Intelligence</h2>
+            <p>Peak vs weak hours — optimize slot pricing and promotions</p>
+        </div>
+        <div class="row g-3 mb-3">
+            <div class="col-6 col-md-3">
+                <div class="gi-kpi gi-kpi--accent">
+                    <span class="gi-kpi-label">Overall utilization</span>
+                    <span class="gi-kpi-value">0.8%</span>
+                    <span class="gi-kpi-hint">from paid hours</span>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="gi-kpi">
+                    <span class="gi-kpi-label">Best day (occ)</span>
+                    <span class="gi-kpi-value gi-kpi-value--sm">Sunday</span>
+                    <span class="gi-kpi-hint">3%</span>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="gi-kpi">
+                    <span class="gi-kpi-label">Weakest day (occ)</span>
+                    <span class="gi-kpi-value gi-kpi-value--sm">Saturday</span>
+                    <span class="gi-kpi-hint">0%</span>
+                </div>
+            </div>
+                        <div class="col-6 col-md-3">
+                <div class="gi-kpi">
+                    <span class="gi-kpi-label">MCGA</span>
+                    <span class="gi-kpi-value">1.3%</span>
+                    <span class="gi-kpi-hint">7.0 / 557 hrs</span>
+                </div>
+            </div>
+                        <div class="col-6 col-md-3">
+                <div class="gi-kpi">
+                    <span class="gi-kpi-label">MCGB</span>
+                    <span class="gi-kpi-value">1.2%</span>
+                    <span class="gi-kpi-hint">9.0 / 743 hrs</span>
+                </div>
+            </div>
+                        <div class="col-6 col-md-3">
+                <div class="gi-kpi">
+                    <span class="gi-kpi-label">MCGC</span>
+                    <span class="gi-kpi-value">0.0%</span>
+                    <span class="gi-kpi-hint">0.0 / 743 hrs</span>
+                </div>
+            </div>
+                    </div>
+
+        <div class="gi-panel mb-3">
+            <div class="gi-panel-head d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <span>Weekly occupancy heatmap</span>
+                <div class="gi-heatmap-legend">
+                    <span>Low</span><span class="gi-legend-bar"></span><span>High</span>
+                </div>
+            </div>
+            <div class="gi-panel-body gi-heatmap-wrap">
+                <div class="gi-heatmap">
+                    <div class="gi-heatmap-corner"></div>
+                                            <div class="gi-heatmap-hour">06:00 AM</div>
+                                            <div class="gi-heatmap-hour">07:00 AM</div>
+                                            <div class="gi-heatmap-hour">08:00 AM</div>
+                                            <div class="gi-heatmap-hour">09:00 AM</div>
+                                            <div class="gi-heatmap-hour">10:00 AM</div>
+                                            <div class="gi-heatmap-hour">11:00 AM</div>
+                                            <div class="gi-heatmap-hour">12:00 PM</div>
+                                            <div class="gi-heatmap-hour">01:00 PM</div>
+                                            <div class="gi-heatmap-hour">02:00 PM</div>
+                                            <div class="gi-heatmap-hour">03:00 PM</div>
+                                            <div class="gi-heatmap-hour">04:00 PM</div>
+                                            <div class="gi-heatmap-hour">05:00 PM</div>
+                                            <div class="gi-heatmap-hour">06:00 PM</div>
+                                            <div class="gi-heatmap-hour">07:00 PM</div>
+                                            <div class="gi-heatmap-hour">08:00 PM</div>
+                                            <div class="gi-heatmap-hour">09:00 PM</div>
+                                            <div class="gi-heatmap-hour">10:00 PM</div>
+                                                                <div class="gi-heatmap-dow">Mon</div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 06:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 07:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 08:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 09:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 10:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 11:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 12:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 01:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 02:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 03:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 04:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 05:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#fca5a5" title="Monday 06:00 PM: 8.3%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 07:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 08:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 09:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Monday 10:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                                    <div class="gi-heatmap-dow">Tue</div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 06:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 07:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 08:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 09:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 10:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#fca5a5" title="Tuesday 11:00 AM: 8.3%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 12:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 01:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 02:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 03:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 04:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 05:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 06:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#fca5a5" title="Tuesday 07:00 PM: 8.3%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 08:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 09:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Tuesday 10:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                                    <div class="gi-heatmap-dow">Wed</div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 06:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 07:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 08:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 09:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 10:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 11:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#fca5a5" title="Wednesday 12:00 PM: 8.3%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#fca5a5" title="Wednesday 01:00 PM: 8.3%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 02:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 03:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 04:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 05:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 06:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 07:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 08:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 09:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Wednesday 10:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                                    <div class="gi-heatmap-dow">Thu</div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 06:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 07:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 08:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 09:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 10:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 11:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#fca5a5" title="Thursday 12:00 PM: 6.7%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 01:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 02:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 03:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 04:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 05:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#fca5a5" title="Thursday 06:00 PM: 6.7%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#fca5a5" title="Thursday 07:00 PM: 6.7%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 08:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 09:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Thursday 10:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                                    <div class="gi-heatmap-dow">Fri</div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 06:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 07:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 08:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 09:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 10:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 11:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 12:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 01:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 02:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 03:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 04:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#fca5a5" title="Friday 05:00 PM: 6.7%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 06:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 07:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 08:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 09:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Friday 10:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                                    <div class="gi-heatmap-dow">Sat</div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 06:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 07:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 08:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 09:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 10:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 11:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 12:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 01:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 02:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 03:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 04:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 05:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 06:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 07:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 08:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 09:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Saturday 10:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                                    <div class="gi-heatmap-dow">Sun</div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 06:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 07:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 08:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 09:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 10:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 11:00 AM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 12:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 01:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 02:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 03:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 04:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 05:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#fca5a5" title="Sunday 06:00 PM: 8.3%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 07:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 08:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 09:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                <div class="gi-heatmap-cell" style="background:#f1f5f9" title="Sunday 10:00 PM: 0%">
+                            <span></span>
+                        </div>
+                                                            </div>
+            </div>
+        </div>
+
+        <div class="row g-3">
+            <div class="col-md-6">
+                <div class="gi-panel">
+                    <div class="gi-panel-head gi-panel-head--peak"><i class="bi bi-fire"></i> Peak hours</div>
+                    <div class="gi-panel-body gi-slot-list">
+                                                <div class="gi-slot-row">
+                            <span class="gi-slot-rank">1</span>
+                            <span class="gi-slot-label">Sunday 01:00 AM</span>
+                            <span class="gi-slot-pct gi-slot-pct--high">25%</span>
+                        </div>
+                                                <div class="gi-slot-row">
+                            <span class="gi-slot-rank">2</span>
+                            <span class="gi-slot-label">Sunday 12:00 AM</span>
+                            <span class="gi-slot-pct gi-slot-pct--high">25%</span>
+                        </div>
+                                                <div class="gi-slot-row">
+                            <span class="gi-slot-rank">3</span>
+                            <span class="gi-slot-label">Sunday 11:00 PM</span>
+                            <span class="gi-slot-pct gi-slot-pct--high">17%</span>
+                        </div>
+                                                <div class="gi-slot-row">
+                            <span class="gi-slot-rank">4</span>
+                            <span class="gi-slot-label">Sunday 06:00 PM</span>
+                            <span class="gi-slot-pct gi-slot-pct--high">8%</span>
+                        </div>
+                                                <div class="gi-slot-row">
+                            <span class="gi-slot-rank">5</span>
+                            <span class="gi-slot-label">Wednesday 01:00 PM</span>
+                            <span class="gi-slot-pct gi-slot-pct--high">8%</span>
+                        </div>
+                                            </div>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="gi-panel">
+                    <div class="gi-panel-head gi-panel-head--weak"><i class="bi bi-moon"></i> Weak hours</div>
+                    <div class="gi-panel-body gi-slot-list">
+                                                <div class="gi-slot-row">
+                            <span class="gi-slot-rank">1</span>
+                            <span class="gi-slot-label">Monday 12:00 AM</span>
+                            <span class="gi-slot-pct gi-slot-pct--low">0%</span>
+                        </div>
+                                                <div class="gi-slot-row">
+                            <span class="gi-slot-rank">2</span>
+                            <span class="gi-slot-label">Monday 01:00 AM</span>
+                            <span class="gi-slot-pct gi-slot-pct--low">0%</span>
+                        </div>
+                                                <div class="gi-slot-row">
+                            <span class="gi-slot-rank">3</span>
+                            <span class="gi-slot-label">Monday 02:00 AM</span>
+                            <span class="gi-slot-pct gi-slot-pct--low">0%</span>
+                        </div>
+                                                <div class="gi-slot-row">
+                            <span class="gi-slot-rank">4</span>
+                            <span class="gi-slot-label">Monday 03:00 AM</span>
+                            <span class="gi-slot-pct gi-slot-pct--low">0%</span>
+                        </div>
+                                                <div class="gi-slot-row">
+                            <span class="gi-slot-rank">5</span>
+                            <span class="gi-slot-label">Monday 04:00 AM</span>
+                            <span class="gi-slot-pct gi-slot-pct--low">0%</span>
+                        </div>
+                                            </div>
+                </div>
+            </div>
+        </div>
+    </section>
+</div>
+
+<!-- ========== CUSTOMERS ========== -->
+<div class="gi-tab-panel" id="tab-customers" role="tabpanel" aria-labelledby="tab-btn-customers" hidden>
+    <section class="gi-section">
+        <div class="gi-section-head">
+            <h2><i class="bi bi-people"></i> Customer Intelligence</h2>
+            <p>Retention, loyalty & growth of your player base</p>
+        </div>
+        <div class="row g-3 mb-3">
+            <div class="col-6 col-md-3">
+                <div class="gi-kpi">
+                    <span class="gi-kpi-label">New customers</span>
+                    <span class="gi-kpi-value">3</span>
+                    <span class="gi-kpi-hint">₹ 2,450.00 revenue</span>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="gi-kpi">
+                    <span class="gi-kpi-label">Repeat customers</span>
+                    <span class="gi-kpi-value">3</span>
+                    <span class="gi-kpi-hint">₹ 8,200.00 revenue</span>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="gi-kpi gi-kpi--warn">
+                    <span class="gi-kpi-label">Inactive 30+ days</span>
+                    <span class="gi-kpi-value">63</span>
+                    <span class="gi-kpi-hint">Re-engagement targets</span>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="gi-kpi">
+                    <span class="gi-kpi-label">Repeat rate</span>
+                    <span class="gi-kpi-value">50%</span>
+                                        <span class="gi-kpi-hint">of active customers</span>
+                                    </div>
+            </div>
+        </div>
+        <div class="row g-3">
+            <div class="col-md-4">
+                <div class="gi-panel">
+                    <div class="gi-panel-head">New vs repeat</div>
+                    <div class="gi-panel-body"><div class="gi-chart-wrap gi-chart-wrap--donut"><canvas id="custMixChart"></canvas></div></div>
+                </div>
+            </div>
+            <div class="col-md-8">
+                <div class="gi-panel">
+                    <div class="gi-panel-head">Customer growth trend</div>
+                    <div class="gi-panel-body"><div class="gi-chart-wrap"><canvas id="custGrowthChart"></canvas></div></div>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="gi-panel">
+                    <div class="gi-panel-head">Top customers (this period)</div>
+                    <div class="gi-panel-body p-0">
+                        <div class="table-responsive">
+                            <table class="table gi-table mb-0">
+                                <thead><tr><th>Customer</th><th>Sessions</th><th>Revenue</th></tr></thead>
+                                <tbody>
+                                                                                                        <tr>
+                                        <td><div class="fw-semibold">dipak</div><div class="small text-muted">7990045175</div></td>
+                                        <td>4</td>
+                                        <td class="fw-semibold text-success">₹ 5,000.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">Ddd</div><div class="small text-muted">9377629098</div></td>
+                                        <td>2</td>
+                                        <td class="fw-semibold text-success">₹ 2,000.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">shreejita</div><div class="small text-muted">7003031411</div></td>
+                                        <td>1</td>
+                                        <td class="fw-semibold text-success">₹ 1,600.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">Nishank Yadav</div><div class="small text-muted">7228097967</div></td>
+                                        <td>1</td>
+                                        <td class="fw-semibold text-success">₹ 1,200.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">ronn</div><div class="small text-muted">7700812321</div></td>
+                                        <td>1</td>
+                                        <td class="fw-semibold text-success">₹ 650.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">Agrim Singla</div><div class="small text-muted">8565845000</div></td>
+                                        <td>1</td>
+                                        <td class="fw-semibold text-success">₹ 200.00</td>
+                                    </tr>
+                                                                                                    </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="gi-panel">
+                    <div class="gi-panel-head">Inactive customers (30+ days)</div>
+                    <div class="gi-panel-body p-0">
+                        <div class="table-responsive">
+                            <table class="table gi-table mb-0">
+                                <thead><tr><th>Customer</th><th>Last booking</th><th>Lifetime</th></tr></thead>
+                                <tbody>
+                                                                                                        <tr>
+                                        <td><div class="fw-semibold">aadsa</div><div class="small text-muted"></div></td>
+                                        <td class="text-nowrap">18 Jan 2026</td>
+                                        <td>0 · ₹ 10,000.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">asdsa</div><div class="small text-muted">98989898</div></td>
+                                        <td class="text-nowrap">17 Mar 2026</td>
+                                        <td>1 · ₹ 0.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">ddd</div><div class="small text-muted">9876543210</div></td>
+                                        <td class="text-nowrap">17 Mar 2026</td>
+                                        <td>1 · ₹ 0.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">asdsa</div><div class="small text-muted"></div></td>
+                                        <td class="text-nowrap">17 Mar 2026</td>
+                                        <td>0 · ₹ 1,000.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">aa</div><div class="small text-muted"></div></td>
+                                        <td class="text-nowrap">18 Mar 2026</td>
+                                        <td>0 · ₹ 3,000.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">adas</div><div class="small text-muted"></div></td>
+                                        <td class="text-nowrap">31 Mar 2026</td>
+                                        <td>0 · ₹ 1,000.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">Dipak patil</div><div class="small text-muted">9378629098</div></td>
+                                        <td class="text-nowrap">05 Apr 2026</td>
+                                        <td>1 · ₹ 2,100.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">as</div><div class="small text-muted">9898998988</div></td>
+                                        <td class="text-nowrap">07 Apr 2026</td>
+                                        <td>1 · ₹ 0.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">Test AdminBooking 1775557089</div><div class="small text-muted">918888888888</div></td>
+                                        <td class="text-nowrap">11 Apr 2026</td>
+                                        <td>1 · ₹ 0.00</td>
+                                    </tr>
+                                                                        <tr>
+                                        <td><div class="fw-semibold">Mustafa Sabir</div><div class="small text-muted">9425088916</div></td>
+                                        <td class="text-nowrap">15 Apr 2026</td>
+                                        <td>1 · ₹ 0.00</td>
+                                    </tr>
+                                                                                                    </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+</div>
+
+<!-- ========== MARKETING ========== -->
+<div class="gi-tab-panel" id="tab-marketing" role="tabpanel" aria-labelledby="tab-btn-marketing" hidden>
+    <section class="gi-section">
+        <div class="gi-section-head">
+            <h2><i class="bi bi-megaphone"></i> Marketing Intelligence</h2>
+            <p>When and where to run promotions</p>
+        </div>
+        <div class="row g-3 mb-4">
+            <div class="col-md-3">
+                <div class="gi-insight-card">
+                    <div class="gi-insight-icon gi-insight-icon--promo"><i class="bi bi-calendar-event"></i></div>
+                    <h3>Best promotion window</h3>
+                                        <p class="gi-insight-value">Monday<br><small>12:00 AM onwards</small></p>
+                    <p class="gi-insight-desc">Only 0% occupied — ideal for discounts</p>
+                                    </div>
+            </div>
+            <div class="col-md-3">
+                <div class="gi-insight-card">
+                    <div class="gi-insight-icon gi-insight-icon--weak"><i class="bi bi-clock"></i></div>
+                    <h3>Lowest occupancy slot</h3>
+                                        <p class="gi-insight-value">Monday 12:00 AM</p>
+                    <p class="gi-insight-desc">0% fill rate</p>
+                                    </div>
+            </div>
+            <div class="col-md-3">
+                <div class="gi-insight-card">
+                    <div class="gi-insight-icon gi-insight-icon--best"><i class="bi bi-trophy"></i></div>
+                    <h3>Best performing day</h3>
+                    <p class="gi-insight-value">Sunday</p>
+                    <p class="gi-insight-desc">3% · ₹ 4,400.00</p>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="gi-insight-card">
+                    <div class="gi-insight-icon gi-insight-icon--weak"><i class="bi bi-graph-down"></i></div>
+                    <h3>Weakest day</h3>
+                    <p class="gi-insight-value">Saturday</p>
+                    <p class="gi-insight-desc">0% — push marketing here</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="gi-panel mb-4">
+            <div class="gi-panel-head">Day-of-week occupancy</div>
+            <div class="gi-panel-body"><div class="gi-chart-wrap gi-chart-wrap--sm"><canvas id="dowOccChart"></canvas></div></div>
+        </div>
+
+        <!-- Dynamic Pricing Suggestions -->
+        <div class="gi-section-head gi-section-head--flagship">
+            <h2><i class="bi bi-tags-fill"></i> Dynamic Pricing Suggestions</h2>
+            <p>TurfBox flagship — slot-level pricing & promotion recommendations</p>
+        </div>
+        <div class="gi-pricing-grid">
+                                    <article class="gi-pricing-card gi-pricing-card--growth">
+                <div class="gi-pricing-type">Growth Opportunity</div>
+                <div class="gi-pricing-day">Monday</div>
+                <div class="gi-pricing-time">12:00 AM – 03:00 AM</div>
+                <div class="gi-pricing-occ">Occupancy: <strong>0%</strong></div>
+                <div class="gi-pricing-action">Corporate packages or practice session offers.</div>
+                <div class="gi-pricing-reason"><i class="bi bi-info-circle"></i> Very low utilization during working hours.</div>
+            </article>
+                        <article class="gi-pricing-card gi-pricing-card--growth">
+                <div class="gi-pricing-type">Growth Opportunity</div>
+                <div class="gi-pricing-day">Monday</div>
+                <div class="gi-pricing-time">01:00 AM – 04:00 AM</div>
+                <div class="gi-pricing-occ">Occupancy: <strong>0%</strong></div>
+                <div class="gi-pricing-action">Corporate packages or practice session offers.</div>
+                <div class="gi-pricing-reason"><i class="bi bi-info-circle"></i> Very low utilization during working hours.</div>
+            </article>
+                        <article class="gi-pricing-card gi-pricing-card--growth">
+                <div class="gi-pricing-type">Growth Opportunity</div>
+                <div class="gi-pricing-day">Monday</div>
+                <div class="gi-pricing-time">02:00 AM – 05:00 AM</div>
+                <div class="gi-pricing-occ">Occupancy: <strong>0%</strong></div>
+                <div class="gi-pricing-action">Corporate packages or practice session offers.</div>
+                <div class="gi-pricing-reason"><i class="bi bi-info-circle"></i> Very low utilization during working hours.</div>
+            </article>
+                                </div>
+
+                <div class="gi-section-head mt-4">
+            <h2><i class="bi bi-gift"></i> Promotion Opportunities</h2>
+        </div>
+        <div class="gi-rec-grid">
+                        <article class="gi-rec-card gi-rec--promo">
+                <div class="gi-rec-icon"><i class="bi bi-megaphone-fill"></i></div>
+                <div class="gi-rec-body">
+                    <h3>Promotion opportunity</h3>
+                    <p>Monday 12:00 AM–03:00 AM occupancy is only 0%. Run a weekday promotion or flash discount.</p>
+                </div>
+            </article>
+                        <article class="gi-rec-card gi-rec--promo">
+                <div class="gi-rec-icon"><i class="bi bi-calendar-week"></i></div>
+                <div class="gi-rec-body">
+                    <h3>Weakest day boost</h3>
+                    <p>Saturday is your weakest day at 0% occupancy. Bundle offers or corporate bookings can fill this gap.</p>
+                </div>
+            </article>
+                        <article class="gi-rec-card gi-rec--promo">
+                <div class="gi-rec-icon"><i class="bi bi-clock-history"></i></div>
+                <div class="gi-rec-body">
+                    <h3>Capacity headroom</h3>
+                    <p>Overall occupancy is 1% — significant unused capacity. Corporate packages and academy tie-ups can help.</p>
+                </div>
+            </article>
+                    </div>
+        
+                <div class="gi-section-head mt-4">
+            <h2><i class="bi bi-hourglass-split"></i> Capacity Opportunities</h2>
+        </div>
+        <div class="gi-rec-grid">
+                        <article class="gi-rec-card gi-rec--promo">
+                <div class="gi-rec-icon"><i class="bi bi-megaphone-fill"></i></div>
+                <div class="gi-rec-body">
+                    <h3>Promotion opportunity</h3>
+                    <p>Monday 12:00 AM–03:00 AM occupancy is only 0%. Run a weekday promotion or flash discount.</p>
+                </div>
+            </article>
+                        <article class="gi-rec-card gi-rec--promo">
+                <div class="gi-rec-icon"><i class="bi bi-calendar-week"></i></div>
+                <div class="gi-rec-body">
+                    <h3>Weakest day boost</h3>
+                    <p>Saturday is your weakest day at 0% occupancy. Bundle offers or corporate bookings can fill this gap.</p>
+                </div>
+            </article>
+                    </div>
+            </section>
+</div>
+
+<!-- ========== FORECASTING ========== -->
+<div class="gi-tab-panel" id="tab-forecasting" role="tabpanel" aria-labelledby="tab-btn-forecasting" hidden>
+    <section class="gi-section">
+        <div class="gi-section-head">
+            <h2><i class="bi bi-graph-up"></i> Forecasting</h2>
+            <p>Projected performance based on recent booking velocity</p>
+        </div>
+        <div class="row g-3 mb-3">
+            <div class="col-md-4">
+                <div class="gi-kpi gi-kpi--forecast">
+                    <span class="gi-kpi-label">Expected next week revenue</span>
+                    <span class="gi-kpi-value">₹ 2,262.50</span>
+                    <span class="gi-kpi-hint">4-week rolling average</span>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="gi-kpi gi-kpi--forecast">
+                    <span class="gi-kpi-label">Expected bookings</span>
+                    <span class="gi-kpi-value">~2</span>
+                    <span class="gi-kpi-hint">Next 7 days</span>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="gi-kpi gi-kpi--forecast">
+                    <span class="gi-kpi-label">Expected occupancy</span>
+                    <span class="gi-kpi-value">0.8%</span>
+                    <span class="gi-kpi-hint">Based on recent hours booked</span>
+                </div>
+            </div>
+        </div>
+        <div class="gi-panel">
+            <div class="gi-panel-head">Booking trend projection</div>
+            <div class="gi-panel-body"><div class="gi-chart-wrap"><canvas id="forecastChart"></canvas></div></div>
+        </div>
+    </section>
+</div>
+
+</div><!-- /.gi-tab-panels -->
+</div><!-- /.gi-app -->
+
+    </div><!-- /.content-area -->
+</div><!-- /.main-content -->
+</div><!-- /.am-app-shell -->
+</div><!-- /.am-pwa-root -->
+
+    <nav class="am-bottom-nav" aria-label="Mobile navigation">
+        <div class="am-bottom-nav__row">
+                        <a href="dashboard.php" class="am-nav-item">
+                <i class="bi bi-speedometer2"></i>
+                <span>Dashboard</span>
+            </a>
+                        <a href="booking_dashboard.php" class="am-nav-item">
+                <i class="bi bi-calendar-week"></i>
+                <span>Schedule</span>
+            </a>
+                        <a href="bookings.php" class="am-nav-item">
+                <i class="bi bi-calendar2-week"></i>
+                <span>Bookings</span>
+            </a>
+                        <a href="reports.php" class="am-nav-item active">
+                <i class="bi bi-bar-chart-line"></i>
+                <span>Reports</span>
+            </a>
+                    </div>
+    </nav>
+    
+<div class="am-get-app-sheet" id="amGetAppSheet" hidden>
+    <button type="button" class="am-get-app-sheet-backdrop" id="amGetAppSheetBackdrop" aria-label="Close"></button>
+    <div class="am-get-app-sheet-panel" role="dialog" aria-modal="true" aria-labelledby="amGetAppSheetTitle">
+        <div class="am-get-app-sheet-handle" aria-hidden="true"></div>
+        <h2 class="am-get-app-sheet-title" id="amGetAppSheetTitle">Get the app</h2>
+        <p class="am-get-app-sheet-lead" id="amGetAppSheetLead">Add to Home Screen for one-tap access.</p>
+        <ol class="am-get-app-sheet-steps" id="amGetAppSheetSteps"></ol>
+        <button type="button" class="am-get-app-sheet-done" id="amGetAppSheetDone">Got it</button>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script src="assets/js/admin-pwa-loading.js?v=1792517919"></script>
+<div class="modal fade" id="bookingReasonModal" tabindex="-1" aria-labelledby="bookingReasonModalTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow" style="border-radius:1rem;">
+            <form method="POST" action="booking_actions.php" id="bookingReasonForm">
+                <input type="hidden" name="csrf_token" value="a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873">
+                <input type="hidden" name="_action" id="bookingReasonAction" value="">
+                <input type="hidden" name="booking_id" id="bookingReasonId" value="">
+                <input type="hidden" name="return_to" id="bookingReasonReturn" value="">
+                <div class="modal-header border-0 pb-0">
+                    <h5 class="modal-title fw-bold" id="bookingReasonModalTitle">Confirm</h5>
+                    <button type="button" class="btn p-0 border-0 shadow-none d-inline-flex align-items-center justify-content-center rounded-circle"
+                            data-bs-dismiss="modal" aria-label="Close"
+                            style="width:2rem;height:2rem;background:#f1f5f9;color:#475569;font-size:1rem;">
+                        <i class="bi bi-x-lg"></i>
+                    </button>
+                </div>
+                <div class="modal-body pt-2">
+                    <p class="text-muted small mb-2" id="bookingReasonHelp">Please provide a reason. This is required.</p>
+                    <label for="bookingReasonText" class="form-label fw-semibold">Reason <span class="text-danger">*</span></label>
+                    <textarea class="form-control" id="bookingReasonText" name="reason" rows="3" required minlength="3"
+                              placeholder="e.g. Customer requested cancellation / Duplicate entry / Wrong slot"></textarea>
+                    <div class="form-text">Minimum 3 characters.</div>
+                </div>
+                <div class="modal-footer border-0 pt-0">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Back</button>
+                    <button type="submit" class="btn" id="bookingReasonSubmit">Submit</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+<script>
+(function () {
+    function openBookingReasonModal(opts) {
+        var action = opts.action || '';
+        var id = opts.bookingId || '';
+        var ret = opts.returnTo || (window.location.pathname.split('/').pop() + window.location.search);
+        var title = document.getElementById('bookingReasonModalTitle');
+        var help = document.getElementById('bookingReasonHelp');
+        var submit = document.getElementById('bookingReasonSubmit');
+        var text = document.getElementById('bookingReasonText');
+        var modalEl = document.getElementById('bookingReasonModal');
+        if (!modalEl || !title || !submit || !text) return;
+
+        document.getElementById('bookingReasonAction').value = action;
+        document.getElementById('bookingReasonId').value = id;
+        document.getElementById('bookingReasonReturn').value = ret;
+        text.value = '';
+
+        // Close open dropdowns
+        document.querySelectorAll('.dropdown-menu.show').forEach(function (menu) {
+            var toggle = menu.parentElement && menu.parentElement.querySelector('[data-bs-toggle="dropdown"]');
+            if (toggle && window.bootstrap && bootstrap.Dropdown) {
+                var d = bootstrap.Dropdown.getInstance(toggle);
+                if (d) d.hide();
+            } else {
+                menu.classList.remove('show');
+            }
+        });
+
+        // Hide other open modals (calendar / v2 info) then show reason modal
+        document.querySelectorAll('.modal.show').forEach(function (el) {
+            if (el.id === 'bookingReasonModal') return;
+            if (window.bootstrap && bootstrap.Modal) {
+                var inst = bootstrap.Modal.getInstance(el);
+                if (inst) inst.hide();
+            }
+        });
+
+        if (action === 'cancel_booking') {
+            title.textContent = 'Cancel Booking #' + id;
+            help.textContent = 'Tell us why this booking is being cancelled. Required for records.';
+            submit.className = 'btn btn-warning';
+            submit.textContent = 'Cancel Booking';
+        } else {
+            title.textContent = 'Delete Booking #' + id;
+            help.textContent = 'This permanently removes the booking. A copy is saved in the archive with your reason.';
+            submit.className = 'btn btn-danger';
+            submit.textContent = 'Delete Booking';
+        }
+
+        if (!window.bootstrap || !bootstrap.Modal) {
+            alert('Please refresh the page and try again.');
+            return;
+        }
+        var modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+        // Wait briefly so previous modal can finish hiding
+        setTimeout(function () {
+            modal.show();
+            setTimeout(function () { text.focus(); }, 250);
+        }, 150);
+    }
+
+    window.openBookingReasonModal = openBookingReasonModal;
+
+    // Capture phase is REQUIRED: bookings list uses onclick="event.stopPropagation()"
+    // on menu wrappers, which blocks bubble-phase document listeners.
+    document.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest('[data-booking-reason]') : null;
+        if (!btn) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openBookingReasonModal({
+            action: btn.getAttribute('data-booking-reason'),
+            bookingId: btn.getAttribute('data-booking-id'),
+            returnTo: btn.getAttribute('data-return-to') || (window.location.pathname.split('/').pop() + window.location.search)
+        });
+    }, true);
+})();
+</script>
+<script src="assets/js/mobile-cards.js?v=1792517920"></script>
+<script src="assets/js/admin-pwa-install.js?v=1792517919"></script>
+<script>
+function toggleSidebar() {
+    var sidebar = document.getElementById('sidebar');
+    var overlay = document.getElementById('sidebarOverlay');
+    var shell = document.querySelector('.am-app-shell');
+    if (!sidebar || !overlay) return;
+    var isOpen = sidebar.classList.contains('show');
+    if (isOpen) {
+        sidebar.classList.remove('show');
+        overlay.classList.remove('show');
+        document.body.classList.remove('sidebar-open');
+        document.documentElement.classList.remove('sidebar-open');
+        if (shell) { shell.style.overflow = ''; }
+    } else {
+        sidebar.classList.add('show');
+        overlay.classList.add('show');
+        document.body.classList.add('sidebar-open');
+        document.documentElement.classList.add('sidebar-open');
+        if (shell) { shell.style.overflow = 'hidden'; }
+    }
+}
+
+window.addEventListener('resize', function() {
+    if (window.innerWidth >= 992) {
+        var sidebar = document.getElementById('sidebar');
+        var overlay = document.getElementById('sidebarOverlay');
+        if (sidebar) sidebar.classList.remove('show');
+        if (overlay) overlay.classList.remove('show');
+        document.body.classList.remove('sidebar-open');
+        document.documentElement.classList.remove('sidebar-open');
+        var shell = document.querySelector('.am-app-shell');
+        if (shell) { shell.style.overflow = ''; }
+    }
+});
+
+// PWA: ensure overlay tap always closes (CSS height was broken before)
+(function () {
+    var overlay = document.getElementById('sidebarOverlay');
+    if (!overlay) return;
+    function onOutside(e) {
+        var sidebar = document.getElementById('sidebar');
+        if (!sidebar || !sidebar.classList.contains('show')) return;
+        if (e.target !== overlay) return;
+        e.preventDefault();
+        e.stopPropagation();
+        sidebar.classList.remove('show');
+        overlay.classList.remove('show');
+        document.body.classList.remove('sidebar-open');
+        document.documentElement.classList.remove('sidebar-open');
+        var shell = document.querySelector('.am-app-shell');
+        if (shell) { shell.style.overflow = ''; }
+    }
+    overlay.addEventListener('click', onOutside, true);
+    overlay.addEventListener('touchend', onOutside, { passive: false, capture: true });
+})();
+
+// =============================================
+// Amount field auto-zero fix
+// =============================================
+document.querySelectorAll('input[type="number"]').forEach(function(el) {
+    el.addEventListener('focus', function() {
+        if (this.value === '0' || this.value === '0.00' || this.value === '0.0') {
+            this.value = '';
+        }
+    });
+    el.addEventListener('blur', function() {
+        if (this.value === '' || this.value === null) {
+            // Leave empty — PHP treats as 0
+        }
+    });
+    // Prevent leading zero on typing
+    el.addEventListener('input', function() {
+        if (this.value.length > 1 && this.value[0] === '0' && this.value[1] !== '.') {
+            this.value = parseFloat(this.value) || '';
+        }
+    });
+});
+
+// =============================================
+// Notification Polling
+// =============================================
+var lastNotifCount = 12;
+var notifPollInterval = 60000;
+
+function fetchNotifications() {
+    fetch('../api/notifications.php')
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            updateNotifBadge(data.unread);
+            renderNotifList(data.notifications || []);
+
+            // Browser notification for new items
+            if (data.unread > lastNotifCount && data.notifications.length > 0) {
+                showBrowserNotification(data.notifications[0]);
+            }
+            lastNotifCount = data.unread;
+        })
+        .catch(function() {});
+}
+
+function updateNotifBadge(count) {
+    var badge = document.getElementById('notifBadge');
+    if (badge) {
+        badge.textContent = count;
+        badge.style.display = count > 0 ? '' : 'none';
+    }
+}
+
+function renderNotifList(items) {
+    var list = document.getElementById('notifList');
+    if (!list) return;
+
+    if (items.length === 0) {
+        list.innerHTML = '<div class="text-center text-muted py-3 small">No notifications</div>';
+        return;
+    }
+
+    var html = '';
+    items.forEach(function(n) {
+        var bgClass = n.is_read ? '' : 'bg-light';
+        html += '<a href="' + (n.link || '#') + '" class="dropdown-item d-flex gap-2 py-2 border-bottom ' + bgClass + '" onclick="markRead(' + n.id + ')">';
+        html += '<div class="flex-shrink-0"><i class="bi bi-bell-fill text-' + (n.is_read ? 'muted' : 'primary') + '" style="font-size:0.9rem;"></i></div>';
+        html += '<div class="flex-grow-1 overflow-hidden">';
+        html += '<div class="fw-semibold small" style="white-space:normal;">' + escapeHtml(n.title) + '</div>';
+        html += '<div class="text-muted small" style="white-space:normal;">' + escapeHtml(n.message) + '</div>';
+        html += '<div class="text-muted" style="font-size:0.65rem;">' + escapeHtml(n.ago) + '</div>';
+        html += '</div></a>';
+    });
+    list.innerHTML = html;
+}
+
+function markRead(id) {
+    fetch('../api/notifications.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'mark_read', id: id })
+    }).catch(function() {});
+}
+
+function markAllRead() {
+    fetch('../api/notifications.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'mark_all_read' })
+    }).then(function() {
+        updateNotifBadge(0);
+        fetchNotifications();
+    }).catch(function() {});
+}
+
+function showBrowserNotification(notif) {
+    if (!('Notification' in window)) return;
+    if (Notification.permission === 'granted') {
+        var n = new Notification(notif.title, {
+            body: notif.message,
+            icon: '../assets/icons/icon-192.png',
+            tag: 'mcg-notif-' + notif.id
+        });
+        n.onclick = function() {
+            window.focus();
+            if (notif.link) window.location.href = notif.link;
+            n.close();
+        };
+    } else if (Notification.permission !== 'denied') {
+        Notification.requestPermission();
+    }
+}
+
+function escapeHtml(str) {
+    var d = document.createElement('div');
+    d.textContent = str;
+    return d.innerHTML;
+}
+
+// Start polling
+fetchNotifications();
+setInterval(fetchNotifications, notifPollInterval);
+
+// Request notification permission on first interaction
+document.addEventListener('click', function requestNotifPerm() {
+    if ('Notification' in window && Notification.permission === 'default') {
+        Notification.requestPermission();
+    }
+    document.removeEventListener('click', requestNotifPerm);
+}, { once: true });
+
+// =============================================
+// PWA: Service Worker Registration
+// =============================================
+if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function() {
+        navigator.serviceWorker.register('service-worker.js')
+            .then(function(reg) {
+                console.log('SW registered:', reg.scope);
+            })
+            .catch(function(err) {
+                console.log('SW registration failed:', err);
+            });
+    });
+}
+
+// PWA install UI: admin-pwa-install.js (sidebar "Get the app")
+if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone) {
+    document.documentElement.classList.add('pwa-standalone');
+    document.body.classList.add('pwa-standalone');
+}
+
+// Force horizontal scroll on table-responsive (desktop); native cards on mobile list pages
+document.querySelectorAll('.table-responsive').forEach(function(el) {
+    var isNativeMobileList = window.matchMedia('(max-width: 991.98px)').matches &&
+        (document.body.classList.contains('page-bookings') ||
+         document.body.classList.contains('page-payments') ||
+         document.body.classList.contains('page-expenses'));
+    if (isNativeMobileList) {
+        el.style.overflowX = 'visible';
+        el.style.webkitOverflowScrolling = 'auto';
+    } else {
+        el.style.overflowX = 'auto';
+        el.style.webkitOverflowScrolling = 'touch';
+        el.addEventListener('touchstart', function(){}, {passive: true});
+    }
+});
+
+// Move all modals to <body> so they aren't trapped inside overflow/transition containers
+document.querySelectorAll('.modal').forEach(function(modal) {
+    document.body.appendChild(modal);
+});
+
+// =============================================
+// Auto-attribute tables for mobile card view & Actions dropdown
+// =============================================
+function initMobileTableLabels() {
+    document.querySelectorAll("table.data-table").forEach(function(table) {
+        var headers = Array.from(table.querySelectorAll("thead th")).map(function(th) {
+            return th.textContent.trim();
+        });
+        table.querySelectorAll("tbody tr").forEach(function(tr) {
+            tr.querySelectorAll("td").forEach(function(td, index) {
+                var header = headers[index];
+                if (header && header !== "Actions" && header !== "Action" && header !== "#" && header !== "ID") {
+                    td.setAttribute("data-label", header);
+                }
+            });
+        });
+    });
+    
+    // Skip list pages — use native mobile cards in PHP
+    if (!document.body.classList.contains('page-bookings') &&
+        !document.body.classList.contains('page-payments') &&
+        !document.body.classList.contains('page-expenses')) {
+        initMobileActionsDropdown();
+    }
+}
+
+function initMobileActionsDropdown() {
+    var isMobile = window.matchMedia('(max-width: 767.98px)').matches;
+    var isBookingPage = document.body.classList.contains('page-bookings');
+    var isCompactPage = document.body.classList.contains('page-payments') ||
+        document.body.classList.contains('page-expenses');
+
+    document.querySelectorAll("table.data-table tbody tr").forEach(function(tr) {
+        var actionsTd = tr.querySelector("td:last-child");
+        if (!actionsTd) return;
+
+        var existingWrapper = actionsTd.querySelector(".mobile-actions-wrapper");
+        var btns = Array.from(actionsTd.children).filter(function(el) {
+            return el.matches && el.matches("a, button");
+        });
+
+        if (!isMobile) {
+            if (existingWrapper) {
+                existingWrapper.remove();
+                actionsTd.classList.remove("has-mobile-actions");
+            }
+            return;
+        }
+
+        if (btns.length === 0) return;
+
+        if (existingWrapper) return;
+
+        function btnSortRank(btn) {
+            var icon = btn.querySelector("i");
+            var title = (btn.getAttribute("title") || btn.textContent || "").toLowerCase();
+            if (icon && icon.classList.contains("bi-eye")) return 0;
+            if (icon && icon.classList.contains("bi-pencil-square")) return 1;
+            if (icon && (icon.classList.contains("bi-currency-dollar") || icon.classList.contains("bi-cash-stack"))) return 2;
+            if (title.includes("pay") || title.includes("collect")) return 2;
+            if (icon && icon.classList.contains("bi-x-circle")) return 3;
+            if (title.includes("cancel")) return 3;
+            if (icon && icon.classList.contains("bi-trash")) return 4;
+            if (title.includes("delete")) return 4;
+            return 5;
+        }
+
+        function buildMenuItem(btn) {
+            var li = document.createElement("li");
+            var titleText = btn.getAttribute("title") || btn.textContent.trim() || "Action";
+            var icon = btn.querySelector("i");
+            var iconHtml = icon ? icon.outerHTML : '';
+            var bsToggle = btn.getAttribute("data-bs-toggle");
+            var bsTarget = btn.getAttribute("data-bs-target");
+
+            if (bsToggle === "modal" && bsTarget) {
+                var modalItem = document.createElement("button");
+                modalItem.type = "button";
+                modalItem.className = "dropdown-item d-flex align-items-center gap-2";
+                modalItem.setAttribute("data-bs-toggle", "modal");
+                modalItem.setAttribute("data-bs-target", bsTarget);
+                modalItem.innerHTML = iconHtml + ' <span class="fw-medium">' + titleText + '</span>';
+                li.appendChild(modalItem);
+                return li;
+            }
+
+            var item = document.createElement("a");
+            item.className = "dropdown-item d-flex align-items-center gap-2";
+            item.href = btn.getAttribute("href") || "#";
+            if (btn.getAttribute("onclick")) {
+                item.setAttribute("onclick", btn.getAttribute("onclick"));
+            }
+            item.innerHTML = iconHtml + ' <span class="fw-medium">' + titleText + '</span>';
+            if (btn.classList.contains("btn-outline-danger") || btn.classList.contains("btn-danger") ||
+                titleText.toLowerCase().includes("delete") || titleText.toLowerCase().includes("cancel")) {
+                item.classList.add("text-danger");
+            }
+            if (btn.classList.contains("btn-success") || titleText.toLowerCase().includes("pay")) {
+                item.classList.add("text-success");
+            }
+            li.appendChild(item);
+            return li;
+        }
+
+        var wrapper = document.createElement("div");
+        wrapper.className = "mobile-actions-wrapper mobile-actions-overflow";
+
+        var dropdownDiv = document.createElement("div");
+        dropdownDiv.className = "dropdown";
+
+        var dropdownBtn = document.createElement("button");
+        dropdownBtn.type = "button";
+        dropdownBtn.className = "btn mobile-overflow-trigger";
+        dropdownBtn.setAttribute("data-bs-toggle", "dropdown");
+        dropdownBtn.setAttribute("aria-expanded", "false");
+        dropdownBtn.setAttribute("aria-label", "More actions");
+        dropdownBtn.innerHTML = '<i class="bi bi-three-dots-vertical"></i>';
+
+        var dropdownMenu = document.createElement("ul");
+        dropdownMenu.className = "dropdown-menu dropdown-menu-end shadow-sm border-0";
+
+        var sortedBtns = btns.slice().sort(function(a, b) {
+            return btnSortRank(a) - btnSortRank(b);
+        });
+
+        if (isBookingPage) {
+            /* Bookings: single ⋮ menu with all actions */
+            sortedBtns.forEach(function(btn) {
+                dropdownMenu.appendChild(buildMenuItem(btn));
+            });
+        } else if (isCompactPage) {
+            /* Payments/Expenses: up to 2 visible + overflow for the rest */
+            var primaryBtns = sortedBtns.slice(0, 2);
+            var secondaryBtns = sortedBtns.slice(2);
+            wrapper.classList.remove("mobile-actions-overflow");
+
+            primaryBtns.forEach(function(btn) {
+                var clone = btn.cloneNode(true);
+                clone.style.display = "inline-flex";
+                wrapper.appendChild(clone);
+            });
+            secondaryBtns.forEach(function(btn) {
+                dropdownMenu.appendChild(buildMenuItem(btn));
+            });
+            if (secondaryBtns.length === 0) {
+                dropdownDiv = null;
+            }
+        } else {
+            /* Other tables: up to 2 visible + overflow for the rest */
+            var primaryBtns = sortedBtns.slice(0, 2);
+            var secondaryBtns = sortedBtns.slice(2);
+            wrapper.classList.remove("mobile-actions-overflow");
+
+            primaryBtns.forEach(function(btn) {
+                var clone = btn.cloneNode(true);
+                clone.style.display = "inline-flex";
+                wrapper.appendChild(clone);
+            });
+            secondaryBtns.forEach(function(btn) {
+                dropdownMenu.appendChild(buildMenuItem(btn));
+            });
+            if (secondaryBtns.length === 0) {
+                dropdownDiv = null;
+            }
+        }
+
+        if (dropdownDiv) {
+            dropdownDiv.appendChild(dropdownBtn);
+            if (dropdownMenu.children.length > 0) {
+                dropdownDiv.appendChild(dropdownMenu);
+            }
+            wrapper.appendChild(dropdownDiv);
+
+            dropdownBtn.addEventListener("click", function(e) {
+                e.stopPropagation();
+            });
+            wrapper.addEventListener("click", function(e) {
+                e.stopPropagation();
+            });
+        }
+
+        actionsTd.classList.add("has-mobile-actions");
+        actionsTd.appendChild(wrapper);
+    });
+}
+
+initMobileTableLabels();
+
+// Re-init actions on viewport resize (mobile ↔ desktop)
+window.addEventListener('resize', function() {
+    document.querySelectorAll('.mobile-actions-wrapper').forEach(function(w) { w.remove(); });
+    document.querySelectorAll('.has-mobile-actions').forEach(function(td) {
+        td.classList.remove('has-mobile-actions');
+    });
+    if (typeof initMobileAutoCards === 'function') initMobileAutoCards();
+    initMobileActionsDropdown();
+});
+
+// Observe dynamic table updates
+var tableObserver = new MutationObserver(function() {
+    initMobileTableLabels();
+});
+document.querySelectorAll("table.data-table").forEach(function(table) {
+    tableObserver.observe(table, { childList: true, subtree: true });
+});
+
+// =============================================
+// Transform simple empty states into premium SaaS empty states
+// =============================================
+function initPolishedEmptyStates() {
+    // 1. Table cell empty states
+    document.querySelectorAll("table.data-table tbody td[colspan]").forEach(function(td) {
+        var text = td.textContent.trim();
+        if (td.querySelector(".empty-state-container")) return;
+        
+        if (text.toLowerCase().includes("no ") || text.toLowerCase().includes("empty")) {
+            td.innerHTML = `
+                <div class="empty-state-container py-5 px-3 d-flex flex-column align-items-center justify-content-center text-center">
+                    <div class="mb-3 rounded-circle bg-light d-inline-flex align-items-center justify-content-center" style="width: 60px; height: 60px; border: 1px dashed #cbd5e1; color: var(--primary);">
+                        <i class="bi bi-inbox" style="font-size: 1.5rem;"></i>
+                    </div>
+                    <h6 class="fw-semibold text-dark mb-1" style="font-size: 0.95rem;">${text}</h6>
+                    <p class="text-muted small mb-0" style="max-width: 280px; font-size: 0.825rem;">Try adjusting your filters or filter presets to find the entries you are looking for.</p>
+                </div>
+            `;
+            td.style.background = "#ffffff";
+        }
+    });
+
+    // 2. Non-table block empty states (e.g. lists or logs empty blocks)
+    document.querySelectorAll(".text-muted.text-center, .text-muted.small.text-center").forEach(function(div) {
+        var text = div.textContent.trim();
+        if (div.querySelector(".empty-state-container")) return;
+        
+        if (text.toLowerCase().includes("no ") && text.length < 50 && !div.closest("td")) {
+            div.innerHTML = `
+                <div class="empty-state-container py-5 px-3 d-flex flex-column align-items-center justify-content-center text-center">
+                    <div class="mb-3 rounded-circle bg-light d-inline-flex align-items-center justify-content-center" style="width: 60px; height: 60px; border: 1px dashed #cbd5e1; color: var(--primary);">
+                        <i class="bi bi-inbox" style="font-size: 1.5rem;"></i>
+                    </div>
+                    <h6 class="fw-semibold text-dark mb-1" style="font-size: 0.95rem;">${text}</h6>
+                    <p class="text-muted small mb-0" style="max-width: 280px; font-size: 0.825rem;">No details are currently recorded for this item. Please check back later or add a new record.</p>
+                </div>
+            `;
+            div.className = ""; // remove standard text-muted
+        }
+    });
+}
+initPolishedEmptyStates();
+
+// Also run when observer triggers
+var emptyStateObserver = new MutationObserver(function() {
+    initPolishedEmptyStates();
+});
+var contentArea = document.querySelector(".content-area");
+if (contentArea) {
+    emptyStateObserver.observe(contentArea, { childList: true, subtree: true });
+}
+</script>
+<script>
+(function() {
+    const giChartDefaults = {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { labels: { usePointStyle: true, padding: 12, font: { size: 11 } } } }
+    };
+    const giCharts = [];
+
+    function giInitCharts() {
+        giCharts.push(new Chart(document.getElementById('revTrendChart'), {
+            type: 'line',
+            data: {
+                labels: ["01 Oct","11 Oct","12 Oct","15 Oct","20 Oct","21 Oct","23 Oct","25 Oct"],
+                datasets: [{ label: 'Revenue', data: [1600,3200,650,800,2000,200,1000,1200], borderColor: '#6366f1', backgroundColor: 'rgba(99,102,241,0.08)', fill: true, tension: 0.35, borderWidth: 2, pointRadius: 3 }]
+            },
+            options: { ...giChartDefaults, scales: { y: { beginAtZero: true, grid: { color: '#f1f5f9' } }, x: { grid: { display: false } } } }
+        }));
+
+        giCharts.push(new Chart(document.getElementById('groundRevChart'), {
+            type: 'doughnut',
+            data: { labels: ["MCGB","MCGA"], datasets: [{ data: [5800,4850], backgroundColor: ["#6366f1","#8b5cf6","#ec4899","#f59e0b","#10b981","#3b82f6"], borderWidth: 0 }] },
+            options: { ...giChartDefaults, cutout: '68%', plugins: { legend: { position: 'bottom' } } }
+        }));
+
+        giCharts.push(new Chart(document.getElementById('dowRevChart'), {
+            type: 'bar',
+            data: { labels: ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"], datasets: [{ label: 'Revenue', data: [650,2000,200,2400,1000,0,4400], backgroundColor: 'rgba(99,102,241,0.75)', borderRadius: 6 }] },
+            options: { ...giChartDefaults, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: '#f1f5f9' } }, x: { grid: { display: false } } } }
+        }));
+
+        giCharts.push(new Chart(document.getElementById('hourRevChart'), {
+            type: 'bar',
+            data: { labels: ["06:00 AM","07:00 AM","08:00 AM","09:00 AM","10:00 AM","11:00 AM","12:00 PM","01:00 PM","02:00 PM","03:00 PM","04:00 PM","05:00 PM","06:00 PM","07:00 PM","08:00 PM","09:00 PM","10:00 PM","11:00 PM"], datasets: [{ label: 'Revenue', data: [0,0,0,0,0,1000,1000,0,0,0,0,1000,3450,1000,0,0,0,3200], backgroundColor: 'rgba(139,92,246,0.75)', borderRadius: 6 }] },
+            options: { ...giChartDefaults, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: '#f1f5f9' } }, x: { grid: { display: false } } } }
+        }));
+
+        giCharts.push(new Chart(document.getElementById('custMixChart'), {
+            type: 'doughnut',
+            data: { labels: ['New', 'Repeat'], datasets: [{ data: [3, 3], backgroundColor: ['#6366f1', '#10b981'], borderWidth: 0 }] },
+            options: { ...giChartDefaults, cutout: '65%', plugins: { legend: { position: 'bottom' } } }
+        }));
+
+        giCharts.push(new Chart(document.getElementById('custGrowthChart'), {
+            type: 'bar',
+            data: { labels: ["May 2026","Jun 2026","Jul 2026","Aug 2026","Sep 2026","Oct 2026"], datasets: [{ label: 'New customers', data: [5,13,19,11,6,5], backgroundColor: 'rgba(99,102,241,0.75)', borderRadius: 6 }] },
+            options: { ...giChartDefaults, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } }, x: { grid: { display: false } } } }
+        }));
+
+        giCharts.push(new Chart(document.getElementById('dowOccChart'), {
+            type: 'bar',
+            data: { labels: ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"], datasets: [{ label: 'Occupancy %', data: [0.4,0.8,0.8,0.9,0.3,0,2.7], backgroundColor: 'rgba(245,158,11,0.75)', borderRadius: 6 }] },
+            options: { ...giChartDefaults, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, max: 100, grid: { color: '#f1f5f9' } }, x: { grid: { display: false } } } }
+        }));
+
+        giCharts.push(new Chart(document.getElementById('forecastChart'), {
+            type: 'line',
+            data: {
+                labels: ["24 Oct","25 Oct","26 Oct","27 Oct","28 Oct","29 Oct","30 Oct","31 Oct","01 Nov","02 Nov","03 Nov","04 Nov","05 Nov","06 Nov","07 Nov"],
+                datasets: [
+                    { label: 'Actual', data: [0,1200,0,0,0,0,0,0,null,null,null,null,null,null,null], borderColor: '#6366f1', backgroundColor: 'rgba(99,102,241,0.06)', fill: true, tension: 0.35, borderWidth: 2 },
+                    { label: 'Projected', data: [null,null,null,null,null,null,null,null,150,150,150,150,150,150,150], borderColor: '#94a3b8', borderDash: [6,4], fill: false, tension: 0.35, borderWidth: 2, pointRadius: 0 }
+                ]
+            },
+            options: { ...giChartDefaults, scales: { y: { beginAtZero: true, grid: { color: '#f1f5f9' } }, x: { grid: { display: false } } } }
+        }));
+    }
+
+    giInitCharts();
+
+    const tabs = document.querySelectorAll('.gi-tab');
+    const panels = document.querySelectorAll('.gi-tab-panel');
+    const STORAGE_KEY = 'gi-active-tab';
+
+    function giSwitchTab(tabId, pushState) {
+        tabs.forEach(function(t) {
+            const on = t.dataset.tab === tabId;
+            t.classList.toggle('active', on);
+            t.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        panels.forEach(function(p) {
+            const on = p.id === 'tab-' + tabId;
+            p.classList.toggle('active', on);
+            if (on) { p.removeAttribute('hidden'); } else { p.setAttribute('hidden', ''); }
+        });
+        try { localStorage.setItem(STORAGE_KEY, tabId); } catch (e) {}
+        if (pushState !== false) {
+            history.replaceState(null, '', '#' + tabId);
+        }
+        requestAnimationFrame(function() {
+            giCharts.forEach(function(c) { c.resize(); });
+        });
+    }
+
+    tabs.forEach(function(btn) {
+        btn.addEventListener('click', function() { giSwitchTab(btn.dataset.tab); });
+    });
+
+    (function giTabsScrollUi() {
+        var wrap = document.querySelector('.gi-tabs-wrap');
+        var list = document.getElementById('giTabsList');
+        var hint = document.getElementById('giTabsScrollHint');
+        if (!wrap || !list) return;
+
+        function updateTabsScroll() {
+            var hasMore = list.scrollWidth - list.scrollLeft - list.clientWidth > 10;
+            var hasPrev = list.scrollLeft > 10;
+            wrap.classList.toggle('gi-tabs-wrap--has-more', hasMore);
+            wrap.classList.toggle('gi-tabs-wrap--has-prev', hasPrev);
+            if (hint) {
+                hint.classList.toggle('gi-tabs-scroll-hint--hidden', !hasMore && !hasPrev);
+            }
+        }
+
+        list.addEventListener('scroll', updateTabsScroll, { passive: true });
+        window.addEventListener('resize', updateTabsScroll);
+        updateTabsScroll();
+    })();
+
+    document.querySelectorAll('[data-goto-tab]').forEach(function(el) {
+        el.addEventListener('click', function() { giSwitchTab(el.dataset.gotoTab); });
+    });
+
+    var hash = (location.hash || '').replace('#', '');
+    var saved = null;
+    try { saved = localStorage.getItem(STORAGE_KEY); } catch (e) {}
+    var initial = ['overview','revenue','occupancy','customers','marketing','forecasting'].includes(hash) ? hash
+        : (['overview','revenue','occupancy','customers','marketing','forecasting'].includes(saved) ? saved : 'overview');
+    if (initial !== 'overview') { giSwitchTab(initial, false); }
+
+    document.getElementById('presetSelect').addEventListener('change', function() {
+        document.querySelectorAll('.custom-dates').forEach(function(el) {
+            el.classList.toggle('d-none', this.value !== 'custom');
+        }.bind(this));
+    });
+})();
+</script></body>
+</html>

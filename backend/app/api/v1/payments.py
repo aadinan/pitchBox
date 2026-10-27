@@ -1,14 +1,16 @@
 """PitchBox Payment & Ledger Reconciliation Endpoints.
 
 Handles dynamic linear advance order generation, Razorpay/UPI webhook ingestion,
-Golden Match Pass credit resolution, and real-time WebSocket broadcasts (<300ms SLA).
+Golden Match Pass credit resolution, real-time WebSocket broadcasts (<300ms SLA),
+Payment Approval Workflows (`payments.php`), Offline Counter Collections (`payment_add.php`),
+and Master Daily Register (`daily_book.php`).
 """
 import uuid
 import base64
 import logging
-from typing import Optional, Literal
-from datetime import datetime, timezone, timedelta
-from fastapi import APIRouter, Depends, HTTPException, Header, Request, status
+from typing import Optional, Literal, List, Dict, Any
+from datetime import datetime, timezone, timedelta, date
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -29,6 +31,117 @@ from backend.app.services.upi_qr import build_upi_payload, generate_upi_qr_png
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
+
+# ============================================================================
+# IN-MEMORY OPERATIONAL STORE FOR PAYMENTS & DAILY REGISTER RECONCILIATION
+# ============================================================================
+_TODAY_STR = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+_PAYMENT_RECORDS_STORE: List[Dict[str, Any]] = [
+    {
+        "payment_id": "PAY-901",
+        "booking_ref": "TB-8421",
+        "customer_name": "Arjun Mehta",
+        "customer_phone": "+919820112233",
+        "ground_id": "MCGA",
+        "amount": 200.0,
+        "payment_mode": "UPI_ADVANCE",
+        "payment_category": "ADVANCE",
+        "collected_by": "System Webhook",
+        "approval_status": "APPROVED",
+        "txn_ref": "UTR412988012",
+        "notes": "2 hrs linear advance (@ ₹100/hr)",
+        "date": _TODAY_STR,
+        "created_at": f"{_TODAY_STR}T08:15:00Z",
+    },
+    {
+        "payment_id": "PAY-902",
+        "booking_ref": "TB-8421",
+        "customer_name": "Arjun Mehta",
+        "customer_phone": "+919820112233",
+        "ground_id": "MCGA",
+        "amount": 2200.0,
+        "payment_mode": "CASH",
+        "payment_category": "BALANCE",
+        "collected_by": "Ramesh (Caretaker)",
+        "approval_status": "PENDING_APPROVAL",
+        "txn_ref": "CSH-8421",
+        "notes": "Counter settlement before match start",
+        "date": _TODAY_STR,
+        "created_at": f"{_TODAY_STR}T09:50:00Z",
+    },
+    {
+        "payment_id": "PAY-903",
+        "booking_ref": "TB-8422",
+        "customer_name": "Vikramaditya Joshi",
+        "customer_phone": "+919820445566",
+        "ground_id": "MCGB",
+        "amount": 1600.0,
+        "payment_mode": "UPI_SOUNDBOX",
+        "payment_category": "FULL",
+        "collected_by": "Ramesh (Caretaker)",
+        "approval_status": "APPROVED",
+        "txn_ref": "SBOX-77419",
+        "notes": "Paytm Soundbox verified audio confirmation",
+        "date": _TODAY_STR,
+        "created_at": f"{_TODAY_STR}T11:20:00Z",
+    },
+    {
+        "payment_id": "PAY-904",
+        "booking_ref": "TB-8425",
+        "customer_name": "Karan Singhania",
+        "customer_phone": "+919811223344",
+        "ground_id": "MCGC",
+        "amount": 1400.0,
+        "payment_mode": "CASH",
+        "payment_category": "WALK_IN",
+        "collected_by": "Suresh (Night Shift)",
+        "approval_status": "PENDING_APPROVAL",
+        "txn_ref": "CSH-8425",
+        "notes": "Walk-in coaching slot collection",
+        "date": _TODAY_STR,
+        "created_at": f"{_TODAY_STR}T14:05:00Z",
+    },
+]
+
+_DAILY_REGISTER_OUTFLOWS: List[Dict[str, Any]] = [
+    {
+        "entry_id": "OUT-301",
+        "ground_id": "MCGA",
+        "entry_type": "DEBIT",
+        "category": "Turf Maintenance",
+        "description": "Heavy roller diesel & silica sand top-up",
+        "payment_mode": "CASH",
+        "staff_name": "Ramesh (Caretaker)",
+        "amount": 450.0,
+        "date": _TODAY_STR,
+        "timestamp": "11:45 AM",
+    },
+    {
+        "entry_id": "OUT-302",
+        "ground_id": "MCGB",
+        "entry_type": "DEBIT",
+        "category": "Match Consumables",
+        "description": "2x Red Leather Balls + Drinking Water Cans",
+        "payment_mode": "CASH",
+        "staff_name": "Ramesh (Caretaker)",
+        "amount": 350.0,
+        "date": _TODAY_STR,
+        "timestamp": "01:30 PM",
+    },
+    {
+        "entry_id": "OUT-303",
+        "ground_id": "MCGA",
+        "entry_type": "DEBIT",
+        "category": "Owner Cash Handover",
+        "description": "Mid-day safe drop to Managing Partner",
+        "payment_mode": "CASH",
+        "staff_name": "Ramesh (Caretaker)",
+        "amount": 1000.0,
+        "date": _TODAY_STR,
+        "timestamp": "03:00 PM",
+    },
+]
 
 
 class CreateOrderRequest(BaseModel):
@@ -55,6 +168,26 @@ class CreateOrderResponse(BaseModel):
     amount_rupees: Optional[float] = None
     upi_intent_string: Optional[str] = None
     hold_expires_at: Optional[datetime] = None
+
+
+class OfflinePaymentCreateRequest(BaseModel):
+    """Payload for `payment_add.php` offline counter / walk-in collection."""
+    booking_ref: str = Field(..., min_length=2)
+    customer_name: str = Field(..., min_length=2)
+    customer_phone: str = Field(default="+919800000000")
+    ground_id: Literal["MCGA", "MCGB", "MCGC"] = "MCGA"
+    amount: float = Field(..., gt=0)
+    payment_mode: Literal["CASH", "UPI_SOUNDBOX", "UPI_ADVANCE"] = "CASH"
+    payment_category: Literal["ADVANCE", "BALANCE", "FULL", "WALK_IN"] = "BALANCE"
+    collected_by: str = Field(default="Ramesh (Caretaker)")
+    txn_ref: Optional[str] = None
+    notes: Optional[str] = ""
+
+
+class PaymentApprovalUpdateRequest(BaseModel):
+    """Payload for `payments.php` 1-click approval / rejection."""
+    approval_status: Literal["APPROVED", "REJECTED", "PENDING_APPROVAL"]
+    reviewer_note: Optional[str] = None
 
 
 @router.post("/order", response_model=CreateOrderResponse, status_code=status.HTTP_200_OK)
@@ -266,4 +399,124 @@ async def get_turf_balance(
         "platform_revenue": float(getattr(turf_bal, "platform_revenue", 0.0) or 0.0),
         "platform_dues": float(turf_bal.platform_dues),
         "last_settlement_timestamp": turf_bal.last_payout_at.isoformat() if turf_bal.last_payout_at else None,
+    }
+
+
+# ============================================================================
+# BATCH A ENDPOINTS: PAYMENTS VIEW, OFFLINE PAYMENT & MASTER DAILY REGISTER
+# ============================================================================
+
+@router.get("/records")
+async def list_payment_records(
+    ground_id: Optional[str] = Query(default=None),
+    approval_status: Optional[str] = Query(default=None),
+    payment_mode: Optional[str] = Query(default=None),
+):
+    """Returns payment records for `payments.php` along with revenue cross-check metrics."""
+    records = list(_PAYMENT_RECORDS_STORE)
+    if ground_id and ground_id != "ALL":
+        records = [r for r in records if r["ground_id"] == ground_id]
+    if approval_status and approval_status != "ALL":
+        records = [r for r in records if r["approval_status"] == approval_status]
+    if payment_mode and payment_mode != "ALL":
+        records = [r for r in records if r["payment_mode"] == payment_mode]
+
+    approved_total = sum(r["amount"] for r in _PAYMENT_RECORDS_STORE if r["approval_status"] == "APPROVED")
+    pending_total = sum(r["amount"] for r in _PAYMENT_RECORDS_STORE if r["approval_status"] == "PENDING_APPROVAL")
+    expected_slot_revenue = approved_total + pending_total
+
+    return {
+        "records": records,
+        "summary": {
+            "expected_slot_revenue": expected_slot_revenue,
+            "approved_collections": approved_total,
+            "pending_approval_amount": pending_total,
+            "variance": expected_slot_revenue - approved_total,
+        },
+    }
+
+
+@router.post("/offline", status_code=status.HTTP_201_CREATED)
+async def create_offline_payment(payload: OfflinePaymentCreateRequest):
+    """Logs a counter/walk-in payment (`payment_add.php`) and places it in the approval queue."""
+    now = datetime.now(timezone.utc)
+    new_record: Dict[str, Any] = {
+        "payment_id": f"PAY-{900 + len(_PAYMENT_RECORDS_STORE) + 1}",
+        "booking_ref": payload.booking_ref.strip().upper(),
+        "customer_name": payload.customer_name.strip(),
+        "customer_phone": payload.customer_phone.strip(),
+        "ground_id": payload.ground_id,
+        "amount": float(payload.amount),
+        "payment_mode": payload.payment_mode,
+        "payment_category": payload.payment_category,
+        "collected_by": payload.collected_by,
+        "approval_status": "PENDING_APPROVAL",
+        "txn_ref": payload.txn_ref or f"OFF-{int(now.timestamp())}",
+        "notes": payload.notes or "Logged at counter",
+        "date": now.strftime("%Y-%m-%d"),
+        "created_at": now.isoformat(),
+    }
+    _PAYMENT_RECORDS_STORE.insert(0, new_record)
+    return {"status": "created", "record": new_record}
+
+
+@router.patch("/records/{payment_id}/approval")
+async def update_payment_approval(payment_id: str, payload: PaymentApprovalUpdateRequest):
+    """1-click Approve or Reject action for `payments.php`."""
+    for record in _PAYMENT_RECORDS_STORE:
+        if record["payment_id"] == payment_id:
+            record["approval_status"] = payload.approval_status
+            if payload.reviewer_note:
+                record["notes"] = f"{record.get('notes', '')} | {payload.reviewer_note}".strip(" |")
+            return {"status": "updated", "record": record}
+    raise HTTPException(status_code=404, detail=f"Payment record {payment_id} not found")
+
+
+@router.get("/daily-register")
+async def get_master_daily_register(
+    register_date: Optional[str] = Query(default=None),
+    ground_id: Optional[str] = Query(default="ALL"),
+):
+    """Returns the Master Daily Cash Book (`daily_book.php`) with Opening, Credits, Debits, and Closing balance."""
+    target_date = register_date or _TODAY_STR
+    opening_balance = 5000.0 if ground_id in (None, "ALL") else 1500.0
+
+    credits_list: List[Dict[str, Any]] = []
+    for rec in _PAYMENT_RECORDS_STORE:
+        if ground_id and ground_id != "ALL" and rec["ground_id"] != ground_id:
+            continue
+        if rec["approval_status"] == "REJECTED":
+            continue
+        credits_list.append({
+            "entry_id": rec["payment_id"],
+            "ground_id": rec["ground_id"],
+            "entry_type": "CREDIT",
+            "category": f"{rec['payment_category']} ({rec['booking_ref']})",
+            "description": f"{rec['customer_name']} - {rec['notes']}",
+            "payment_mode": rec["payment_mode"],
+            "staff_name": rec["collected_by"],
+            "amount": float(rec["amount"]),
+            "approval_status": rec["approval_status"],
+            "date": rec["date"],
+            "timestamp": rec["created_at"][11:16] if "T" in rec["created_at"] else "10:00",
+        })
+
+    debits_list: List[Dict[str, Any]] = []
+    for out in _DAILY_REGISTER_OUTFLOWS:
+        if ground_id and ground_id != "ALL" and out["ground_id"] != ground_id:
+            continue
+        debits_list.append(out)
+
+    total_credits = sum(c["amount"] for c in credits_list)
+    total_debits = sum(d["amount"] for d in debits_list)
+    closing_balance = opening_balance + total_credits - total_debits
+
+    return {
+        "date": target_date,
+        "ground_id": ground_id or "ALL",
+        "opening_balance": opening_balance,
+        "total_credits": total_credits,
+        "total_debits": total_debits,
+        "closing_balance": closing_balance,
+        "entries": credits_list + debits_list,
     }

@@ -1,0 +1,3094 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <style id="tbBootPaint">
+html.tb-booting, html.tb-booting body {
+    background: #14532d !important;
+    background-color: #14532d !important;
+}
+</style>
+<script>
+(function () {
+  try {
+    var standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    var done = false;
+    try { done = sessionStorage.getItem('tb_admin_splash_done') === '1'; } catch (e) {}
+    var isLogin = document.documentElement.classList.contains('login-page');
+    if (standalone) document.documentElement.classList.add('pwa-standalone');
+    if (!done && (standalone || isLogin)) {
+      document.documentElement.classList.add('tb-booting');
+    }
+  } catch (e) {}
+})();
+</script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <script>
+    (function () {
+        var isPwa = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+        if (!isPwa) return;
+        document.documentElement.classList.add('pwa-standalone');
+
+        // iOS / iPadOS Home Screen PWA only (leave Android Chrome PWA on frame-gap path)
+        var ua = navigator.userAgent || '';
+        var isAppleDevice = /iPad|iPhone|iPod/.test(ua) ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        var isIosPwa = isAppleDevice || window.navigator.standalone === true;
+        if (isIosPwa) {
+            document.documentElement.classList.add('ios-pwa');
+        }
+
+        function measureEnvSafeBottom() {
+            var el = document.createElement('div');
+            el.setAttribute('style', 'position:fixed;left:-9999px;visibility:hidden;padding-bottom:constant(safe-area-inset-bottom);padding-bottom:env(safe-area-inset-bottom);');
+            document.documentElement.appendChild(el);
+            var px = parseFloat(window.getComputedStyle(el).paddingBottom) || 0;
+            document.documentElement.removeChild(el);
+            return px;
+        }
+
+        function measureFrameGap() {
+            if (isIosPwa) return 0;
+            if (!window.screen || !window.screen.height) return 0;
+            var gap = Math.round(window.screen.height - window.innerHeight);
+            if (gap > 0 && gap < 120) return gap;
+            return 0;
+        }
+
+        /**
+         * iOS standalone: 100dvh/innerHeight is short by ~safe-area.
+         * Shell height = physical screen (or innerHeight + missing band).
+         * Nav stays in-flow (flex) — never position:fixed to the short viewport.
+         */
+        function syncIosPwaShell() {
+            var root = document.documentElement;
+            var envSafe = measureEnvSafeBottom();
+            var innerH = window.innerHeight || 0;
+            var screenH = (window.screen && window.screen.height) ? window.screen.height : 0;
+            var shortfall = 0;
+            if (screenH > innerH) {
+                shortfall = Math.round(screenH - innerH);
+                if (shortfall < 20 || shortfall > 120) shortfall = 0;
+            }
+            var safe = Math.max(envSafe, shortfall, 34);
+            var shellH = innerH + safe;
+            if (screenH > 0 && shortfall > 0) {
+                shellH = screenH;
+                safe = Math.max(safe, shortfall);
+            }
+
+            root.style.setProperty('--pwa-safe-bottom', safe + 'px');
+            root.style.setProperty('--pwa-shell-h', shellH + 'px');
+            root.style.setProperty('--pwa-frame-gap', '0px');
+            root.style.removeProperty('--pwa-vh');
+            root.style.removeProperty('--am-bottom-nav-offset');
+            root.style.height = shellH + 'px';
+            root.style.minHeight = shellH + 'px';
+            if (document.body) {
+                document.body.style.height = '100%';
+                document.body.style.minHeight = '100%';
+            }
+            var fill = document.getElementById('pwaIosFrameFill');
+            if (fill) fill.remove();
+
+            var nav = document.querySelector('.am-bottom-nav');
+            if (nav) {
+                nav.style.transform = 'none';
+                nav.style.webkitTransform = 'none';
+                nav.style.bottom = '';
+                nav.style.position = '';
+            }
+        }
+
+        function applyPwaHeights(viewportH, frameGap) {
+            var px = viewportH + 'px';
+            document.documentElement.style.setProperty('--pwa-vh', px);
+            document.documentElement.style.setProperty('--pwa-frame-gap', frameGap + 'px');
+            document.documentElement.style.setProperty('--pwa-safe-bottom', measureEnvSafeBottom() + 'px');
+            document.documentElement.style.height = px;
+            document.documentElement.style.minHeight = px;
+            if (document.body) {
+                document.body.style.height = px;
+                document.body.style.minHeight = px;
+            }
+        }
+
+        function ensureIosFrameFill(frameGap) {
+            var fill = document.getElementById('pwaIosFrameFill');
+            if (isIosPwa) {
+                if (fill) fill.remove();
+                return;
+            }
+            if (frameGap < 1) {
+                if (fill) fill.remove();
+                return;
+            }
+            if (!fill) {
+                fill = document.createElement('div');
+                fill.id = 'pwaIosFrameFill';
+                fill.setAttribute('aria-hidden', 'true');
+                document.body.appendChild(fill);
+            }
+            fill.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:' + frameGap + 'px;' +
+                'transform:translate3d(0,' + frameGap + 'px,0);background:#fff;z-index:1059;pointer-events:none;';
+        }
+
+        function syncPwaNavOffset() {
+            if (isIosPwa) return;
+            var nav = document.querySelector('.am-bottom-nav');
+            var frameGap = measureFrameGap();
+            if (!nav || window.getComputedStyle(nav).display === 'none') {
+                document.documentElement.style.removeProperty('--am-bottom-nav-offset');
+                ensureIosFrameFill(frameGap);
+                return;
+            }
+            var navH = Math.round(nav.getBoundingClientRect().height);
+            if (navH > 0) {
+                document.documentElement.style.setProperty('--am-bottom-nav-offset', navH + 'px');
+            }
+            if (frameGap > 0) {
+                nav.style.transform = 'translate3d(0,' + frameGap + 'px,0)';
+                nav.style.webkitTransform = 'translate3d(0,' + frameGap + 'px,0)';
+            } else {
+                nav.style.transform = '';
+                nav.style.webkitTransform = '';
+            }
+            ensureIosFrameFill(frameGap);
+        }
+
+        function syncPwaViewport() {
+            if (isIosPwa) {
+                syncIosPwaShell();
+                return;
+            }
+            var vv = window.visualViewport;
+            var h = window.innerHeight;
+            if (vv) {
+                h = Math.round(vv.height + vv.offsetTop);
+            }
+            var frameGap = measureFrameGap();
+            applyPwaHeights(h, frameGap);
+            requestAnimationFrame(function () {
+                requestAnimationFrame(syncPwaNavOffset);
+            });
+        }
+        syncPwaViewport();
+        window.addEventListener('DOMContentLoaded', function () {
+            document.body.classList.add('pwa-standalone');
+            if (isIosPwa) {
+                document.body.classList.add('ios-pwa');
+            }
+            syncPwaViewport();
+
+            // Intercept clicks to keep navigation inside the standalone PWA on iOS/Android
+            document.addEventListener('click', function (e) {
+                var anchor = e.target.closest('a');
+                if (!anchor) return;
+                var href = anchor.getAttribute('href');
+                if (!href) return;
+                if (anchor.target === '_blank' || href.startsWith('javascript:') || href.startsWith('#')) return;
+                var linkUrl = new URL(href, window.location.href);
+                if (linkUrl.origin === window.location.origin) {
+                    e.preventDefault();
+                    window.location.href = href;
+                }
+            }, false);
+        });
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', syncPwaViewport);
+            window.visualViewport.addEventListener('scroll', syncPwaViewport);
+        }
+        window.addEventListener('resize', syncPwaViewport);
+        window.addEventListener('orientationchange', function () { setTimeout(syncPwaViewport, 150); });
+        window.addEventListener('load', syncPwaViewport);
+    })();
+    </script>
+    <title>Payments - Box Cricket Manager</title>
+
+    <!-- PWA -->
+    <link rel="manifest" href="/desk/manifest.php">
+    <meta name="theme-color" content="#0d6efd">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="MCG Manager">
+    <link rel="apple-touch-icon" href="/uploads/branding/pwa_icon_192.png">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="application-name" content="MCG Manager">
+    <meta name="msapplication-TileColor" content="#0d6efd">
+    <meta name="msapplication-TileImage" content="/uploads/branding/pwa_icon_192.png">
+    
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css" rel="stylesheet">
+        <link href="assets/css/style.css?v=1792517919" rel="stylesheet">
+        <link href="assets/css/admin-mobile.css?v=1792517919" rel="stylesheet">
+        <link href="assets/css/admin-page-hero.css?v=1792517919" rel="stylesheet">
+        <link href="assets/css/admin-desktop-nav.css?v=1792517918" rel="stylesheet">
+        <link href="assets/css/admin-pwa-loading.css?v=1792517919" rel="stylesheet">
+        <style>
+    :root {
+        --primary: #2563eb;
+        --success: #16a34a;
+        --dark: #1e293b;
+        --tb-splash-bg: #0d6efd;
+        --tb-splash-bg-2: #0d6efd;
+        --tb-loader-fg: #2563eb;
+    }
+    .sidebar { background: #1e293b; }
+    .btn-primary, .bg-primary { background-color: #116a63 !important; border-color: #116a63 !important; }
+    .btn-primary:hover { filter: brightness(0.9); }
+    .text-primary { color: #2563eb !important; }
+    .login-container { background: linear-gradient(135deg, #1e293b 0%, #2563eb 100%); }
+    
+    /* CRITICAL ACCORDION FIXES */
+    .sidebar-nav { display: block !important; }
+    .nav-label-collapse {
+        display: flex !important; justify-content: space-between; align-items: center;
+        padding: 0.65rem 1.25rem; margin-top: 0.25rem;
+        font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px;
+        color: rgba(255,255,255,0.45) !important; font-weight: 600; 
+        text-decoration: none !important; transition: all 0.2s; cursor: pointer;
+        width: 100%; border: none !important; background: transparent;
+    }
+    .nav-label-collapse:hover, .nav-label-collapse[aria-expanded="true"] { 
+        color: #ffffff !important; background: rgba(255,255,255,0.04) !important;
+    }
+    .nav-label-collapse .bi-chevron-down { transition: transform 0.2s ease; font-size: 0.7rem; }
+    .nav-label-collapse[aria-expanded="true"] .bi-chevron-down { transform: rotate(180deg); }
+    
+    .nav-collapse-wrapper {
+        background: rgba(0,0,0,0.15); border-left: 2px solid rgba(255,255,255,0.05); margin-left: 0.5rem;
+        display: block !important;
+    }
+    .nav-collapse-wrapper .nav-link { padding-left: 1.5rem !important; border-left: 2px solid transparent !important; }
+    .nav-collapse-wrapper .nav-link.active { border-left: 2px solid var(--primary) !important; background: transparent !important; }
+
+    /* Nested submenu accordions (Inventory / Configuration) */
+    .nav-sub-collapse {
+        display: flex !important; justify-content: space-between; align-items: center;
+        padding: 0.55rem 1.25rem 0.55rem 1.5rem;
+        font-size: 0.8rem; font-weight: 600;
+        color: rgba(255,255,255,0.65) !important;
+        text-decoration: none !important; cursor: pointer;
+        border: none !important; background: transparent; width: 100%;
+        gap: 0.5rem;
+    }
+    .nav-sub-collapse:hover, .nav-sub-collapse[aria-expanded="true"] {
+        color: #ffffff !important; background: rgba(255,255,255,0.04) !important;
+    }
+    .nav-sub-collapse i.nav-sub-icon { margin-right: 0.5rem; font-size: 0.95rem; opacity: 0.85; }
+    .nav-sub-toggle {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 1.15rem;
+        height: 1.15rem;
+        flex-shrink: 0;
+        border-radius: 4px;
+        background: rgba(255,255,255,0.08);
+        font-size: 0.7rem;
+        line-height: 1;
+    }
+    .nav-sub-toggle .nav-sub-minus { display: none; }
+    .nav-sub-collapse[aria-expanded="true"] .nav-sub-toggle .nav-sub-plus { display: none; }
+    .nav-sub-collapse[aria-expanded="true"] .nav-sub-toggle .nav-sub-minus { display: inline-block; }
+    .nav-sub-collapse-wrapper {
+        background: rgba(0,0,0,0.12);
+        margin-left: 0.75rem;
+        border-left: 2px solid rgba(255,255,255,0.06);
+    }
+    .nav-sub-collapse-wrapper .nav-link {
+        padding-left: 2rem !important;
+        font-size: 0.82rem;
+    }
+    </style>
+
+    </head>
+<body class="page-payments has-mobile-nav">
+<style id="tbSplashCritical">
+/* iOS PWA: shell is short by safe-area — splash height must add it back (same as app shell) */
+#tbAdminSplash{position:fixed;top:0;left:0;width:100%;height:var(--pwa-shell-h,calc(100dvh + var(--pwa-safe-bottom,34px)));min-height:var(--pwa-shell-h,calc(100dvh + var(--pwa-safe-bottom,34px)));z-index:20000;display:flex;align-items:center;justify-content:center;padding:max(1.5rem,env(safe-area-inset-top,0px)) max(1.25rem,env(safe-area-inset-right,0px)) max(1.5rem,var(--pwa-safe-bottom,34px)) max(1.25rem,env(safe-area-inset-left,0px));background:linear-gradient(165deg,#39A34B 0%,#39A34B 42%,#14532d 100%);background-color:#14532d;color:#fff;box-sizing:border-box}
+#tbAdminSplash.is-hidden{opacity:0;visibility:hidden;pointer-events:none;transition:opacity .35s ease,visibility .35s ease}
+.tb-splash__inner{text-align:center;max-width:18rem}
+.tb-splash__logo-wrap{width:5.5rem;height:5.5rem;margin:0 auto 1.15rem;border-radius:1.35rem;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22);display:flex;align-items:center;justify-content:center;overflow:hidden;box-shadow:0 12px 36px rgba(0,0,0,.22)}
+.tb-splash__logo-wrap img{width:100%;height:100%;object-fit:cover}
+.tb-splash__logo-wrap i{font-size:2.25rem;color:#fff}
+.tb-splash__title{font-family:'Plus Jakarta Sans',system-ui,sans-serif;font-size:1.55rem;font-weight:800;letter-spacing:-.03em;margin:0 0 .35rem}
+.tb-splash__sub{font-family:'Plus Jakarta Sans',system-ui,sans-serif;font-size:.78rem;font-weight:500;opacity:.88;margin:0;line-height:1.4}
+.tb-splash__pulse{width:2rem;height:3px;margin:1.35rem auto 0;border-radius:99px;background:rgba(255,255,255,.35);overflow:hidden;position:relative}
+.tb-splash__pulse:after{content:'';position:absolute;inset:0;background:#fff;transform:translateX(-100%);animation:tbSplashPulse 1s ease-in-out infinite}
+@keyframes tbSplashPulse{to{transform:translateX(100%)}}
+html.ios-pwa:has(#tbAdminSplash:not(.is-hidden)),
+html.ios-pwa:has(#tbAdminSplash:not(.is-hidden)) body{background:#14532d!important}
+html.ios-pwa #pwaIosFrameFill{display:none!important}
+/* Never flash pure white while PWA wakes from background */
+html.pwa-standalone,html.ios-pwa,html.pwa-standalone body,html.ios-pwa body{background:#14532d!important}
+#tbResumeCover{position:fixed;inset:0;z-index:21000;display:none;align-items:center;justify-content:center;padding:1.5rem;box-sizing:border-box;background:linear-gradient(165deg,#39A34B 0%,#39A34B 42%,#14532d 100%);background-color:#14532d;color:#fff;text-align:center}
+#tbResumeCover.is-visible{display:flex!important}
+#tbResumeCover .tb-resume__title{font-family:'Plus Jakarta Sans',system-ui,sans-serif;font-size:1.15rem;font-weight:700;margin:0 0 .4rem}
+#tbResumeCover .tb-resume__sub{font-size:.82rem;opacity:.88;margin:0 0 1rem}
+#tbResumeCover .tb-resume__retry{display:none;margin-top:.75rem;border:0;border-radius:12px;padding:.75rem 1.25rem;background:#fff;color:#14532d;font-weight:700;font-size:.9rem}
+#tbResumeCover.is-slow .tb-resume__retry{display:inline-block}
+</style>
+<script>
+(function(){
+  try {
+    var ua = navigator.userAgent || '';
+    var isApple = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    var standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    if (standalone) {
+      document.documentElement.classList.add('pwa-standalone');
+    }
+    if (standalone && (isApple || window.navigator.standalone === true)) {
+      document.documentElement.classList.add('ios-pwa');
+      // Early shell vars so splash height matches physical screen before header JS
+      var envEl = document.createElement('div');
+      envEl.setAttribute('style', 'position:fixed;left:-9999px;visibility:hidden;padding-bottom:constant(safe-area-inset-bottom);padding-bottom:env(safe-area-inset-bottom);');
+      document.documentElement.appendChild(envEl);
+      var envSafe = parseFloat(window.getComputedStyle(envEl).paddingBottom) || 0;
+      document.documentElement.removeChild(envEl);
+      var innerH = window.innerHeight || 0;
+      var screenH = (window.screen && window.screen.height) ? window.screen.height : 0;
+      var shortfall = 0;
+      if (screenH > innerH) {
+        shortfall = Math.round(screenH - innerH);
+        if (shortfall < 20 || shortfall > 120) shortfall = 0;
+      }
+      var safe = Math.max(envSafe, shortfall, 34);
+      var shellH = (screenH > 0 && shortfall > 0) ? screenH : (innerH + safe);
+      document.documentElement.style.setProperty('--pwa-safe-bottom', safe + 'px');
+      document.documentElement.style.setProperty('--pwa-shell-h', shellH + 'px');
+    }
+    var isLogin = document.documentElement.classList.contains('login-page') ||
+      (document.body && document.body.classList.contains('login-page'));
+    if (isLogin) {
+      sessionStorage.removeItem('tb_admin_splash_done');
+    }
+    var done = sessionStorage.getItem('tb_admin_splash_done') === '1';
+    if (done || (!standalone && !isLogin)) {
+      document.documentElement.classList.add('tb-skip-splash');
+    }
+    // If we soft-reloaded after long idle, show resume cover before paint
+    if (sessionStorage.getItem('tb_resume_reload') === '1') {
+      document.documentElement.classList.add('tb-resuming');
+    }
+  } catch (e) {}
+  // Hard failsafe: never leave splash covering the app (even if loading.js fails)
+  function tbForceHideSplash() {
+    try {
+      var el = document.getElementById('tbAdminSplash');
+      if (!el) return;
+      el.classList.add('is-hidden');
+      el.style.display = 'none';
+      try { sessionStorage.setItem('tb_admin_splash_done', '1'); } catch (e2) {}
+    } catch (e3) {}
+  }
+  setTimeout(tbForceHideSplash, 2500);
+  if (document.readyState === 'complete') {
+    setTimeout(tbForceHideSplash, 400);
+  } else {
+    window.addEventListener('load', function () { setTimeout(tbForceHideSplash, 400); });
+  }
+})();
+</script>
+<style>
+.tb-skip-splash #tbAdminSplash{display:none!important}
+html.tb-resuming #tbResumeCover{display:flex!important}
+</style>
+
+<div id="tbAdminSplash" role="status" aria-live="polite" aria-label="Loading Box Cricket Manager">
+    <div class="tb-splash__inner">
+        <div class="tb-splash__logo-wrap">
+                            <img src="/uploads/branding/pwa_icon_512.png" alt="Box Cricket Manager" width="88" height="88" decoding="async">
+                    </div>
+        <h1 class="tb-splash__title">Box Cricket Manager</h1>
+        <p class="tb-splash__sub">Smart Turf &amp; Box Cricket Management</p>
+        <div class="tb-splash__pulse" aria-hidden="true"></div>
+    </div>
+</div>
+
+<div id="tbAppLoader" aria-hidden="true">
+    <div class="tb-app-loader__card">
+        <div class="tb-app-loader__logo">
+                            <img src="/uploads/branding/pwa_icon_512.png" alt="" width="52" height="52" decoding="async">
+                    </div>
+        <div class="tb-app-loader__spin" aria-hidden="true"></div>
+        <div class="tb-app-loader__label">Loading…</div>
+    </div>
+</div>
+
+<div id="tbNavProgress" aria-hidden="true"><span></span></div>
+
+<div id="tbResumeCover" aria-hidden="true" role="status" aria-live="polite">
+    <div class="tb-resume__inner">
+        <div class="tb-splash__logo-wrap" style="margin-bottom:1rem;">
+                            <img src="/uploads/branding/pwa_icon_512.png" alt="" width="72" height="72" decoding="async">
+                    </div>
+        <p class="tb-resume__title" id="tbResumeTitle">Refreshing…</p>
+        <p class="tb-resume__sub" id="tbResumeSub">Waking the app up</p>
+        <div class="tb-splash__pulse" aria-hidden="true"></div>
+        <button type="button" class="tb-resume__retry" id="tbResumeRetry">Retry</button>
+    </div>
+</div>
+
+<!-- Sidebar Overlay (mobile) -->
+<div class="sidebar-overlay" id="sidebarOverlay" aria-hidden="true"></div>
+
+<!-- Sidebar -->
+<aside class="sidebar" id="sidebar">
+    <a href="dashboard.php" class="sidebar-brand d-flex align-items-center gap-2 text-decoration-none">
+                    <i class="bi bi-trophy-fill text-primary" style="font-size:1.4rem;"></i>
+                <div>
+            <h5>Box Cricket Manager</h5>
+            <small>MCG Manager</small>
+        </div>
+    </a>
+
+    <nav class="sidebar-nav" id="sidebarNavAccordion">
+        
+        <!-- OVERVIEW SECTION -->
+                <a class="nav-label-collapse " data-bs-toggle="collapse" href="#collapseMain" aria-expanded="true">
+            OVERVIEW <i class="bi bi-chevron-down"></i>
+        </a>
+        <div class="collapse show" id="collapseMain" data-bs-parent="#sidebarNavAccordion">
+            <div class="nav-collapse-wrapper">
+                                <a href="dashboard.php" class="nav-link ">
+                    <i class="bi bi-grid-1x2-fill"></i> Dashboard
+                </a>
+                                
+                                <a href="payments.php" class="nav-link active">
+                    <i class="bi bi-cash-stack"></i> Payments
+                </a>
+                                
+                                <a href="payment_add.php" class="nav-link ">
+                    <i class="bi bi-plus-circle-fill"></i> Offline Payment
+                </a>
+                            </div>
+        </div>
+
+        <!-- BOOKINGS SECTION -->
+                <a class="nav-label-collapse collapsed" data-bs-toggle="collapse" href="#collapseBookings" aria-expanded="false">
+            BOOKINGS <i class="bi bi-chevron-down"></i>
+        </a>
+        <div class="collapse " id="collapseBookings" data-bs-parent="#sidebarNavAccordion">
+            <div class="nav-collapse-wrapper">
+                                <a href="booking_dashboard.php" class="nav-link ">
+                    <i class="bi bi-calendar-check-fill"></i> Dashboard
+                </a>
+                                
+                                <a href="booking_v2.php" class="nav-link ">
+                    <i class="bi bi-calendar3"></i> Booking Calendar
+                </a>
+                                
+                                <a href="bookings.php" class="nav-link ">
+                    <i class="bi bi-list-check"></i> Booking List
+                </a>
+                
+                                <a href="coupons.php" class="nav-link ">
+                    <i class="bi bi-ticket-perforated-fill"></i> Coupons
+                </a>
+                
+                                <a href="bulk_slot_rules.php" class="nav-link ">
+                    <i class="bi bi-layers-fill"></i> Bulk Rules
+                </a>
+                
+            </div>
+        </div>
+        
+        <!-- FINANCE SECTION -->
+                <a class="nav-label-collapse collapsed" data-bs-toggle="collapse" href="#collapseFinance" aria-expanded="false">
+            FINANCE <i class="bi bi-chevron-down"></i>
+        </a>
+        <div class="collapse " id="collapseFinance" data-bs-parent="#sidebarNavAccordion">
+            <div class="nav-collapse-wrapper">
+                                <a href="expenses.php" class="nav-link ">
+                    <i class="bi bi-receipt-cutoff"></i> Expenses
+                </a>
+                                
+                                
+                                <a href="reports.php" class="nav-link ">
+                    <i class="bi bi-bar-chart-line-fill"></i> Reports
+                </a>
+                                
+                                <a href="cash_handover.php" class="nav-link ">
+                    <i class="bi bi-wallet2"></i> Cash Handover
+                </a>
+                
+                                <a href="daily_book.php" class="nav-link ">
+                    <i class="bi bi-check2-square"></i> Daily Book
+                </a>
+                                
+                                <a href="partner_profit.php" class="nav-link ">
+                    <i class="bi bi-people-fill"></i> Partner Profit
+                </a>
+                
+                                <a href="growth_insights.php" class="nav-link ">
+                    <i class="bi bi-lightning-charge-fill"></i> Growth Insights
+                </a>
+                            </div>
+        </div>
+        
+        <!-- ACADEMY SECTION -->
+                <a class="nav-label-collapse collapsed" data-bs-toggle="collapse" href="#collapseAcademy" aria-expanded="false">
+            ACADEMY <i class="bi bi-chevron-down"></i>
+        </a>
+        <div class="collapse " id="collapseAcademy" data-bs-parent="#sidebarNavAccordion">
+            <div class="nav-collapse-wrapper">
+                                <a href="academic/academic_dashboard.php" class="nav-link ">
+                    <i class="bi bi-mortarboard-fill"></i> Dashboard
+                </a>
+                                                <a href="academic/academic_students.php" class="nav-link ">
+                    <i class="bi bi-people-fill"></i> Students
+                </a>
+                                                <a href="academic/academic_attendance.php" class="nav-link ">
+                    <i class="bi bi-calendar-check-fill"></i> Attendance
+                </a>
+                                                <a href="academic/academic_attendance_reports.php" class="nav-link ">
+                    <i class="bi bi-clipboard2-data-fill"></i> Attendance Reports
+                </a>
+                                                <a href="academic/academic_coach_attendance.php" class="nav-link ">
+                    <i class="bi bi-person-check-fill"></i> Coach Attendance
+                </a>
+                                                <a href="academic/academic_payments.php" class="nav-link ">
+                    <i class="bi bi-cash-stack"></i> Fees & Payments
+                </a>
+                                                <a href="daily_book.php" class="nav-link ">
+                    <i class="bi bi-check2-square"></i> Daily Book
+                </a>
+                                                <a href="academic/academic_reports.php" class="nav-link ">
+                    <i class="bi bi-bar-chart-line-fill"></i> Reports
+                </a>
+                
+                                <a class="nav-sub-collapse collapsed" data-bs-toggle="collapse" href="#collapseAcademyConfig" aria-expanded="false">
+                    <span><i class="bi bi-gear-fill nav-sub-icon"></i> Configuration</span>
+                    <span class="nav-sub-toggle" aria-hidden="true">
+                        <i class="bi bi-plus-lg nav-sub-plus"></i>
+                        <i class="bi bi-dash-lg nav-sub-minus"></i>
+                    </span>
+                </a>
+                <div class="collapse " id="collapseAcademyConfig">
+                    <div class="nav-sub-collapse-wrapper">
+                                                <a href="academic/academic_sports.php" class="nav-link ">
+                            <i class="bi bi-trophy-fill"></i> Sports
+                        </a>
+                                                                        <a href="academic/academic_coaches.php" class="nav-link ">
+                            <i class="bi bi-person-badge-fill"></i> Coaches
+                        </a>
+                                                                        <a href="academic/academic_batches.php" class="nav-link ">
+                            <i class="bi bi-calendar3"></i> Batches
+                        </a>
+                                            </div>
+                </div>
+                
+                                <a class="nav-sub-collapse collapsed" data-bs-toggle="collapse" href="#collapseAcademyInventory" aria-expanded="false">
+                    <span><i class="bi bi-box-seam-fill nav-sub-icon"></i> Inventory</span>
+                    <span class="nav-sub-toggle" aria-hidden="true">
+                        <i class="bi bi-plus-lg nav-sub-plus"></i>
+                        <i class="bi bi-dash-lg nav-sub-minus"></i>
+                    </span>
+                </a>
+                <div class="collapse " id="collapseAcademyInventory">
+                    <div class="nav-sub-collapse-wrapper">
+                                                <a href="academic/academic_inventory_issue.php" class="nav-link ">
+                            <i class="bi bi-send-fill"></i> Issue Items
+                        </a>
+                                                                        <a href="academic/academic_inventory.php" class="nav-link ">
+                            <i class="bi bi-box-seam-fill"></i> Inventory Items
+                        </a>
+                                                                        <a href="academic/academic_inventory_reports.php" class="nav-link ">
+                            <i class="bi bi-clipboard-data-fill"></i> Inventory Reports
+                        </a>
+                                            </div>
+                </div>
+                            </div>
+        </div>
+        
+        <!-- SETTINGS SECTION -->
+                <a class="nav-label-collapse collapsed" data-bs-toggle="collapse" href="#collapseSettings" aria-expanded="false">
+            SETTINGS <i class="bi bi-chevron-down"></i>
+        </a>
+        <div class="collapse " id="collapseSettings" data-bs-parent="#sidebarNavAccordion">
+            <div class="nav-collapse-wrapper">
+                                <a href="system_settings.php" class="nav-link ">
+                    <i class="bi bi-gear-fill"></i> System Settings
+                </a>
+                                                <a href="ground_settings.php" class="nav-link ">
+                    <i class="bi bi-building"></i> Grounds
+                </a>
+                                                <a href="users.php" class="nav-link ">
+                    <i class="bi bi-person-gear"></i> User Management
+                </a>
+                                                <a href="ground_facilities.php" class="nav-link ">
+                    <i class="bi bi-stars"></i> Facilities
+                </a>
+                                                <a href="partner_settings.php" class="nav-link ">
+                    <i class="bi bi-pie-chart-fill"></i> Partners
+                </a>
+                            </div>
+        </div>
+            </nav>
+
+    <!-- TEMP: PWA layout debug — remove before production release -->
+    <div class="pwa-debug-menu-item" id="pwaDebugMenuWrap" hidden>
+        <button type="button" class="pwa-debug-menu-btn" id="pwaDebugMenuBtn" onclick="togglePwaDebugMode()">
+            <i class="bi bi-bug"></i>
+            <span id="pwaDebugMenuLabel">Enable PWA Debug</span>
+        </button>
+    </div>
+
+        <div class="sidebar-dock">
+        <div class="am-get-app-wrap" id="amGetAppWrap" data-app-name="MCG Manager">
+            <button type="button" class="am-get-app" id="amGetAppBtn" aria-label="Get the app, add to Home Screen">
+                <img src="/uploads/branding/pwa_icon_192.png" alt="" width="32" height="32">
+                <span class="am-get-app-copy">
+                    <span class="am-get-app-title">Get the app</span>
+                    <span class="am-get-app-sub">Add to Home Screen</span>
+                </span>
+                <i class="bi bi-chevron-right" aria-hidden="true"></i>
+            </button>
+        </div>
+        <div class="sidebar-user">
+            <div class="d-flex align-items-center justify-content-between">
+                <div>
+                    <div class="user-name">admin</div>
+                    <div class="user-role">Admin</div>
+                </div>
+                <a href="logout.php" class="text-white-50" title="Logout">
+                    <i class="bi bi-box-arrow-right" style="font-size:1.1rem;"></i>
+                </a>
+            </div>
+        </div>
+    </div>
+</aside>
+
+<div class="am-pwa-root" id="amPwaRoot">
+
+<!-- App shell (mobile: scrollable main + pinned bottom nav) -->
+<div class="am-app-shell">
+<div class="main-content">
+    <!-- Top Navbar -->
+        <div class="top-navbar">
+        <div class="top-navbar-start d-flex align-items-center gap-2">
+            <button class="hamburger-btn" onclick="toggleSidebar()" aria-label="Open menu">
+                <i class="bi bi-list"></i>
+            </button>
+            <h1 class="page-title mb-0">Payments</h1>
+                <nav class="am-desktop-quick-nav" aria-label="Primary navigation">
+                <div class="am-desktop-quick-nav__track">
+                        <a href="dashboard.php"
+               class="am-dq-item"
+                              title="Dashboard">
+                <i class="bi bi-speedometer2" aria-hidden="true"></i>
+                <span>Dashboard</span>
+            </a>
+                        <a href="booking_dashboard.php"
+               class="am-dq-item"
+                              title="Schedule">
+                <i class="bi bi-calendar-week" aria-hidden="true"></i>
+                <span>Schedule</span>
+            </a>
+                        <a href="bookings.php"
+               class="am-dq-item is-active"
+               aria-current="page"               title="Bookings">
+                <i class="bi bi-calendar2-week" aria-hidden="true"></i>
+                <span>Bookings</span>
+            </a>
+                        <a href="reports.php"
+               class="am-dq-item"
+                              title="Reports">
+                <i class="bi bi-bar-chart-line" aria-hidden="true"></i>
+                <span>Reports</span>
+            </a>
+                    </div>
+    </nav>
+            </div>
+        <a href="dashboard.php" class="top-navbar-brand" title="Go to Dashboard">
+            <span class="top-navbar-brand__mark" aria-hidden="true">
+                                    <i class="bi bi-trophy-fill"></i>
+                            </span>
+            <span class="top-navbar-brand__name">Box Cricket Manager</span>
+        </a>
+        <div class="top-navbar-end d-flex align-items-center gap-3">
+            <small class="text-muted d-none d-md-inline">
+                <i class="bi bi-calendar3 me-1"></i>27 Oct 2026, Tuesday            </small>
+
+            <!-- Notification Bell -->
+            <div class="dropdown">
+                <button class="btn btn-sm btn-light rounded-pill position-relative" data-bs-toggle="dropdown" id="notifBell" title="Notifications">
+                    <i class="bi bi-bell"></i>
+                    <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger notif-badge" id="notifBadge" style="; font-size:0.6rem;">
+                        12                    </span>
+                </button>
+                <div class="dropdown-menu dropdown-menu-end p-0" style="width:320px; max-height:400px; overflow-y:auto;" id="notifDropdown">
+                    <div class="d-flex justify-content-between align-items-center px-3 py-2 border-bottom">
+                        <strong class="small">Notifications</strong>
+                        <button class="btn btn-sm btn-link p-0 text-decoration-none small" onclick="markAllRead()" id="markAllBtn">Mark all read</button>
+                    </div>
+                    <div id="notifList">
+                        <div class="text-center text-muted py-3 small">Loading...</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="dropdown">
+                <button class="btn btn-sm btn-light rounded-pill dropdown-toggle" data-bs-toggle="dropdown">
+                    <i class="bi bi-person-circle me-1"></i>
+                    <span class="d-none d-sm-inline">admin</span>
+                </button>
+                <ul class="dropdown-menu dropdown-menu-end">
+                    <li><span class="dropdown-item-text small text-muted">admin@demo.com</span></li>
+                    <li><span class="dropdown-item-text small"><span class="badge bg-primary">Admin</span></span></li>
+                    <li><hr class="dropdown-divider"></li>
+                    <li><a class="dropdown-item" href="logout.php"><i class="bi bi-box-arrow-right me-2"></i>Logout</a></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- Content Area -->
+    <div class="content-area fade-in">
+            <header class="am-page-hero print-hide">
+        <div class="am-page-hero__main">
+            <div class="am-page-hero__eyebrow"><i class="bi bi-credit-card"></i> Finance</div>
+            <h2 class="am-page-hero__title">Payments</h2>
+                        <p class="am-page-hero__sub">Track collections &amp; approvals</p>
+                    </div>
+            </header>
+    
+<!-- Mobile shell -->
+<div class="d-md-none">
+    <div class="am-snapshot-card">
+        <!-- Hide total collection for now
+        <div class="am-snapshot-main">
+            <span class="am-snapshot-label">Payment Snapshot</span>
+            <div class="am-snapshot-value">₹ 76,610.00</div>
+            <div class="am-snapshot-sub">Total Collected</div>
+        </div>
+        -->
+        <div class="am-snapshot-side" style="width:100%; border-left:none; text-align:center;">
+            <div class="am-snapshot-count">9</div>
+            <div class="am-snapshot-side-label">Pending</div>
+        </div>
+    </div>
+
+    <div class="am-mobile-actions">
+        <a href="payment_add.php" class="am-btn-primary">
+            <i class="bi bi-plus-lg"></i> Offline Payment
+        </a>
+        <button class="am-btn-filter" type="button" data-bs-toggle="collapse" data-bs-target="#filterPanel" aria-expanded="false">
+            <i class="bi bi-sliders"></i>
+        </button>
+    </div>
+
+    <div class="am-section-header">
+        <h2 class="am-section-title">Recent Payments</h2>
+        <span class="am-section-badge">OCT 2026</span>
+    </div>
+</div>
+
+<!-- Desktop toolbar -->
+<div class="am-desktop-toolbar d-none d-md-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+    <div>
+        <!-- Hide total collection for now
+        <span class="text-muted">Total:</span>
+        <span class="fw-bold text-success ms-1">₹ 76,610.00</span>
+        <span class="text-muted mx-1">|</span>
+        -->
+        <span class="text-muted">51 payments</span>
+                <span class="text-muted mx-1">|</span>
+        <span class="text-warning fw-semibold">9 pending</span>
+            </div>
+    <div class="d-flex gap-2">
+        <a href="payment_add.php" class="btn btn-primary quick-btn">
+            <i class="bi bi-plus-circle-fill"></i> Offline Payment
+        </a>
+        <button class="btn btn-outline-secondary btn-sm rounded-pill" type="button" data-bs-toggle="collapse" data-bs-target="#filterPanel">
+            <i class="bi bi-funnel me-1"></i> Filters         </button>
+    </div>
+</div>
+
+<!-- Filter panel -->
+<div class="collapse " id="filterPanel">
+    <div class="card panel-card mb-3">
+        <div class="card-body py-3">
+            <form method="GET" class="row g-2 align-items-end">
+                <div class="col-6 col-md-2">
+                    <label class="form-label">Ground</label>
+                    <select class="form-select form-select-sm" name="ground">
+                        <option value="">All</option>
+                                                    <option value="MCGA" >MCGA</option>
+                                                    <option value="MCGB" >MCGB</option>
+                                                    <option value="MCGC" >MCGC</option>
+                                            </select>
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label">Mode</label>
+                    <select class="form-select form-select-sm" name="mode">
+                        <option value="">All</option>
+                                                    <option value="cash" >Cash</option>
+                                                    <option value="online" >Online</option>
+                                                    <option value="cash_online" >Cash + Online</option>
+                                                    <option value="cash_advance" >Cash + Advance</option>
+                                                    <option value="online_advance" >Online + Advance</option>
+                                                    <option value="cash_online_advance" >Cash + Online + Advance</option>
+                                            </select>
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label">Approval</label>
+                    <select class="form-select form-select-sm" name="approval">
+                        <option value="">All</option>
+                                                    <option value="pending" >Pending</option>
+                                                    <option value="received" >Received</option>
+                                                    <option value="partial" >Partial</option>
+                                                    <option value="approved" >Approved</option>
+                                                    <option value="rejected" >Rejected</option>
+                                            </select>
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label">Holding User</label>
+                    <select class="form-select form-select-sm" name="holding_user">
+                        <option value="">All</option>
+                                                    <option value="13" >admin</option>
+                                                    <option value="10" >Partner</option>
+                                                    <option value="11" >Staff</option>
+                                            </select>
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label">Date Range</label>
+                    <select class="form-select form-select-sm" name="preset" id="presetSelect">
+                        <option value="">All Time</option>
+                                                    <option value="today" >Today</option>
+                                                    <option value="yesterday" >Yesterday</option>
+                                                    <option value="thisweek" >This Week</option>
+                                                    <option value="lastweek" >Last Week</option>
+                                                    <option value="7days" >Last 7 Days</option>
+                                                    <option value="15days" >Last 15 Days</option>
+                                                    <option value="month" >This Month</option>
+                                                    <option value="lastmonth" >Last Month</option>
+                                                    <option value="30days" >Last 30 Days</option>
+                                                    <option value="custom" >Custom Range</option>
+                                            </select>
+                </div>
+                <div class="col-6 col-md-2 custom-dates d-none">
+                    <label class="form-label">From</label>
+                    <input type="date" class="form-control form-control-sm" name="date_from" value="">
+                </div>
+                <div class="col-6 col-md-2 custom-dates d-none">
+                    <label class="form-label">To</label>
+                    <input type="date" class="form-control form-control-sm" name="date_to" value="">
+                </div>
+                <div class="col-12 col-md-2 d-flex gap-2">
+                    <button type="submit" class="btn btn-primary btn-sm flex-fill">Filter</button>
+                    <a href="payments.php" class="btn btn-outline-secondary btn-sm">Reset</a>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- Mobile payment cards -->
+<div class="am-mobile-list d-md-none">
+                            <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=53'">
+            <div class="am-card-head">
+                <span class="am-card-name">Nishank Yadav</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=53">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=53">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=53&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #53? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                25 Oct 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    06:30 PM – 07:30 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-success me-2" style="font-size: 0.72rem;"><i class="bi bi-cash me-1"></i>Cash: ₹ 1,200.00 (Partner)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Cash</span>
+                <span class="am-card-amount">₹ 1,200.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=52'">
+            <div class="am-card-head">
+                <span class="am-card-name">Ddd</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=52">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=52">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=52&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #52? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                23 Oct 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    05:00 PM – 06:00 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-success me-2" style="font-size: 0.72rem;"><i class="bi bi-cash me-1"></i>Cash: ₹ 800.00 (admin)</span><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 100.00 (admin)</span><span class="text-warning-dark" style="font-size: 0.72rem; color: #b45309;"><i class="bi bi-bookmark-fill me-1"></i>Adv: ₹ 100.00 (admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Cash + Online + Advance</span>
+                <span class="am-card-amount">₹ 1,000.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=51'">
+            <div class="am-card-head">
+                <span class="am-card-name">Agrim Singla</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=51">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=51">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=51&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #51? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                21 Oct 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    12:00 PM – 02:00 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 200.00 (System Admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Online</span>
+                <span class="am-card-amount">₹ 1,600.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=50'">
+            <div class="am-card-head">
+                <span class="am-card-name">dipak</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=50">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=50">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=50&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #50? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                20 Oct 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    07:00 PM – 08:00 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 1,000.00 (System Admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Online</span>
+                <span class="am-card-amount">₹ 1,000.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=49'">
+            <div class="am-card-head">
+                <span class="am-card-name">Dipak patil</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=49">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=49">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=49&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #49? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                20 Oct 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcgb">MCGB</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    11:00 AM – 12:00 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 1,000.00 (System Admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Online</span>
+                <span class="am-card-amount">₹ 1,000.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=48'">
+            <div class="am-card-head">
+                <span class="am-card-name">Dipak</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=48">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=48">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=48&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #48? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                15 Oct 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    12:00 PM – 01:00 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-success me-2" style="font-size: 0.72rem;"><i class="bi bi-cash me-1"></i>Cash: ₹ 600.00 (admin)</span><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 200.00 (System Admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Cash + Online</span>
+                <span class="am-card-amount">₹ 800.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=47'">
+            <div class="am-card-head">
+                <span class="am-card-name">ronn</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=47">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=47">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=47&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #47? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                12 Oct 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    06:00 PM – 07:00 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-success me-2" style="font-size: 0.72rem;"><i class="bi bi-cash me-1"></i>Cash: ₹ 650.00 (admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Cash</span>
+                <span class="am-card-amount">₹ 650.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=46'">
+            <div class="am-card-head">
+                <span class="am-card-name">Dipak</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=46">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=46">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=46&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #46? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                11 Oct 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcgb">MCGB</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    11:00 PM – 02:00 AM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-success me-2" style="font-size: 0.72rem;"><i class="bi bi-cash me-1"></i>Cash: ₹ 300.00 (System Admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Cash</span>
+                <span class="am-card-amount">₹ 3,200.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=45'">
+            <div class="am-card-head">
+                <span class="am-card-name">Dipak</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=45">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=45">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=45&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #45? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                11 Oct 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcgb">MCGB</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    11:00 PM – 02:00 AM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 2,900.00 (System Admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Online</span>
+                <span class="am-card-amount">₹ 3,200.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=44'">
+            <div class="am-card-head">
+                <span class="am-card-name">shreejita</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=44">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=44">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=44&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #44? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                01 Oct 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcgb">MCGB</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    06:00 PM – 08:00 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-success me-2" style="font-size: 0.72rem;"><i class="bi bi-cash me-1"></i>Cash: ₹ 800.00 (Staff)</span><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 800.00 (admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Cash + Online</span>
+                <span class="am-card-amount">₹ 1,600.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=43'">
+            <div class="am-card-head">
+                <span class="am-card-name">Nishank Yadav</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=43">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=43">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=43&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #43? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                25 Sep 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    02:00 PM – 03:00 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 1,000.00 (System Admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Online</span>
+                <span class="am-card-amount">₹ 1,000.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=42'">
+            <div class="am-card-head">
+                <span class="am-card-name">jitu bhai</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=42">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=42">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=42&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #42? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                26 Aug 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    01:00 AM – 02:00 AM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-success me-2" style="font-size: 0.72rem;"><i class="bi bi-cash me-1"></i>Cash: ₹ 400.00 (Partner)</span><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 400.00 (Staff)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Cash + Online</span>
+                <span class="am-card-amount">₹ 800.00</span>
+            </div>
+        </article>
+                        <article class="am-card am-card--warning"
+                 onclick="window.location='payment_detail.php?id=41'">
+            <div class="am-card-head">
+                <span class="am-card-name">raja</span>
+                <span class="am-pill am-pill--warning">
+                    Pending                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=41">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=41">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=41&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #41? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                29 Aug 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    12:30 PM – 01:30 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-success me-2" style="font-size: 0.72rem;"><i class="bi bi-cash me-1"></i>Cash: ₹ 500.00 (Staff)</span><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 460.00 (Partner)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Cash + Online</span>
+                <span class="am-card-amount">₹ 960.00</span>
+            </div>
+        </article>
+                        <article class="am-card am-card--warning"
+                 onclick="window.location='payment_detail.php?id=40'">
+            <div class="am-card-head">
+                <span class="am-card-name">vansh</span>
+                <span class="am-pill am-pill--warning">
+                    Pending                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=40">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=40">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=40&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #40? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                16 Aug 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    09:00 PM – 10:00 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-success me-2" style="font-size: 0.72rem;"><i class="bi bi-cash me-1"></i>Cash: ₹ 500.00 (Staff)</span><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 460.00 (admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Cash + Online</span>
+                <span class="am-card-amount">₹ 960.00</span>
+            </div>
+        </article>
+                        <article class="am-card am-card--warning"
+                 onclick="window.location='payment_detail.php?id=39'">
+            <div class="am-card-head">
+                <span class="am-card-name">Dipak patil</span>
+                <span class="am-pill am-pill--warning">
+                    Pending                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=39">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=39">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=39&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #39? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                10 Aug 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    05:00 PM – 06:00 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-success me-2" style="font-size: 0.72rem;"><i class="bi bi-cash me-1"></i>Cash: ₹ 800.00 (admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Cash</span>
+                <span class="am-card-amount">₹ 800.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=38'">
+            <div class="am-card-head">
+                <span class="am-card-name">Ab</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=38">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=38">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=38&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #38? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                09 Aug 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcgc">MCGC</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    02:00 AM – 04:00 AM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-success me-2" style="font-size: 0.72rem;"><i class="bi bi-cash me-1"></i>Cash: ₹ 1,900.00 (Staff)</span><span class="text-warning-dark" style="font-size: 0.72rem; color: #b45309;"><i class="bi bi-bookmark-fill me-1"></i>Adv: ₹ 500.00 (admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Cash + Advance</span>
+                <span class="am-card-amount">₹ 2,400.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=37'">
+            <div class="am-card-head">
+                <span class="am-card-name">chirag</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=37">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=37">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=37&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #37? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                04 Aug 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    06:00 PM – 08:00 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 1,600.00 (Partner)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Online</span>
+                <span class="am-card-amount">₹ 1,600.00</span>
+            </div>
+        </article>
+                        <article class="am-card"
+                 onclick="window.location='payment_detail.php?id=36'">
+            <div class="am-card-head">
+                <span class="am-card-name">Utkarsh Soni</span>
+                <span class="am-pill am-pill--success">
+                    Approved                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=36">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=36">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=36&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #36? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                30 Jul 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    03:00 AM – 04:00 AM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 1,000.00 (admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Online</span>
+                <span class="am-card-amount">₹ 1,000.00</span>
+            </div>
+        </article>
+                        <article class="am-card am-card--warning"
+                 onclick="window.location='payment_detail.php?id=35'">
+            <div class="am-card-head">
+                <span class="am-card-name">Sirajbhai</span>
+                <span class="am-pill am-pill--warning">
+                    Pending                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=35">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=35">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=35&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #35? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                26 Jul 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    02:00 AM – 03:00 AM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 1,200.00 (admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Online</span>
+                <span class="am-card-amount">₹ 1,200.00</span>
+            </div>
+        </article>
+                        <article class="am-card am-card--warning"
+                 onclick="window.location='payment_detail.php?id=34'">
+            <div class="am-card-head">
+                <span class="am-card-name">Shamin</span>
+                <span class="am-pill am-pill--warning">
+                    Pending                </span>
+                <div class="am-card-menu dropdown" onclick="event.stopPropagation()">
+                    <button type="button" class="am-card-menu-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Actions">
+                        <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end shadow">
+                        <li>
+                            <a class="dropdown-item" href="payment_detail.php?id=34">
+                                <i class="bi bi-eye me-2"></i>View
+                            </a>
+                        </li>
+                                                <li>
+                            <a class="dropdown-item" href="payment_edit.php?id=34">
+                                <i class="bi bi-pencil-square me-2"></i>Edit
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="payment_detail.php?id=34&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               onclick="return confirm('Delete Payment #34? This cannot be undone.')">
+                                <i class="bi bi-trash me-2"></i>Delete
+                            </a>
+                        </li>
+                                            </ul>
+                </div>
+            </div>
+            <div class="am-card-date">
+                <i class="bi bi-calendar3"></i>
+                23 Jul 2026            </div>
+            <div class="am-card-meta">
+                <span class="badge-status badge-mcga">MCGA</span>
+                                <span class="am-card-slot" style="flex:unset;max-width:100%;">
+                    <i class="bi bi-clock"></i>
+                    06:00 PM – 07:30 PM                </span>
+                            </div>
+            <div class="mt-2 border-top pt-1 text-muted" style="line-height: 1.25; display: flex; flex-wrap: wrap;"><span class="text-success me-2" style="font-size: 0.72rem;"><i class="bi bi-cash me-1"></i>Cash: ₹ 600.00 (Staff)</span><span class="text-primary me-2" style="font-size: 0.72rem;"><i class="bi bi-phone me-1"></i>Online: ₹ 600.00 (admin)</span></div>            <div class="am-card-foot">
+                <span class="text-muted small fw-semibold">Cash + Online</span>
+                <span class="am-card-amount">₹ 1,200.00</span>
+            </div>
+        </article>
+            </div>
+
+<!-- Desktop table -->
+<div class="card panel-card d-none d-md-block">
+    <div class="table-responsive">
+        <table class="table data-table">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>Customer</th>
+                    <th>Date</th>
+                    <th>Slot</th>
+                    <th>Ground</th>
+                    <th>Total</th>
+                    <th>Approval</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=53'">
+                        <td class="text-muted">53</td>
+                        <td class="fw-semibold">Nishank Yadav</td>
+                        <td class="text-nowrap">25 Oct</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">06:30 PM – 07:30 PM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 1,200.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-success" style="font-size: 0.72rem; display: block;"><i class="bi bi-cash me-1"></i>Cash: ₹ 1,200.00 (Partner)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=53" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=53&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #53? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=53" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=52'">
+                        <td class="text-muted">52</td>
+                        <td class="fw-semibold">Ddd</td>
+                        <td class="text-nowrap">23 Oct</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">05:00 PM – 06:00 PM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 1,000.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-success" style="font-size: 0.72rem; display: block;"><i class="bi bi-cash me-1"></i>Cash: ₹ 800.00 (admin)</span><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 100.00 (admin)</span><span class="text-warning-dark" style="font-size: 0.72rem; display: block; color: #b45309;"><i class="bi bi-bookmark-fill me-1"></i>Advance: ₹ 100.00 (admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=52" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=52&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #52? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=52" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=51'">
+                        <td class="text-muted">51</td>
+                        <td class="fw-semibold">Agrim Singla</td>
+                        <td class="text-nowrap">21 Oct</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">12:00 PM – 02:00 PM</span>
+                                <br><small class="text-muted">2 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 1,600.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 200.00 (System Admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=51" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=51&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #51? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=51" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=50'">
+                        <td class="text-muted">50</td>
+                        <td class="fw-semibold">dipak</td>
+                        <td class="text-nowrap">20 Oct</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">07:00 PM – 08:00 PM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 1,000.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 1,000.00 (System Admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=50" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=50&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #50? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=50" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=49'">
+                        <td class="text-muted">49</td>
+                        <td class="fw-semibold">Dipak patil</td>
+                        <td class="text-nowrap">20 Oct</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">11:00 AM – 12:00 PM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcgb">MCGB</span></td>
+                        <td class="fw-semibold">
+                            ₹ 1,000.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 1,000.00 (System Admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=49" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=49&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #49? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=49" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=48'">
+                        <td class="text-muted">48</td>
+                        <td class="fw-semibold">Dipak</td>
+                        <td class="text-nowrap">15 Oct</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">12:00 PM – 01:00 PM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 800.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-success" style="font-size: 0.72rem; display: block;"><i class="bi bi-cash me-1"></i>Cash: ₹ 600.00 (admin)</span><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 200.00 (System Admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=48" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=48&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #48? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=48" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=47'">
+                        <td class="text-muted">47</td>
+                        <td class="fw-semibold">ronn</td>
+                        <td class="text-nowrap">12 Oct</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">06:00 PM – 07:00 PM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 650.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-success" style="font-size: 0.72rem; display: block;"><i class="bi bi-cash me-1"></i>Cash: ₹ 650.00 (admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=47" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=47&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #47? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=47" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=46'">
+                        <td class="text-muted">46</td>
+                        <td class="fw-semibold">Dipak</td>
+                        <td class="text-nowrap">11 Oct</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">11:00 PM – 02:00 AM</span>
+                                <br><small class="text-muted">3 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcgb">MCGB</span></td>
+                        <td class="fw-semibold">
+                            ₹ 3,200.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-success" style="font-size: 0.72rem; display: block;"><i class="bi bi-cash me-1"></i>Cash: ₹ 300.00 (System Admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=46" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=46&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #46? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=46" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=45'">
+                        <td class="text-muted">45</td>
+                        <td class="fw-semibold">Dipak</td>
+                        <td class="text-nowrap">11 Oct</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">11:00 PM – 02:00 AM</span>
+                                <br><small class="text-muted">3 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcgb">MCGB</span></td>
+                        <td class="fw-semibold">
+                            ₹ 3,200.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 2,900.00 (System Admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=45" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=45&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #45? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=45" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=44'">
+                        <td class="text-muted">44</td>
+                        <td class="fw-semibold">shreejita</td>
+                        <td class="text-nowrap">01 Oct</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">06:00 PM – 08:00 PM</span>
+                                <br><small class="text-muted">2 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcgb">MCGB</span></td>
+                        <td class="fw-semibold">
+                            ₹ 1,600.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-success" style="font-size: 0.72rem; display: block;"><i class="bi bi-cash me-1"></i>Cash: ₹ 800.00 (Staff)</span><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 800.00 (admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=44" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=44&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #44? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=44" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=43'">
+                        <td class="text-muted">43</td>
+                        <td class="fw-semibold">Nishank Yadav</td>
+                        <td class="text-nowrap">25 Sep</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">02:00 PM – 03:00 PM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 1,000.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 1,000.00 (System Admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=43" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=43&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #43? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=43" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=42'">
+                        <td class="text-muted">42</td>
+                        <td class="fw-semibold">jitu bhai</td>
+                        <td class="text-nowrap">26 Aug</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">01:00 AM – 02:00 AM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 800.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-success" style="font-size: 0.72rem; display: block;"><i class="bi bi-cash me-1"></i>Cash: ₹ 400.00 (Partner)</span><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 400.00 (Staff)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=42" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=42&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #42? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=42" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row table-warning-light"
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=41'">
+                        <td class="text-muted">41</td>
+                        <td class="fw-semibold">raja</td>
+                        <td class="text-nowrap">29 Aug</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">12:30 PM – 01:30 PM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 960.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-success" style="font-size: 0.72rem; display: block;"><i class="bi bi-cash me-1"></i>Cash: ₹ 500.00 (Staff)</span><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 460.00 (Partner)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-pending">
+                                Pending                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=41" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=41&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #41? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=41" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row table-warning-light"
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=40'">
+                        <td class="text-muted">40</td>
+                        <td class="fw-semibold">vansh</td>
+                        <td class="text-nowrap">16 Aug</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">09:00 PM – 10:00 PM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 960.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-success" style="font-size: 0.72rem; display: block;"><i class="bi bi-cash me-1"></i>Cash: ₹ 500.00 (Staff)</span><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 460.00 (admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-pending">
+                                Pending                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=40" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=40&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #40? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=40" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row table-warning-light"
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=39'">
+                        <td class="text-muted">39</td>
+                        <td class="fw-semibold">Dipak patil</td>
+                        <td class="text-nowrap">10 Aug</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">05:00 PM – 06:00 PM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 800.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-success" style="font-size: 0.72rem; display: block;"><i class="bi bi-cash me-1"></i>Cash: ₹ 800.00 (admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-pending">
+                                Pending                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=39" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=39&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #39? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=39" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=38'">
+                        <td class="text-muted">38</td>
+                        <td class="fw-semibold">Ab</td>
+                        <td class="text-nowrap">09 Aug</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">02:00 AM – 04:00 AM</span>
+                                <br><small class="text-muted">2 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcgc">MCGC</span></td>
+                        <td class="fw-semibold">
+                            ₹ 2,400.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-success" style="font-size: 0.72rem; display: block;"><i class="bi bi-cash me-1"></i>Cash: ₹ 1,900.00 (Staff)</span><span class="text-warning-dark" style="font-size: 0.72rem; display: block; color: #b45309;"><i class="bi bi-bookmark-fill me-1"></i>Advance: ₹ 500.00 (admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=38" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=38&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #38? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=38" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=37'">
+                        <td class="text-muted">37</td>
+                        <td class="fw-semibold">chirag</td>
+                        <td class="text-nowrap">04 Aug</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">06:00 PM – 08:00 PM</span>
+                                <br><small class="text-muted">2 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 1,600.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 1,600.00 (Partner)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=37" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=37&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #37? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=37" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row "
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=36'">
+                        <td class="text-muted">36</td>
+                        <td class="fw-semibold">Utkarsh Soni</td>
+                        <td class="text-nowrap">30 Jul</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">03:00 AM – 04:00 AM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 1,000.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 1,000.00 (admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-approved">
+                                Approved                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=36" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=36&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #36? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=36" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row table-warning-light"
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=35'">
+                        <td class="text-muted">35</td>
+                        <td class="fw-semibold">Sirajbhai</td>
+                        <td class="text-nowrap">26 Jul</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">02:00 AM – 03:00 AM</span>
+                                <br><small class="text-muted">1 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 1,200.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 1,200.00 (admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-pending">
+                                Pending                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=35" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=35&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #35? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=35" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                        <tr class="payment-row table-warning-light"
+                        style="cursor:pointer;" onclick="window.location='payment_detail.php?id=34'">
+                        <td class="text-muted">34</td>
+                        <td class="fw-semibold">Shamin</td>
+                        <td class="text-nowrap">23 Jul</td>
+                        <td class="small text-nowrap">
+                                                            <span class="slot-badge">06:00 PM – 07:30 PM</span>
+                                <br><small class="text-muted">1.5 hrs</small>
+                                                    </td>
+                        <td><span class="badge-status badge-mcga">MCGA</span></td>
+                        <td class="fw-semibold">
+                            ₹ 1,200.00                            <div class="mt-1 border-top pt-1 text-muted" style="line-height: 1.25;"><span class="text-success" style="font-size: 0.72rem; display: block;"><i class="bi bi-cash me-1"></i>Cash: ₹ 600.00 (Staff)</span><span class="text-primary" style="font-size: 0.72rem; display: block;"><i class="bi bi-phone me-1"></i>Online: ₹ 600.00 (admin)</span></div>                        </td>
+                        <td>
+                            <span class="badge-status badge-approval-pending">
+                                Pending                            </span>
+                        </td>
+                        <td class="text-nowrap" onclick="event.stopPropagation();">
+                                                        <a href="payment_edit.php?id=34" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit">
+                                <i class="bi bi-pencil-square"></i>
+                            </a>
+                            <a href="payment_detail.php?id=34&action=delete&token=a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873"
+                               class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete"
+                               onclick="return confirm('Delete Payment #34? This cannot be undone.')">
+                                <i class="bi bi-trash"></i>
+                            </a>
+                                                        <a href="payment_detail.php?id=34" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Detail">
+                                <i class="bi bi-eye"></i>
+                            </a>
+                        </td>
+                    </tr>
+                                                </tbody>
+        </table>
+    </div>
+</div>
+
+    <div class="am-pagination-wrap">
+        <p class="am-pagination-info text-muted small mb-2 mb-md-0">
+            Showing 1–20 of 51 payments        </p>
+                <nav aria-label="Payments pagination">
+            <ul class="pagination pagination-sm am-pagination mb-0 justify-content-center">
+                <li class="page-item disabled">
+                    <a class="page-link" href="?holding_user=&page=0" aria-label="Previous">
+                        <i class="bi bi-chevron-left am-pagination__chev" aria-hidden="true"></i><span>Prev</span>
+                    </a>
+                </li>
+                                                    <li class="page-item active">
+                        <a class="page-link" href="?holding_user=&page=1">1</a>
+                    </li>
+                                    <li class="page-item ">
+                        <a class="page-link" href="?holding_user=&page=2">2</a>
+                    </li>
+                                    <li class="page-item ">
+                        <a class="page-link" href="?holding_user=&page=3">3</a>
+                    </li>
+                                                <li class="page-item ">
+                    <a class="page-link" href="?holding_user=&page=2" aria-label="Next">
+                        <span>Next</span><i class="bi bi-chevron-right am-pagination__chev" aria-hidden="true"></i>
+                    </a>
+                </li>
+            </ul>
+        </nav>
+            </div>
+    
+    </div><!-- /.content-area -->
+</div><!-- /.main-content -->
+</div><!-- /.am-app-shell -->
+</div><!-- /.am-pwa-root -->
+
+    <nav class="am-bottom-nav" aria-label="Mobile navigation">
+        <div class="am-bottom-nav__row">
+                        <a href="dashboard.php" class="am-nav-item">
+                <i class="bi bi-speedometer2"></i>
+                <span>Dashboard</span>
+            </a>
+                        <a href="booking_dashboard.php" class="am-nav-item">
+                <i class="bi bi-calendar-week"></i>
+                <span>Schedule</span>
+            </a>
+                        <a href="bookings.php" class="am-nav-item active">
+                <i class="bi bi-calendar2-week"></i>
+                <span>Bookings</span>
+            </a>
+                        <a href="reports.php" class="am-nav-item">
+                <i class="bi bi-bar-chart-line"></i>
+                <span>Reports</span>
+            </a>
+                    </div>
+    </nav>
+    
+<div class="am-get-app-sheet" id="amGetAppSheet" hidden>
+    <button type="button" class="am-get-app-sheet-backdrop" id="amGetAppSheetBackdrop" aria-label="Close"></button>
+    <div class="am-get-app-sheet-panel" role="dialog" aria-modal="true" aria-labelledby="amGetAppSheetTitle">
+        <div class="am-get-app-sheet-handle" aria-hidden="true"></div>
+        <h2 class="am-get-app-sheet-title" id="amGetAppSheetTitle">Get the app</h2>
+        <p class="am-get-app-sheet-lead" id="amGetAppSheetLead">Add to Home Screen for one-tap access.</p>
+        <ol class="am-get-app-sheet-steps" id="amGetAppSheetSteps"></ol>
+        <button type="button" class="am-get-app-sheet-done" id="amGetAppSheetDone">Got it</button>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script src="assets/js/admin-pwa-loading.js?v=1792517919"></script>
+<div class="modal fade" id="bookingReasonModal" tabindex="-1" aria-labelledby="bookingReasonModalTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow" style="border-radius:1rem;">
+            <form method="POST" action="booking_actions.php" id="bookingReasonForm">
+                <input type="hidden" name="csrf_token" value="a362c40651512333f416ee5a2bc75ca8f47a15117cede1133f7972d20a942873">
+                <input type="hidden" name="_action" id="bookingReasonAction" value="">
+                <input type="hidden" name="booking_id" id="bookingReasonId" value="">
+                <input type="hidden" name="return_to" id="bookingReasonReturn" value="">
+                <div class="modal-header border-0 pb-0">
+                    <h5 class="modal-title fw-bold" id="bookingReasonModalTitle">Confirm</h5>
+                    <button type="button" class="btn p-0 border-0 shadow-none d-inline-flex align-items-center justify-content-center rounded-circle"
+                            data-bs-dismiss="modal" aria-label="Close"
+                            style="width:2rem;height:2rem;background:#f1f5f9;color:#475569;font-size:1rem;">
+                        <i class="bi bi-x-lg"></i>
+                    </button>
+                </div>
+                <div class="modal-body pt-2">
+                    <p class="text-muted small mb-2" id="bookingReasonHelp">Please provide a reason. This is required.</p>
+                    <label for="bookingReasonText" class="form-label fw-semibold">Reason <span class="text-danger">*</span></label>
+                    <textarea class="form-control" id="bookingReasonText" name="reason" rows="3" required minlength="3"
+                              placeholder="e.g. Customer requested cancellation / Duplicate entry / Wrong slot"></textarea>
+                    <div class="form-text">Minimum 3 characters.</div>
+                </div>
+                <div class="modal-footer border-0 pt-0">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Back</button>
+                    <button type="submit" class="btn" id="bookingReasonSubmit">Submit</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+<script>
+(function () {
+    function openBookingReasonModal(opts) {
+        var action = opts.action || '';
+        var id = opts.bookingId || '';
+        var ret = opts.returnTo || (window.location.pathname.split('/').pop() + window.location.search);
+        var title = document.getElementById('bookingReasonModalTitle');
+        var help = document.getElementById('bookingReasonHelp');
+        var submit = document.getElementById('bookingReasonSubmit');
+        var text = document.getElementById('bookingReasonText');
+        var modalEl = document.getElementById('bookingReasonModal');
+        if (!modalEl || !title || !submit || !text) return;
+
+        document.getElementById('bookingReasonAction').value = action;
+        document.getElementById('bookingReasonId').value = id;
+        document.getElementById('bookingReasonReturn').value = ret;
+        text.value = '';
+
+        // Close open dropdowns
+        document.querySelectorAll('.dropdown-menu.show').forEach(function (menu) {
+            var toggle = menu.parentElement && menu.parentElement.querySelector('[data-bs-toggle="dropdown"]');
+            if (toggle && window.bootstrap && bootstrap.Dropdown) {
+                var d = bootstrap.Dropdown.getInstance(toggle);
+                if (d) d.hide();
+            } else {
+                menu.classList.remove('show');
+            }
+        });
+
+        // Hide other open modals (calendar / v2 info) then show reason modal
+        document.querySelectorAll('.modal.show').forEach(function (el) {
+            if (el.id === 'bookingReasonModal') return;
+            if (window.bootstrap && bootstrap.Modal) {
+                var inst = bootstrap.Modal.getInstance(el);
+                if (inst) inst.hide();
+            }
+        });
+
+        if (action === 'cancel_booking') {
+            title.textContent = 'Cancel Booking #' + id;
+            help.textContent = 'Tell us why this booking is being cancelled. Required for records.';
+            submit.className = 'btn btn-warning';
+            submit.textContent = 'Cancel Booking';
+        } else {
+            title.textContent = 'Delete Booking #' + id;
+            help.textContent = 'This permanently removes the booking. A copy is saved in the archive with your reason.';
+            submit.className = 'btn btn-danger';
+            submit.textContent = 'Delete Booking';
+        }
+
+        if (!window.bootstrap || !bootstrap.Modal) {
+            alert('Please refresh the page and try again.');
+            return;
+        }
+        var modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+        // Wait briefly so previous modal can finish hiding
+        setTimeout(function () {
+            modal.show();
+            setTimeout(function () { text.focus(); }, 250);
+        }, 150);
+    }
+
+    window.openBookingReasonModal = openBookingReasonModal;
+
+    // Capture phase is REQUIRED: bookings list uses onclick="event.stopPropagation()"
+    // on menu wrappers, which blocks bubble-phase document listeners.
+    document.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest('[data-booking-reason]') : null;
+        if (!btn) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openBookingReasonModal({
+            action: btn.getAttribute('data-booking-reason'),
+            bookingId: btn.getAttribute('data-booking-id'),
+            returnTo: btn.getAttribute('data-return-to') || (window.location.pathname.split('/').pop() + window.location.search)
+        });
+    }, true);
+})();
+</script>
+<script src="assets/js/mobile-cards.js?v=1792517920"></script>
+<script src="assets/js/admin-pwa-install.js?v=1792517919"></script>
+<script>
+function toggleSidebar() {
+    var sidebar = document.getElementById('sidebar');
+    var overlay = document.getElementById('sidebarOverlay');
+    var shell = document.querySelector('.am-app-shell');
+    if (!sidebar || !overlay) return;
+    var isOpen = sidebar.classList.contains('show');
+    if (isOpen) {
+        sidebar.classList.remove('show');
+        overlay.classList.remove('show');
+        document.body.classList.remove('sidebar-open');
+        document.documentElement.classList.remove('sidebar-open');
+        if (shell) { shell.style.overflow = ''; }
+    } else {
+        sidebar.classList.add('show');
+        overlay.classList.add('show');
+        document.body.classList.add('sidebar-open');
+        document.documentElement.classList.add('sidebar-open');
+        if (shell) { shell.style.overflow = 'hidden'; }
+    }
+}
+
+window.addEventListener('resize', function() {
+    if (window.innerWidth >= 992) {
+        var sidebar = document.getElementById('sidebar');
+        var overlay = document.getElementById('sidebarOverlay');
+        if (sidebar) sidebar.classList.remove('show');
+        if (overlay) overlay.classList.remove('show');
+        document.body.classList.remove('sidebar-open');
+        document.documentElement.classList.remove('sidebar-open');
+        var shell = document.querySelector('.am-app-shell');
+        if (shell) { shell.style.overflow = ''; }
+    }
+});
+
+// PWA: ensure overlay tap always closes (CSS height was broken before)
+(function () {
+    var overlay = document.getElementById('sidebarOverlay');
+    if (!overlay) return;
+    function onOutside(e) {
+        var sidebar = document.getElementById('sidebar');
+        if (!sidebar || !sidebar.classList.contains('show')) return;
+        if (e.target !== overlay) return;
+        e.preventDefault();
+        e.stopPropagation();
+        sidebar.classList.remove('show');
+        overlay.classList.remove('show');
+        document.body.classList.remove('sidebar-open');
+        document.documentElement.classList.remove('sidebar-open');
+        var shell = document.querySelector('.am-app-shell');
+        if (shell) { shell.style.overflow = ''; }
+    }
+    overlay.addEventListener('click', onOutside, true);
+    overlay.addEventListener('touchend', onOutside, { passive: false, capture: true });
+})();
+
+// =============================================
+// Amount field auto-zero fix
+// =============================================
+document.querySelectorAll('input[type="number"]').forEach(function(el) {
+    el.addEventListener('focus', function() {
+        if (this.value === '0' || this.value === '0.00' || this.value === '0.0') {
+            this.value = '';
+        }
+    });
+    el.addEventListener('blur', function() {
+        if (this.value === '' || this.value === null) {
+            // Leave empty — PHP treats as 0
+        }
+    });
+    // Prevent leading zero on typing
+    el.addEventListener('input', function() {
+        if (this.value.length > 1 && this.value[0] === '0' && this.value[1] !== '.') {
+            this.value = parseFloat(this.value) || '';
+        }
+    });
+});
+
+// =============================================
+// Notification Polling
+// =============================================
+var lastNotifCount = 12;
+var notifPollInterval = 60000;
+
+function fetchNotifications() {
+    fetch('../api/notifications.php')
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            updateNotifBadge(data.unread);
+            renderNotifList(data.notifications || []);
+
+            // Browser notification for new items
+            if (data.unread > lastNotifCount && data.notifications.length > 0) {
+                showBrowserNotification(data.notifications[0]);
+            }
+            lastNotifCount = data.unread;
+        })
+        .catch(function() {});
+}
+
+function updateNotifBadge(count) {
+    var badge = document.getElementById('notifBadge');
+    if (badge) {
+        badge.textContent = count;
+        badge.style.display = count > 0 ? '' : 'none';
+    }
+}
+
+function renderNotifList(items) {
+    var list = document.getElementById('notifList');
+    if (!list) return;
+
+    if (items.length === 0) {
+        list.innerHTML = '<div class="text-center text-muted py-3 small">No notifications</div>';
+        return;
+    }
+
+    var html = '';
+    items.forEach(function(n) {
+        var bgClass = n.is_read ? '' : 'bg-light';
+        html += '<a href="' + (n.link || '#') + '" class="dropdown-item d-flex gap-2 py-2 border-bottom ' + bgClass + '" onclick="markRead(' + n.id + ')">';
+        html += '<div class="flex-shrink-0"><i class="bi bi-bell-fill text-' + (n.is_read ? 'muted' : 'primary') + '" style="font-size:0.9rem;"></i></div>';
+        html += '<div class="flex-grow-1 overflow-hidden">';
+        html += '<div class="fw-semibold small" style="white-space:normal;">' + escapeHtml(n.title) + '</div>';
+        html += '<div class="text-muted small" style="white-space:normal;">' + escapeHtml(n.message) + '</div>';
+        html += '<div class="text-muted" style="font-size:0.65rem;">' + escapeHtml(n.ago) + '</div>';
+        html += '</div></a>';
+    });
+    list.innerHTML = html;
+}
+
+function markRead(id) {
+    fetch('../api/notifications.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'mark_read', id: id })
+    }).catch(function() {});
+}
+
+function markAllRead() {
+    fetch('../api/notifications.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'mark_all_read' })
+    }).then(function() {
+        updateNotifBadge(0);
+        fetchNotifications();
+    }).catch(function() {});
+}
+
+function showBrowserNotification(notif) {
+    if (!('Notification' in window)) return;
+    if (Notification.permission === 'granted') {
+        var n = new Notification(notif.title, {
+            body: notif.message,
+            icon: '../assets/icons/icon-192.png',
+            tag: 'mcg-notif-' + notif.id
+        });
+        n.onclick = function() {
+            window.focus();
+            if (notif.link) window.location.href = notif.link;
+            n.close();
+        };
+    } else if (Notification.permission !== 'denied') {
+        Notification.requestPermission();
+    }
+}
+
+function escapeHtml(str) {
+    var d = document.createElement('div');
+    d.textContent = str;
+    return d.innerHTML;
+}
+
+// Start polling
+fetchNotifications();
+setInterval(fetchNotifications, notifPollInterval);
+
+// Request notification permission on first interaction
+document.addEventListener('click', function requestNotifPerm() {
+    if ('Notification' in window && Notification.permission === 'default') {
+        Notification.requestPermission();
+    }
+    document.removeEventListener('click', requestNotifPerm);
+}, { once: true });
+
+// =============================================
+// PWA: Service Worker Registration
+// =============================================
+if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function() {
+        navigator.serviceWorker.register('service-worker.js')
+            .then(function(reg) {
+                console.log('SW registered:', reg.scope);
+            })
+            .catch(function(err) {
+                console.log('SW registration failed:', err);
+            });
+    });
+}
+
+// PWA install UI: admin-pwa-install.js (sidebar "Get the app")
+if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone) {
+    document.documentElement.classList.add('pwa-standalone');
+    document.body.classList.add('pwa-standalone');
+}
+
+// Force horizontal scroll on table-responsive (desktop); native cards on mobile list pages
+document.querySelectorAll('.table-responsive').forEach(function(el) {
+    var isNativeMobileList = window.matchMedia('(max-width: 991.98px)').matches &&
+        (document.body.classList.contains('page-bookings') ||
+         document.body.classList.contains('page-payments') ||
+         document.body.classList.contains('page-expenses'));
+    if (isNativeMobileList) {
+        el.style.overflowX = 'visible';
+        el.style.webkitOverflowScrolling = 'auto';
+    } else {
+        el.style.overflowX = 'auto';
+        el.style.webkitOverflowScrolling = 'touch';
+        el.addEventListener('touchstart', function(){}, {passive: true});
+    }
+});
+
+// Move all modals to <body> so they aren't trapped inside overflow/transition containers
+document.querySelectorAll('.modal').forEach(function(modal) {
+    document.body.appendChild(modal);
+});
+
+// =============================================
+// Auto-attribute tables for mobile card view & Actions dropdown
+// =============================================
+function initMobileTableLabels() {
+    document.querySelectorAll("table.data-table").forEach(function(table) {
+        var headers = Array.from(table.querySelectorAll("thead th")).map(function(th) {
+            return th.textContent.trim();
+        });
+        table.querySelectorAll("tbody tr").forEach(function(tr) {
+            tr.querySelectorAll("td").forEach(function(td, index) {
+                var header = headers[index];
+                if (header && header !== "Actions" && header !== "Action" && header !== "#" && header !== "ID") {
+                    td.setAttribute("data-label", header);
+                }
+            });
+        });
+    });
+    
+    // Skip list pages — use native mobile cards in PHP
+    if (!document.body.classList.contains('page-bookings') &&
+        !document.body.classList.contains('page-payments') &&
+        !document.body.classList.contains('page-expenses')) {
+        initMobileActionsDropdown();
+    }
+}
+
+function initMobileActionsDropdown() {
+    var isMobile = window.matchMedia('(max-width: 767.98px)').matches;
+    var isBookingPage = document.body.classList.contains('page-bookings');
+    var isCompactPage = document.body.classList.contains('page-payments') ||
+        document.body.classList.contains('page-expenses');
+
+    document.querySelectorAll("table.data-table tbody tr").forEach(function(tr) {
+        var actionsTd = tr.querySelector("td:last-child");
+        if (!actionsTd) return;
+
+        var existingWrapper = actionsTd.querySelector(".mobile-actions-wrapper");
+        var btns = Array.from(actionsTd.children).filter(function(el) {
+            return el.matches && el.matches("a, button");
+        });
+
+        if (!isMobile) {
+            if (existingWrapper) {
+                existingWrapper.remove();
+                actionsTd.classList.remove("has-mobile-actions");
+            }
+            return;
+        }
+
+        if (btns.length === 0) return;
+
+        if (existingWrapper) return;
+
+        function btnSortRank(btn) {
+            var icon = btn.querySelector("i");
+            var title = (btn.getAttribute("title") || btn.textContent || "").toLowerCase();
+            if (icon && icon.classList.contains("bi-eye")) return 0;
+            if (icon && icon.classList.contains("bi-pencil-square")) return 1;
+            if (icon && (icon.classList.contains("bi-currency-dollar") || icon.classList.contains("bi-cash-stack"))) return 2;
+            if (title.includes("pay") || title.includes("collect")) return 2;
+            if (icon && icon.classList.contains("bi-x-circle")) return 3;
+            if (title.includes("cancel")) return 3;
+            if (icon && icon.classList.contains("bi-trash")) return 4;
+            if (title.includes("delete")) return 4;
+            return 5;
+        }
+
+        function buildMenuItem(btn) {
+            var li = document.createElement("li");
+            var titleText = btn.getAttribute("title") || btn.textContent.trim() || "Action";
+            var icon = btn.querySelector("i");
+            var iconHtml = icon ? icon.outerHTML : '';
+            var bsToggle = btn.getAttribute("data-bs-toggle");
+            var bsTarget = btn.getAttribute("data-bs-target");
+
+            if (bsToggle === "modal" && bsTarget) {
+                var modalItem = document.createElement("button");
+                modalItem.type = "button";
+                modalItem.className = "dropdown-item d-flex align-items-center gap-2";
+                modalItem.setAttribute("data-bs-toggle", "modal");
+                modalItem.setAttribute("data-bs-target", bsTarget);
+                modalItem.innerHTML = iconHtml + ' <span class="fw-medium">' + titleText + '</span>';
+                li.appendChild(modalItem);
+                return li;
+            }
+
+            var item = document.createElement("a");
+            item.className = "dropdown-item d-flex align-items-center gap-2";
+            item.href = btn.getAttribute("href") || "#";
+            if (btn.getAttribute("onclick")) {
+                item.setAttribute("onclick", btn.getAttribute("onclick"));
+            }
+            item.innerHTML = iconHtml + ' <span class="fw-medium">' + titleText + '</span>';
+            if (btn.classList.contains("btn-outline-danger") || btn.classList.contains("btn-danger") ||
+                titleText.toLowerCase().includes("delete") || titleText.toLowerCase().includes("cancel")) {
+                item.classList.add("text-danger");
+            }
+            if (btn.classList.contains("btn-success") || titleText.toLowerCase().includes("pay")) {
+                item.classList.add("text-success");
+            }
+            li.appendChild(item);
+            return li;
+        }
+
+        var wrapper = document.createElement("div");
+        wrapper.className = "mobile-actions-wrapper mobile-actions-overflow";
+
+        var dropdownDiv = document.createElement("div");
+        dropdownDiv.className = "dropdown";
+
+        var dropdownBtn = document.createElement("button");
+        dropdownBtn.type = "button";
+        dropdownBtn.className = "btn mobile-overflow-trigger";
+        dropdownBtn.setAttribute("data-bs-toggle", "dropdown");
+        dropdownBtn.setAttribute("aria-expanded", "false");
+        dropdownBtn.setAttribute("aria-label", "More actions");
+        dropdownBtn.innerHTML = '<i class="bi bi-three-dots-vertical"></i>';
+
+        var dropdownMenu = document.createElement("ul");
+        dropdownMenu.className = "dropdown-menu dropdown-menu-end shadow-sm border-0";
+
+        var sortedBtns = btns.slice().sort(function(a, b) {
+            return btnSortRank(a) - btnSortRank(b);
+        });
+
+        if (isBookingPage) {
+            /* Bookings: single ⋮ menu with all actions */
+            sortedBtns.forEach(function(btn) {
+                dropdownMenu.appendChild(buildMenuItem(btn));
+            });
+        } else if (isCompactPage) {
+            /* Payments/Expenses: up to 2 visible + overflow for the rest */
+            var primaryBtns = sortedBtns.slice(0, 2);
+            var secondaryBtns = sortedBtns.slice(2);
+            wrapper.classList.remove("mobile-actions-overflow");
+
+            primaryBtns.forEach(function(btn) {
+                var clone = btn.cloneNode(true);
+                clone.style.display = "inline-flex";
+                wrapper.appendChild(clone);
+            });
+            secondaryBtns.forEach(function(btn) {
+                dropdownMenu.appendChild(buildMenuItem(btn));
+            });
+            if (secondaryBtns.length === 0) {
+                dropdownDiv = null;
+            }
+        } else {
+            /* Other tables: up to 2 visible + overflow for the rest */
+            var primaryBtns = sortedBtns.slice(0, 2);
+            var secondaryBtns = sortedBtns.slice(2);
+            wrapper.classList.remove("mobile-actions-overflow");
+
+            primaryBtns.forEach(function(btn) {
+                var clone = btn.cloneNode(true);
+                clone.style.display = "inline-flex";
+                wrapper.appendChild(clone);
+            });
+            secondaryBtns.forEach(function(btn) {
+                dropdownMenu.appendChild(buildMenuItem(btn));
+            });
+            if (secondaryBtns.length === 0) {
+                dropdownDiv = null;
+            }
+        }
+
+        if (dropdownDiv) {
+            dropdownDiv.appendChild(dropdownBtn);
+            if (dropdownMenu.children.length > 0) {
+                dropdownDiv.appendChild(dropdownMenu);
+            }
+            wrapper.appendChild(dropdownDiv);
+
+            dropdownBtn.addEventListener("click", function(e) {
+                e.stopPropagation();
+            });
+            wrapper.addEventListener("click", function(e) {
+                e.stopPropagation();
+            });
+        }
+
+        actionsTd.classList.add("has-mobile-actions");
+        actionsTd.appendChild(wrapper);
+    });
+}
+
+initMobileTableLabels();
+
+// Re-init actions on viewport resize (mobile ↔ desktop)
+window.addEventListener('resize', function() {
+    document.querySelectorAll('.mobile-actions-wrapper').forEach(function(w) { w.remove(); });
+    document.querySelectorAll('.has-mobile-actions').forEach(function(td) {
+        td.classList.remove('has-mobile-actions');
+    });
+    if (typeof initMobileAutoCards === 'function') initMobileAutoCards();
+    initMobileActionsDropdown();
+});
+
+// Observe dynamic table updates
+var tableObserver = new MutationObserver(function() {
+    initMobileTableLabels();
+});
+document.querySelectorAll("table.data-table").forEach(function(table) {
+    tableObserver.observe(table, { childList: true, subtree: true });
+});
+
+// =============================================
+// Transform simple empty states into premium SaaS empty states
+// =============================================
+function initPolishedEmptyStates() {
+    // 1. Table cell empty states
+    document.querySelectorAll("table.data-table tbody td[colspan]").forEach(function(td) {
+        var text = td.textContent.trim();
+        if (td.querySelector(".empty-state-container")) return;
+        
+        if (text.toLowerCase().includes("no ") || text.toLowerCase().includes("empty")) {
+            td.innerHTML = `
+                <div class="empty-state-container py-5 px-3 d-flex flex-column align-items-center justify-content-center text-center">
+                    <div class="mb-3 rounded-circle bg-light d-inline-flex align-items-center justify-content-center" style="width: 60px; height: 60px; border: 1px dashed #cbd5e1; color: var(--primary);">
+                        <i class="bi bi-inbox" style="font-size: 1.5rem;"></i>
+                    </div>
+                    <h6 class="fw-semibold text-dark mb-1" style="font-size: 0.95rem;">${text}</h6>
+                    <p class="text-muted small mb-0" style="max-width: 280px; font-size: 0.825rem;">Try adjusting your filters or filter presets to find the entries you are looking for.</p>
+                </div>
+            `;
+            td.style.background = "#ffffff";
+        }
+    });
+
+    // 2. Non-table block empty states (e.g. lists or logs empty blocks)
+    document.querySelectorAll(".text-muted.text-center, .text-muted.small.text-center").forEach(function(div) {
+        var text = div.textContent.trim();
+        if (div.querySelector(".empty-state-container")) return;
+        
+        if (text.toLowerCase().includes("no ") && text.length < 50 && !div.closest("td")) {
+            div.innerHTML = `
+                <div class="empty-state-container py-5 px-3 d-flex flex-column align-items-center justify-content-center text-center">
+                    <div class="mb-3 rounded-circle bg-light d-inline-flex align-items-center justify-content-center" style="width: 60px; height: 60px; border: 1px dashed #cbd5e1; color: var(--primary);">
+                        <i class="bi bi-inbox" style="font-size: 1.5rem;"></i>
+                    </div>
+                    <h6 class="fw-semibold text-dark mb-1" style="font-size: 0.95rem;">${text}</h6>
+                    <p class="text-muted small mb-0" style="max-width: 280px; font-size: 0.825rem;">No details are currently recorded for this item. Please check back later or add a new record.</p>
+                </div>
+            `;
+            div.className = ""; // remove standard text-muted
+        }
+    });
+}
+initPolishedEmptyStates();
+
+// Also run when observer triggers
+var emptyStateObserver = new MutationObserver(function() {
+    initPolishedEmptyStates();
+});
+var contentArea = document.querySelector(".content-area");
+if (contentArea) {
+    emptyStateObserver.observe(contentArea, { childList: true, subtree: true });
+}
+</script>
+
+<script>
+document.getElementById("presetSelect").addEventListener("change", function() {
+    var customDates = document.querySelectorAll(".custom-dates");
+    customDates.forEach(function(el) {
+        el.classList.toggle("d-none", this.value !== "custom");
+    }.bind(this));
+});
+</script></body>
+</html>

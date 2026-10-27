@@ -1,0 +1,36 @@
+### OBJECTIVE: Batch D (Ground Management, User Management, Partner Management, System Settings)
+Implement the React Light-Theme views and interactive forms for:
+1. Ground Management View (`ground_settings.php` & `ground_facilities.php`):
+   - Add / Edit / Toggle grounds (`MCGA - 7s Football`, `MCGB - 5s Football`, `MCGC - Box Cricket`).
+   - Fields: Ground Name, Code, Sport Type (Football, Cricket), Slot Duration (30m, 60m), Operating Hours (06:00 AM - 02:00 AM cross-midnight), Default Daytime Price, Prime Floodlight Price, Active status toggle.
+2. User & Staff Management View (`users.php`):
+   - Table of staff accounts: Name, Contact/Mobile, Role (Super Admin, Manager, Caretaker), Assigned Grounds, Status (Active/Suspended), and granular permissions (Check-In, Settle Balance, Approve Payments, View Finance).
+   - Add/Edit staff modal with permission checkboxes.
+3. Partner Management View (`partner_settings.php`):
+   - Table of equity partners: Name, Mobile, Email, Profit Share %, Status.
+   - Add/Edit partner modal with strict validation: Active partner shares MUST sum to 100%.
+4. System Settings View (`system_settings.php`):
+   - Turf Brand Name, Venue Address & Google Maps Embed URL, GSTIN number.
+   - Payment Config: UPI Merchant VPA (`8921075089@upi`), Linear Micro-Advance (`₹100/hr`), 5-Minute Hold TTL (`300s`).
+   - Late Match Escalation: Late Overdue Ladder timers (+5m call captain / +10m auto-release to waiting squads).
+   - Meta WhatsApp Cloud API credentials & Webhook verify token.
+
+DESIGN SYSTEM: 100% Light Theme.
+Page canvas: `bg-slate-50 text-slate-900`.
+Cards: `bg-white border border-slate-200 shadow-sm rounded-2xl text-slate-800`.
+Tables: `bg-white divide-y divide-slate-200` with `bg-slate-50 text-slate-600 font-bold text-[10px] uppercase`.
+Inputs/Selects: `bg-white border border-slate-300 text-slate-900 focus:ring-2 focus:ring-teal-500`.
+
+Output format:
+<file path="frontend/src/views/TurfBoxGroundSettingsView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxUsersView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxPartnerSettingsView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxSystemSettingsView.tsx">
+...
+</file>

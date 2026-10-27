@@ -28,6 +28,21 @@ import { CaretakerDeskView } from './views/CaretakerDeskView';
 import { ManagerConsoleView } from './views/ManagerConsoleView';
 import { OwnerDashboardView } from './views/OwnerDashboardView';
 import { PublicBookingPortalView } from './views/PublicBookingPortalView';
+import { TurfBoxPaymentsView } from './views/TurfBoxPaymentsView';
+import { TurfBoxOfflinePaymentView } from './views/TurfBoxOfflinePaymentView';
+import { TurfBoxMasterRegisterView } from './views/TurfBoxMasterRegisterView';
+import { TurfBoxCashHandoverView } from './views/TurfBoxCashHandoverView';
+import { TurfBoxExpensesView } from './views/TurfBoxExpensesView';
+import { TurfBoxPartnerProfitView } from './views/TurfBoxPartnerProfitView';
+import { TurfBoxReportsView } from './views/TurfBoxReportsView';
+import { TurfBoxBulkSlotView } from './views/TurfBoxBulkSlotView';
+import { TurfBoxCouponsView } from './views/TurfBoxCouponsView';
+import { TurfBoxGrowthInsightsView } from './views/TurfBoxGrowthInsightsView';
+import { TurfBoxWhatsAppHubView } from './views/TurfBoxWhatsAppHubView';
+import { TurfBoxGroundSettingsView } from './views/TurfBoxGroundSettingsView';
+import { TurfBoxUsersView } from './views/TurfBoxUsersView';
+import { TurfBoxPartnerSettingsView } from './views/TurfBoxPartnerSettingsView';
+import { TurfBoxSystemSettingsView } from './views/TurfBoxSystemSettingsView';
 
 const DEFAULT_TURF_ID = '11111111-2222-3333-4444-555555555555';
 
@@ -769,7 +784,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
           <button
             type="button"
             data-testid="role-tab-manager"
-            onClick={() => setActiveTab('bulk_rules')}
+            onClick={() => setActiveTab('vouchers')}
           >
             Manager Console
           </button>
@@ -819,18 +834,48 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
                 onReleaseNoShow={handleReleaseNoShow}
                 onCloseModals={() => setActiveModalSlot(null)}
               />
-            ) : activeTab === 'vouchers' || activeTab === 'bulk_rules' ? (
+            ) : activeTab === 'vouchers' ? (
               <ManagerConsoleView
                 slots={slots}
                 onBulkBlockSlots={handleBulkBlockSlots}
                 onTriggerFlashFill={handleTriggerFlashFill}
                 onUpdatePitchPricing={handleUpdatePitchPricing}
               />
-            ) : activeTab === 'finance' ||
-              activeTab === 'handover' ||
-              activeTab === 'owner' ? (
+            ) : activeTab === 'bulk_rules' ? (
+              <TurfBoxBulkSlotView />
+            ) : activeTab === 'coupons' ? (
+              <TurfBoxCouponsView />
+            ) : activeTab === 'payments' ? (
+              <TurfBoxPaymentsView
+                onOpenOfflinePaymentModal={() => setActiveTab('offline_payment')}
+              />
+            ) : activeTab === 'offline_payment' ? (
+              <TurfBoxOfflinePaymentView />
+            ) : activeTab === 'daily_register' ? (
+              <TurfBoxMasterRegisterView />
+            ) : activeTab === 'handover' ? (
+              <TurfBoxCashHandoverView />
+            ) : activeTab === 'expenses' || activeTab === 'finance' ? (
+              <TurfBoxExpensesView />
+            ) : activeTab === 'partner_profit' ? (
+              <TurfBoxPartnerProfitView />
+            ) : activeTab === 'reports' ? (
+              <TurfBoxReportsView />
+            ) : activeTab === 'growth' ? (
+              <TurfBoxGrowthInsightsView />
+            ) : activeTab === 'whatsapp_hub' ? (
+              <TurfBoxWhatsAppHubView />
+            ) : activeTab === 'grounds' ? (
+              <TurfBoxGroundSettingsView />
+            ) : activeTab === 'users' ? (
+              <TurfBoxUsersView />
+            ) : activeTab === 'partners' ? (
+              <TurfBoxPartnerSettingsView />
+            ) : activeTab === 'settings' ? (
+              <TurfBoxSystemSettingsView />
+            ) : activeTab === 'owner' ? (
               <OwnerDashboardView slots={slots} turfId={DEFAULT_TURF_ID} />
-            ) : activeTab === 'dashboard' || activeTab === 'partner_profit' ? (
+            ) : activeTab === 'dashboard' ? (
               <TurfBoxDashboardView
                 snapshot={financialSnapshot}
                 onOpenNewBooking={() => {

@@ -1,0 +1,39 @@
+### OBJECTIVE: Batch B (Cash Handover, Expenses, Partner Profit, Reports)
+Implement the backend endpoints and React Light-Theme views for:
+1. Cash Handover View (`cash_handover.php`):
+   - Live "Who's Holding Money" cards showing physical cash held by each staff/caretaker/manager.
+   - Handover Request creation form (From Staff, To Partner/Owner, Amount, Notes).
+   - 1-click Approve / Reject action buttons that update balances atomically.
+2. Expenses View (`expenses.php` & `expense_add.php`):
+   - Table of expenses: Title, Category (Electricity/Floodlights, Turf Maintenance, Staff Salary, Equipment, Drinking Water, Misc), Amount, Date, Paid By, Payment Mode (Cash/Online), Approval Status.
+   - Filter by category & date.
+   - Add Expense creation form & modal.
+3. Partner Profit View (`partner_profit.php`):
+   - Financial breakdown: Total Approved Revenue - Total Approved Expenses - PitchBox Platform Fee (₹20/hr capped at ₹2,999) = Net Distributable Profit.
+   - Dynamic table showing each Partner, Share %, Revenue Share, Expense Share, and Net Distributable Profit with current holding cash offset.
+4. Reports View (`reports.php`):
+   - Date-range analytics: Ground-wise Revenue breakdown (MCGA, MCGB, MCGC), Cash vs Online split, Staff collection performance table.
+   - 1-click Export CSV download.
+
+DESIGN SYSTEM: 100% Light Theme.
+Page canvas: `bg-slate-50 text-slate-900`.
+Cards: `bg-white border border-slate-200 shadow-sm rounded-2xl text-slate-800`.
+Tables: `bg-white divide-y divide-slate-200` with `bg-slate-50 text-slate-600 font-bold text-[10px] uppercase`.
+Inputs/Selects: `bg-white border border-slate-300 text-slate-900 focus:ring-2 focus:ring-teal-500`.
+
+Output format:
+<file path="backend/app/api/v1/admin.py">
+... updated admin router with cash handover, expense approval, partner profit and reports endpoints ...
+</file>
+<file path="frontend/src/views/TurfBoxCashHandoverView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxExpensesView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxPartnerProfitView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxReportsView.tsx">
+...
+</file>
