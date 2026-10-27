@@ -326,6 +326,7 @@ async def get_ledger_summary(
 
 
 @router.get("/financial-snapshot", response_model=FinancialSnapshotResponse)
+@router.get("/dashboard-snapshot", response_model=FinancialSnapshotResponse)
 async def get_financial_snapshot(
     turf_id: uuid.UUID = Query(..., description="Target Turf UUID"),
     month: Optional[int] = Query(default=None, ge=1, le=12, description="Target month (1-12)"),
@@ -385,10 +386,8 @@ async def get_financial_snapshot(
             pending_approval += 1
 
         # Calculate collected amounts from this booking
-        booking_collected = adv + (due if is_settled or mode in ("CASH", "UPI_SOUNDBOX") and due == 0 else 0.0)
         if is_settled:
             settled_val = float(getattr(b, "settled_amount", None) or due)
-            booking_collected = adv + settled_val
             if mode == "CASH":
                 cash_collected += settled_val
                 online_booking_collected += adv

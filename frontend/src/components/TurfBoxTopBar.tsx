@@ -7,6 +7,7 @@ import {
   WifiOff,
   RefreshCw,
   ChevronDown,
+  Plus,
 } from 'lucide-react';
 import { NavigationTab } from '../types/turfbox';
 
@@ -35,13 +36,13 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
     { id: 'dashboard', label: 'Dashboard' },
     { id: 'calendar', label: 'Schedule' },
     { id: 'bookings', label: 'Bookings' },
-    { id: 'finance', label: 'Reports' },
+    { id: 'owner', label: 'Reports' },
   ];
 
   return (
     <header
       data-testid="turfbox-topbar"
-      className="sticky top-0 z-30 bg-[#0B1120]/95 backdrop-blur border-b border-[#1E293B] px-4 py-2.5"
+      className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-2.5 shadow-sm"
     >
       <div className="flex items-center justify-between gap-3">
         {/* Left: Mobile Menu + Top Navigation Pill Tabs */}
@@ -50,7 +51,7 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
             type="button"
             onClick={onToggleMobileMenu}
             aria-label="Open navigation menu"
-            className="lg:hidden p-2 rounded-xl bg-[#0F172A] border border-[#1E293B] text-slate-300 hover:text-white"
+            className="lg:hidden p-2 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 hover:text-slate-900"
           >
             <Menu className="w-5 h-5" />
           </button>
@@ -58,20 +59,22 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
           <div
             role="navigation"
             aria-label="Top Bar Views"
-            className="flex items-center gap-1 bg-[#0F172A] p-1 rounded-xl border border-[#1E293B]"
+            className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200"
           >
             {topPills.map((pill) => {
-              const active = activeTab === pill.id;
+              const active =
+                activeTab === pill.id ||
+                (pill.id === 'owner' && activeTab === 'finance');
               return (
                 <button
                   key={pill.id}
                   type="button"
-                  data-testid={`topbar-pill-${pill.id}`}
+                  data-testid={`topbar-pill-${pill.id === 'owner' ? 'finance' : pill.id}`}
                   onClick={() => onSelectTab(pill.id)}
                   className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all ${
                     active
-                      ? 'bg-[#0D9488] text-white shadow'
-                      : 'text-slate-300 hover:text-white hover:bg-[#1E293B]/60'
+                      ? 'bg-gradient-to-r from-teal-600 to-emerald-600 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
                   }`}
                 >
                   {pill.label}
@@ -87,13 +90,14 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
             type="button"
             onClick={onToggleNewBookingDrawer}
             data-testid="topbar-new-booking-btn"
-            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-extrabold transition shadow-sm"
+            className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white text-xs font-extrabold transition shadow-sm"
           >
-            + New Booking
+            <Plus className="w-3.5 h-3.5" />
+            <span>New Booking</span>
           </button>
 
-          <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0F172A] border border-[#1E293B] text-xs font-semibold text-slate-300">
-            <CalendarIcon className="w-3.5 h-3.5 text-[#14B8A6]" />
+          <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700">
+            <CalendarIcon className="w-3.5 h-3.5 text-teal-600" />
             <span>27 Oct 2026, Tuesday</span>
           </div>
 
@@ -102,7 +106,7 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
               type="button"
               onClick={onSyncOffline}
               data-testid="offline-queue-badge"
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500 text-black font-extrabold text-xs"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500 text-white font-extrabold text-xs shadow-sm"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Queue: {pendingOfflineCount}</span>
@@ -113,20 +117,20 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
             data-testid="network-status-pill"
             className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-mono text-[11px] font-bold border ${
               isOnline
-                ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/50'
-                : 'bg-rose-950/80 text-rose-200 border-rose-500/50'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-rose-50 text-rose-700 border-rose-200'
             }`}
           >
             {isOnline ? (
               <>
-                <Wifi className="w-3.5 h-3.5 text-emerald-400" />
+                <Wifi className="w-3.5 h-3.5 text-emerald-600" />
                 <span className="hidden sm:inline">
                   {isConnected ? 'WS LIVE' : '4G ONLINE'}
                 </span>
               </>
             ) : (
               <>
-                <WifiOff className="w-3.5 h-3.5 text-rose-400" />
+                <WifiOff className="w-3.5 h-3.5 text-rose-600" />
                 <span>OFFLINE</span>
               </>
             )}
@@ -135,16 +139,16 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
           <button
             type="button"
             aria-label="Notifications"
-            className="relative p-2 rounded-xl bg-[#0F172A] border border-[#1E293B] text-slate-300 hover:text-white"
+            className="relative p-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-600 hover:text-slate-900"
           >
             <Bell className="w-4 h-4" />
-            <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-[#0D9488] text-[10px] font-mono font-extrabold text-white">
+            <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-teal-600 text-[10px] font-mono font-extrabold text-white">
               12
             </span>
           </button>
 
-          <div className="hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-[#0F172A] border border-[#1E293B] text-xs font-bold text-white">
-            <span className="w-2 h-2 rounded-full bg-[#10B981]" />
+          <div className="hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800">
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
             <span>admin</span>
             <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
           </div>

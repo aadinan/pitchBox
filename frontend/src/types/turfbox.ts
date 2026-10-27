@@ -12,11 +12,13 @@ export type NavigationTab =
   | 'dashboard'
   | 'calendar'
   | 'bookings'
+  | 'pos'
   | 'finance'
   | 'handover'
   | 'vouchers'
   | 'bulk_rules'
-  | 'partner_profit';
+  | 'partner_profit'
+  | 'owner';
 
 export interface BookingRecord {
   booking_id: string;
@@ -25,6 +27,8 @@ export interface BookingRecord {
   customer_phone: string;
   date: string;
   slot_label: string;
+  start_time?: string;
+  end_time?: string;
   duration_hours: number;
   ground_id: GroundTab;
   pitch_type: PitchType;
@@ -34,6 +38,7 @@ export interface BookingRecord {
   payment_status: PaymentStatus;
   status: BookingRecordStatus;
   notes?: string;
+  voucher_code?: string;
 }
 
 export interface GroundRevenueBreakdown {
@@ -48,6 +53,21 @@ export interface StaffHoldingBalance {
   role: string;
   cash_in_hand: number;
   pending_handover: number;
+}
+
+export interface ExpenseRecord {
+  expense_id: string;
+  category: string;
+  amount: number;
+  payment_mode: 'CASH' | 'ONLINE';
+  notes: string;
+  created_at: string;
+}
+
+export interface PartnerSplitRecord {
+  partner_name: string;
+  share_pct: number;
+  payout_amount: number;
 }
 
 export interface FinancialSnapshot {

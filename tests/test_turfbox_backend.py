@@ -252,3 +252,79 @@ async def test_financial_snapshot_8_metrics(client: AsyncClient, db_session: Asy
     assert snap["revenue_by_ground"]["MCGA"] == 1000.0
     assert snap["revenue_by_ground"]["MCGB"] == 800.0
     assert snap["cash_vs_online"] == {"cash": 1000.0, "online": 200.0}
+
+    # Verify alias /api/v1/admin/dashboard-snapshot
+    alias_resp = await client.get(
+        "/api/v1/admin/dashboard-snapshot",
+        params={"turf_id": str(turf_id), "month": now.month, "year": now.year},
+    )
+    assert alias_resp.status_code == 200
+    assert alias_resp.json() == snap
+
+
+@pytest.mark.asyncio
+async def test_pay_cancel_and_delete_booking_actions(client: AsyncClient, db_session: AsyncSession):
+    """Tests POST /pay, POST /cancel, and DELETE /bookings/{id} CRM actions."""
+    turf_id = uuid.uuid4()
+    turf = Turf(id=turf_id, name="Action Arena", phone="919876543210")
+    pitch = Pitch(
+        id=coerce_uuid(f"{turf_id}-MCGA"),
+        turf_id=turf_id,
+        name="MCGA",
+        sport="football",
+        pitch_type="7s",
+    )
+    db_session.add_all([turf, pitch])
+    await db_session.commit()
+
+    future_start = datetime.now(timezone.utc) + timedelta(hours=6)
+
+    # 1. Create booking to pay due balance
+    create_resp1 = await client.post(
+        "/api/v1/crm/bookings",
+        json={
+            "turf_id": str(turf_id),
+            "ground_id": "MCGA",
+            "customer_name": "Pay Squad",
+            "customer_phone": "9111222333",
+            "start_time": future_start.isoformat(),
+            "end_time": (future_start + timedelta(hours=1)).isoformat(),
+            "price_per_hour": 800.0,
+            "advance_paid": 200.0,
+        },
+    )
+    b1_id = create_resp1.json()["booking_id"]
+
+    pay_resp = await client.post(
+        f"/api/v1/crm/bookings/{b1_id}/pay",
+        json={"payment_mode": "UPI_SOUNDBOX", "settled_amount": 600.0},
+    )
+    assert pay_resp.status_code == 200
+    assert pay_resp.json()["payment_status"] == "Fully Paid"
+
+    # 2. Create booking >4h ahead and cancel (Golden Pass)
+    create_resp2 = await client.post(
+        "/api/v1/crm/bookings",
+        json={
+            "turf_id": str(turf_id),
+            "ground_id": "MCGA",
+            "customer_name": "Cancel Squad",
+            "customer_phone": "9444555666",
+            "start_time": (future_start + timedelta(hours=2)).isoformat(),
+            "end_time": (future_start + timedelta(hours=3)).isoformat(),
+            "price_per_hour": 800.0,
+            "advance_paid": 200.0,
+        },
+    )
+    b2_id = create_resp2.json()["booking_id"]
+
+    cancel_resp = await client.post(f"/api/v1/crm/bookings/{b2_id}/cancel")
+    assert cancel_resp.status_code == 200
+    cancel_data = cancel_resp.json()
+    assert cancel_data["tier"] in ("1", "2", "3", "GOLDEN_PASS")
+    assert cancel_data["status"] == "cancelled"
+
+    # 3. Delete booking
+    del_resp = await client.delete(f"/api/v1/crm/bookings/{b2_id}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["status"] == "deleted"

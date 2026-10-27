@@ -1,5 +1,5 @@
 """
-Unpacks files from Argon's output using === FILE: <path> === delimiters.
+Unpacks files from Argon's output using === FILE: <path> === delimiters or <file path="...">...</file> XML tags.
 """
 
 import re
@@ -15,15 +15,23 @@ def unpack_output(file_path: str):
 
     content = p.read_text(encoding="utf-8")
     
-    # Pattern to match === FILE: <path> ===\n<content>\n=== END FILE ===
+    # 1. Try === FILE: <path> ===\n<content>\n=== END FILE ===
     pattern = re.compile(
         r"===\s*FILE:\s*([^\s\n\r]+)\s*===\r?\n(.*?)\r?\n===\s*END FILE\s*===",
         re.DOTALL
     )
-
     matches = pattern.findall(content)
+
+    # 2. Try XML style <file path="...">...</file>
     if not matches:
-        # Fallback to alternate matching if END FILE wasn't used strictly
+        pattern_xml = re.compile(
+            r'<file\s+path=["\']([^"\']+)["\']>\r?\n(.*?)\r?\n</file>',
+            re.DOTALL
+        )
+        matches = pattern_xml.findall(content)
+
+    # 3. Fallback to alternate matching if END FILE wasn't used strictly
+    if not matches:
         pattern_fallback = re.compile(
             r"===\s*FILE:\s*([^\s\n\r]+)\s*===\r?\n(.*?)(?====\s*FILE:|\Z)",
             re.DOTALL
@@ -50,5 +58,8 @@ def unpack_output(file_path: str):
 
 
 if __name__ == "__main__":
-    src = sys.argv[1] if len(sys.argv) > 1 else "scripts/argon_pwa_output.txt"
-    unpack_output(src)
+    if len(sys.argv) < 2:
+        print("Usage: python unpack_argon.py <path_to_argon_output.txt>")
+        sys.exit(1)
+
+    unpack_output(sys.argv[1])

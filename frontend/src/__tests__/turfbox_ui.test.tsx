@@ -8,7 +8,7 @@ import { TurfBoxDashboardView } from '../views/TurfBoxDashboardView';
 import { BookingRecord, FinancialSnapshot } from '../types/turfbox';
 
 describe('TurfBox SaaS UI Overhaul Suite', () => {
-  it('TurfBoxSidebar renders navigation sections and links cleanly', () => {
+  it('TurfBoxSidebar renders unified navigation sections and links cleanly', () => {
     const onSelectTab = vi.fn();
     render(
       <TurfBoxSidebar
@@ -23,14 +23,16 @@ describe('TurfBox SaaS UI Overhaul Suite', () => {
     expect(screen.getByTestId('sidebar-link-dashboard')).toBeInTheDocument();
     expect(screen.getByTestId('sidebar-link-calendar')).toBeInTheDocument();
     expect(screen.getByTestId('sidebar-link-bookings')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-link-pos')).toBeInTheDocument();
     expect(screen.getByTestId('sidebar-link-finance')).toBeInTheDocument();
     expect(screen.getByTestId('sidebar-link-handover')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-link-owner')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('sidebar-link-bookings'));
     expect(onSelectTab).toHaveBeenCalledWith('bookings');
   });
 
-  it('TurfBoxCalendarView renders ground tabs (MCGA, MCGB, MCGC) and day-parts', () => {
+  it('TurfBoxCalendarView renders ground tabs (MCGA, MCGB, MCGC) and populates slot on click', () => {
     const onSelectGround = vi.fn();
     const onSelectSlot = vi.fn();
 
@@ -54,6 +56,9 @@ describe('TurfBox SaaS UI Overhaul Suite', () => {
 
     fireEvent.click(screen.getByTestId('ground-tab-MCGB'));
     expect(onSelectGround).toHaveBeenCalledWith('MCGB');
+
+    fireEvent.click(screen.getByTestId('calendar-slot-MCGA-1900'));
+    expect(onSelectSlot).toHaveBeenCalled();
   });
 
   it('NewBookingPanel auto-calculates total amount and due balance accurately', () => {
@@ -84,7 +89,7 @@ describe('TurfBox SaaS UI Overhaul Suite', () => {
     expect(screen.getByTestId('nb-due-balance')).toHaveTextContent('₹500');
   });
 
-  it('TurfBoxBookingListView renders bookings table and triggers $ PAY action', () => {
+  it('TurfBoxBookingListView wires up View Match Pass, Cancel, Delete, and $ PAY actions', () => {
     const sampleBookings: BookingRecord[] = [
       {
         booking_id: 'b-test-1',
@@ -105,22 +110,33 @@ describe('TurfBox SaaS UI Overhaul Suite', () => {
     ];
 
     const onPayBooking = vi.fn();
+    const onCancelBooking = vi.fn();
+    const onDeleteBooking = vi.fn();
+
     render(
       <TurfBoxBookingListView
         bookings={sampleBookings}
         onOpenNewBooking={() => {}}
         onPayBooking={onPayBooking}
-        onCancelBooking={() => {}}
+        onCancelBooking={onCancelBooking}
+        onDeleteBooking={onDeleteBooking}
       />
     );
 
     expect(screen.getByText('Aarav Captains')).toBeInTheDocument();
+
+    // 1. View Match Pass Modal
+    fireEvent.click(screen.getByTestId('view-booking-b-test-1'));
+    expect(screen.getByTestId('match-pass-modal')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('close-match-pass-modal'));
+
+    // 2. Pay Action
     const payButton = screen.getByTestId('pay-booking-b-test-1');
     fireEvent.click(payButton);
     expect(onPayBooking).toHaveBeenCalledWith(sampleBookings[0]);
   });
 
-  it('TurfBoxDashboardView renders all 8 financial snapshot KPI cards', () => {
+  it('TurfBoxDashboardView renders all 8 financial snapshot KPI cards and opens Expense/Partner modals', () => {
     const mockSnapshot: FinancialSnapshot = {
       revenue_approved: 50000,
       cash_collected: 20000,
@@ -168,5 +184,8 @@ describe('TurfBox SaaS UI Overhaul Suite', () => {
     expect(screen.getByTestId('kpi-card-total_expenses')).toBeInTheDocument();
     expect(screen.getByTestId('kpi-card-net_revenue')).toBeInTheDocument();
     expect(screen.getByTestId('kpi-card-current_holding_cash')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('action-add-expense'));
+    expect(screen.getByTestId('add-expense-modal')).toBeInTheDocument();
   });
 });

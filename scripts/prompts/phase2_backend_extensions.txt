@@ -1,0 +1,34 @@
+### OBJECTIVE
+You are the Principal Backend Engineer for PitchBox.
+Implement the missing endpoints in `backend/app/api/v1/caretaker.py` and `backend/app/api/v1/admin.py`:
+1. `POST /api/v1/crm/bookings/{booking_id}/cancel`:
+   - Runs `execute_tiered_cancellation(session, b_uuid)`.
+   - Handles demo/mock booking IDs gracefully.
+   - Updates `_BOOKING_EXT_METADATA`.
+   - Emits WebSocket event `BOOKING_CANCELLED`.
+   - Returns typed response with `status`, `booking_id`, `tier`, `voucher_code`, `voucher_amount`, `owner_credited`, `platform_retained`, `message`.
+2. `DELETE /api/v1/crm/bookings/{booking_id}`:
+   - Sets slot status to AVAILABLE (`SlotStatus.AVAILABLE.value`), clears `locked_by_user_id` and `hold_expires_at`.
+   - Sets booking checkin_status to CANCELLED.
+   - Updates `_BOOKING_EXT_METADATA`.
+   - Emits WebSocket event `BOOKING_DELETED`.
+   - Returns `{"status": "deleted", "booking_id": booking_id}`.
+3. `POST /api/v1/crm/bookings/{booking_id}/pay`:
+   - Accepts payload with `payment_mode` ("UPI_SOUNDBOX" or "CASH") and `settled_amount` (float).
+   - Calls `caretaker_settle_match(session, b_uuid, payment_mode, settled_amount)`.
+   - Updates `_BOOKING_EXT_METADATA` (`due_balance=0`, `payment_status="Fully Paid"`, `status="Completed"`).
+   - Emits WebSocket event `SLOT_COMPLETED`.
+   - Returns `{"status": "completed", "booking_ref": booking.booking_ref}`.
+4. `GET /api/v1/admin/dashboard-snapshot`:
+   - Route alias to `get_financial_snapshot` returning the exact same `FinancialSnapshotResponse`.
+
+Format the output strictly using XML file wrappers:
+<file path="backend/app/api/v1/caretaker.py">
+... full updated code ...
+</file>
+<file path="backend/app/api/v1/admin.py">
+... full updated code ...
+</file>
+<file path="tests/test_turfbox_backend.py">
+... updated tests including cancel, delete, and pay tests ...
+</file>

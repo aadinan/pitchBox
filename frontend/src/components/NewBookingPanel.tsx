@@ -43,7 +43,7 @@ function computeDurationHours(start: string, end: string): number {
   if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
     return 1;
   }
-  return Math.max(0.5, (endIdx - startIdx) * 0.5);
+  return Math.max(1, (endIdx - startIdx) * 0.5);
 }
 
 export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
@@ -126,19 +126,19 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
       data-testid="new-booking-panel"
       className={`${
         isOpenMobile
-          ? 'fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 lg:static lg:bg-transparent lg:p-0 lg:block'
+          ? 'fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 lg:static lg:bg-transparent lg:p-0 lg:block'
           : 'hidden xl:block'
       } w-full xl:w-80 shrink-0`}
     >
-      <div className="w-full max-w-md xl:max-w-none rounded-2xl bg-[#0B1120] border border-[#1E293B] overflow-hidden shadow-xl">
-        {/* Dark Emerald/Teal Header */}
-        <div className="bg-gradient-to-r from-[#0F766E] to-[#0D9488] px-4 py-3.5 flex items-center justify-between">
+      <div className="w-full max-w-md xl:max-w-none rounded-2xl bg-white border border-slate-200 overflow-hidden shadow-sm">
+        {/* Royal Emerald/Indigo Accent Header */}
+        <div className="bg-gradient-to-r from-teal-600 via-emerald-600 to-indigo-700 px-4 py-3.5 flex items-center justify-between">
           <div className="flex items-center gap-2 text-white">
             <CalendarPlus className="w-4 h-4" />
             <h3 className="text-sm font-extrabold tracking-tight">+ New Booking</h3>
           </div>
           <div className="flex items-center gap-2">
-            <span className="px-2 py-0.5 rounded bg-black/25 text-[10px] font-mono font-bold text-emerald-200">
+            <span className="px-2 py-0.5 rounded-md bg-white/20 text-[10px] font-mono font-bold text-white">
               {selectedGround}
             </span>
             {onCloseMobile && (
@@ -159,7 +159,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
           <div>
             <label
               htmlFor="nb-customer"
-              className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1"
+              className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-600 mb-1"
             >
               CUSTOMER *
             </label>
@@ -170,7 +170,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
               placeholder="Full Name"
               value={customerName}
               onChange={(e) => setCustomerName(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-[#0F172A] border border-[#1E293B] text-xs font-semibold text-white placeholder-slate-500 focus:border-[#0D9488] focus:outline-none"
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-900 placeholder-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none"
             />
           </div>
 
@@ -178,7 +178,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
           <div>
             <label
               htmlFor="nb-mobile"
-              className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1"
+              className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-600 mb-1"
             >
               MOBILE *
             </label>
@@ -189,7 +189,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
               placeholder="9876543210"
               value={customerPhone}
               onChange={(e) => setCustomerPhone(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-[#0F172A] border border-[#1E293B] text-xs font-mono font-semibold text-white placeholder-slate-500 focus:border-[#0D9488] focus:outline-none"
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono font-semibold text-slate-900 placeholder-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none"
             />
           </div>
 
@@ -198,7 +198,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
             <div>
               <label
                 htmlFor="nb-start"
-                className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1"
+                className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-600 mb-1"
               >
                 START
               </label>
@@ -207,7 +207,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
                 data-testid="nb-start-select"
                 value={startTime}
                 onChange={(e) => setStartTime(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#0F172A] border border-[#1E293B] text-xs font-semibold text-white focus:border-[#0D9488] focus:outline-none"
+                className="w-full px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
               >
                 {TIME_OPTIONS.map((t) => (
                   <option key={t} value={t}>
@@ -219,7 +219,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
             <div>
               <label
                 htmlFor="nb-end"
-                className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1"
+                className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-600 mb-1"
               >
                 END
               </label>
@@ -228,7 +228,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
                 data-testid="nb-end-select"
                 value={endTime}
                 onChange={(e) => setEndTime(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#0F172A] border border-[#1E293B] text-xs font-semibold text-white focus:border-[#0D9488] focus:outline-none"
+                className="w-full px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
               >
                 {TIME_OPTIONS.map((t) => (
                   <option key={t} value={t}>
@@ -244,7 +244,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
             <div>
               <label
                 htmlFor="nb-price"
-                className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1"
+                className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-600 mb-1"
               >
                 PRICE/H
               </label>
@@ -255,14 +255,14 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
                 min={0}
                 value={pricePerHour}
                 onChange={(e) => setPricePerHour(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#0F172A] border border-[#1E293B] text-xs font-mono font-bold text-white focus:border-[#0D9488] focus:outline-none"
+                className="w-full px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono font-bold text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
               />
             </div>
 
             <div>
               <label
                 htmlFor="nb-disc"
-                className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1"
+                className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-600 mb-1"
               >
                 DISC.
               </label>
@@ -273,14 +273,14 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
                 min={0}
                 value={discount}
                 onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#0F172A] border border-[#1E293B] text-xs font-mono font-bold text-amber-400 focus:border-[#0D9488] focus:outline-none"
+                className="w-full px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono font-bold text-amber-600 focus:border-teal-600 focus:bg-white focus:outline-none"
               />
             </div>
 
             <div>
               <label
                 htmlFor="nb-adv"
-                className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1"
+                className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-600 mb-1"
               >
                 ADV.
               </label>
@@ -291,27 +291,27 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
                 min={0}
                 value={advancePaid}
                 onChange={(e) => setAdvancePaid(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2.5 py-2 rounded-xl bg-[#0F172A] border border-[#1E293B] text-xs font-mono font-bold text-emerald-400 focus:border-[#0D9488] focus:outline-none"
+                className="w-full px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono font-bold text-emerald-600 focus:border-teal-600 focus:bg-white focus:outline-none"
               />
             </div>
           </div>
 
           {/* Calculated Totals Box */}
-          <div className="p-3 rounded-xl bg-[#0F172A] border border-[#1E293B] space-y-1.5">
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-slate-400 uppercase">TOTAL AMOUNT:</span>
+              <span className="font-bold text-slate-500 uppercase">TOTAL AMOUNT:</span>
               <span
                 data-testid="nb-total-amount"
-                className="font-mono font-extrabold text-sm text-white"
+                className="font-mono font-extrabold text-sm text-slate-900"
               >
                 ₹{totalAmount}
               </span>
             </div>
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-slate-400 uppercase">DUE BALANCE:</span>
+              <span className="font-bold text-slate-500 uppercase">DUE BALANCE:</span>
               <span
                 data-testid="nb-due-balance"
-                className="font-mono font-extrabold text-sm text-[#14B8A6]"
+                className="font-mono font-extrabold text-sm text-teal-600"
               >
                 ₹{dueBalance}
               </span>
@@ -322,7 +322,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
           <div>
             <label
               htmlFor="nb-notes"
-              className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1"
+              className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-600 mb-1"
             >
               NOTES (OPTIONAL)
             </label>
@@ -333,16 +333,16 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
               placeholder="Team name, equipment request, etc."
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-[#0F172A] border border-[#1E293B] text-xs text-white placeholder-slate-500 focus:border-[#0D9488] focus:outline-none resize-none"
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none resize-none"
             />
           </div>
 
           {feedback && (
             <div
               data-testid="nb-feedback"
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-[11px] font-bold text-emerald-300"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700"
             >
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
               <span>{feedback}</span>
             </div>
           )}
@@ -351,7 +351,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
             type="submit"
             disabled={submitting}
             data-testid="nb-submit-btn"
-            className="w-full py-2.5 px-4 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white font-extrabold text-xs uppercase tracking-wider shadow-lg transition disabled:opacity-50"
+            className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-extrabold text-xs uppercase tracking-wider shadow-sm transition disabled:opacity-50"
           >
             📅 Create Booking
           </button>

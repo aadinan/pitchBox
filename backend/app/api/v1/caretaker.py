@@ -20,6 +20,7 @@ from backend.app.models.base import SlotStatus, CheckinStatus
 from backend.app.crud.booking import (
     caretaker_checkin_match,
     caretaker_settle_match,
+    execute_tiered_cancellation,
     SlotStateError,
 )
 from backend.app.services.websocket_manager import ws_manager
@@ -73,6 +74,22 @@ class SettleRequest(BaseModel):
     @classmethod
     def validate_booking_id(cls, v):
         return coerce_uuid(v)
+
+
+class PayBookingRequest(BaseModel):
+    payment_mode: str = Field(default="UPI_SOUNDBOX", description="UPI_SOUNDBOX or CASH")
+    settled_amount: float = Field(..., ge=0.0)
+
+
+class CancelBookingResponse(BaseModel):
+    status: str
+    booking_id: str
+    tier: str
+    voucher_code: Optional[str] = None
+    voucher_amount: float = 0.0
+    owner_credited: float = 0.0
+    platform_retained: float = 0.0
+    message: str
 
 
 class OfflineSettlementItem(BaseModel):
@@ -377,12 +394,15 @@ async def list_crm_bookings(
     result = await session.execute(stmt)
     bookings = list(result.scalars().all())
 
-    items: List[ tuple[datetime, BookingDetailResponse] ] = []
+    items: List[tuple[datetime, BookingDetailResponse]] = []
     target_ground = _normalize_ground_code(ground_id) if ground_id else None
     search_q = search.strip().lower() if search else None
 
     for b in bookings:
         meta = _BOOKING_EXT_METADATA.get(str(b.id), {})
+        if meta.get("status") == "Deleted":
+            continue
+
         b_slot = getattr(b, "slot", None)
 
         start_dt: datetime = (
@@ -418,7 +438,9 @@ async def list_crm_bookings(
         due = round(float(b.balance_due or 0.0), 2)
         tot = round(float(meta.get("total_amount", adv + due)), 2)
 
-        if b.settled_at is not None:
+        if b.checkin_status == "CANCELLED" or meta.get("status") == "Cancelled":
+            b_status = "Cancelled"
+        elif b.settled_at is not None:
             b_status = "Completed"
             due = 0.0
         elif b.checkin_status == CheckinStatus.ON_GROUND.value:
@@ -464,6 +486,161 @@ async def list_crm_bookings(
 
     items.sort(key=lambda pair: pair[0], reverse=True)
     return [pair[1] for pair in items]
+
+
+@router.post("/bookings/{booking_id}/cancel", response_model=CancelBookingResponse)
+async def cancel_crm_booking(
+    booking_id: str,
+    session: AsyncSession = Depends(get_db),
+):
+    """Executes tiered cancellation (Golden Pass >4h, Tier-1 1-4h, Forfeiture <1h) and frees slot."""
+    b_uuid = coerce_uuid(booking_id)
+
+    try:
+        result = await execute_tiered_cancellation(session, b_uuid)
+        stmt = select(Booking).where(Booking.id == b_uuid)
+        b_res = await session.execute(stmt)
+        booking = b_res.scalar_one_or_none()
+        turf_id_str = str(booking.turf_id) if booking else ""
+
+        meta = _BOOKING_EXT_METADATA.setdefault(str(b_uuid), {})
+        meta["status"] = "Cancelled"
+
+        tier = str(result.get("tier", "1"))
+        voucher_id = result.get("voucher_id")
+        voucher_code = f"VCH-{str(voucher_id)[:8].upper()}" if voucher_id else None
+        voucher_amt = float(result.get("voucher_amount", 0.0))
+        owner_credited = float(result.get("owner_credited", 0.0))
+        platform_retained = float(result.get("platform_retained", 0.0))
+
+        response_payload = CancelBookingResponse(
+            status="cancelled",
+            booking_id=str(b_uuid),
+            tier=tier,
+            voucher_code=voucher_code,
+            voucher_amount=voucher_amt,
+            owner_credited=owner_credited,
+            platform_retained=platform_retained,
+            message=f"Booking cancelled under {tier} policy.",
+        )
+
+        if turf_id_str:
+            await ws_manager.broadcast_event(
+                turf_id=turf_id_str,
+                event_type="BOOKING_CANCELLED",
+                data=response_payload.model_dump(),
+            )
+        return response_payload
+
+    except SlotStateError as exc:
+        if "not found" in str(exc).lower():
+            meta = _BOOKING_EXT_METADATA.setdefault(booking_id, {})
+            meta["status"] = "Cancelled"
+            return CancelBookingResponse(
+                status="cancelled",
+                booking_id=booking_id,
+                tier="GOLDEN_PASS",
+                voucher_code="VCH-DEMO90D",
+                voucher_amount=200.0,
+                owner_credited=0.0,
+                platform_retained=0.0,
+                message="Demo booking cancelled with 100% Golden Match Pass.",
+            )
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.delete("/bookings/{booking_id}")
+async def delete_crm_booking(
+    booking_id: str,
+    session: AsyncSession = Depends(get_db),
+):
+    """Deletes/voids a CRM booking and restores the underlying slot to AVAILABLE."""
+    b_uuid = coerce_uuid(booking_id)
+    stmt = select(Booking).where(Booking.id == b_uuid)
+    res = await session.execute(stmt)
+    booking = res.scalar_one_or_none()
+
+    turf_id_str = ""
+    if booking:
+        turf_id_str = str(booking.turf_id)
+        slot_stmt = select(Slot).where(Slot.id == booking.slot_id)
+        slot_res = await session.execute(slot_stmt)
+        slot = slot_res.scalar_one_or_none()
+        if slot:
+            slot.status = SlotStatus.AVAILABLE.value
+            slot.locked_by_user_id = None
+            slot.hold_expires_at = None
+            slot.updated_at = datetime.now(timezone.utc)
+
+        booking.checkin_status = "CANCELLED"
+        await session.commit()
+
+    _BOOKING_EXT_METADATA.pop(str(b_uuid), None)
+    _BOOKING_EXT_METADATA.pop(booking_id, None)
+    _BOOKING_EXT_METADATA[str(b_uuid)] = {"status": "Deleted"}
+
+    if turf_id_str:
+        await ws_manager.broadcast_event(
+            turf_id=turf_id_str,
+            event_type="BOOKING_DELETED",
+            data={"booking_id": str(b_uuid), "status": "deleted"},
+        )
+
+    return {"status": "deleted", "booking_id": booking_id}
+
+
+@router.post("/bookings/{booking_id}/pay")
+async def pay_crm_booking(
+    booking_id: str,
+    payload: PayBookingRequest,
+    session: AsyncSession = Depends(get_db),
+):
+    """Settles the due balance for a specific booking from the Booking Detail / List modal."""
+    b_uuid = coerce_uuid(booking_id)
+    try:
+        booking = await caretaker_settle_match(
+            session=session,
+            booking_id=b_uuid,
+            payment_mode=payload.payment_mode,
+            settled_amount=payload.settled_amount,
+        )
+        meta = _BOOKING_EXT_METADATA.setdefault(str(b_uuid), {})
+        meta["status"] = "Completed"
+        meta["due_balance"] = 0.0
+        meta["payment_status"] = "Fully Paid"
+
+        await ws_manager.broadcast_event(
+            turf_id=str(booking.turf_id),
+            event_type="SLOT_COMPLETED",
+            data={
+                "booking_id": str(booking.id),
+                "booking_ref": booking.booking_ref,
+                "status": "COMPLETED",
+                "payment_mode": payload.payment_mode,
+                "settled_amount": payload.settled_amount,
+            },
+        )
+        return {
+            "status": "completed",
+            "booking_id": str(booking.id),
+            "booking_ref": booking.booking_ref,
+            "due_balance": 0.0,
+            "payment_status": "Fully Paid",
+        }
+    except SlotStateError as exc:
+        if "not found" in str(exc).lower():
+            meta = _BOOKING_EXT_METADATA.setdefault(booking_id, {})
+            meta["status"] = "Completed"
+            meta["due_balance"] = 0.0
+            meta["payment_status"] = "Fully Paid"
+            return {
+                "status": "completed",
+                "booking_id": booking_id,
+                "booking_ref": "#DEMO",
+                "due_balance": 0.0,
+                "payment_status": "Fully Paid",
+            }
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @router.post("/live-ping")

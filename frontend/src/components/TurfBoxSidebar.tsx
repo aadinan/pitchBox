@@ -12,6 +12,8 @@ import {
   LogOut,
   ChevronLeft,
   ChevronRight,
+  MonitorCheck,
+  ShieldCheck,
 } from 'lucide-react';
 import { NavigationTab } from '../types/turfbox';
 
@@ -27,6 +29,7 @@ interface NavItemConfig {
   label: string;
   icon: React.ReactNode;
   badge?: string;
+  testId?: string;
 }
 
 export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
@@ -53,6 +56,11 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
       id: 'bookings',
       label: 'Booking List',
       icon: <ClipboardList className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'pos',
+      label: 'Caretaker POS / Check-in',
+      icon: <MonitorCheck className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'vouchers',
@@ -82,6 +90,11 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
       label: 'Partner Profit',
       icon: <PieChart className="w-4 h-4 shrink-0" />,
     },
+    {
+      id: 'owner',
+      label: 'Owner HQ',
+      icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
+    },
   ];
 
   const renderSection = (title: string, items: NavItemConfig[]) => (
@@ -102,14 +115,14 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
               onClick={() => onSelectTab(item.id)}
               className={`relative w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${
                 isActive
-                  ? 'bg-[#0D9488]/15 text-[#14B8A6] border border-[#0D9488]/40 shadow-sm'
-                  : 'text-slate-300 hover:bg-[#1E293B] hover:text-white'
+                  ? 'bg-gradient-to-r from-teal-600/25 to-emerald-600/15 text-teal-300 border border-teal-500/40 shadow-sm'
+                  : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
               }`}
             >
               {isActive && (
                 <span
                   data-testid={`active-pill-${item.id}`}
-                  className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-[#0D9488]"
+                  className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-teal-400"
                 />
               )}
               {item.icon}
@@ -124,15 +137,15 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
   return (
     <aside
       data-testid="turfbox-sidebar"
-      className={`hidden lg:flex flex-col justify-between bg-[#0B1120] border-r border-[#1E293B] transition-all duration-200 select-none ${
+      className={`hidden lg:flex flex-col justify-between bg-slate-900 border-r border-slate-800 text-slate-300 transition-all duration-200 select-none ${
         isCollapsed ? 'w-20' : 'w-64'
       }`}
     >
       {/* Top Brand Header */}
       <div>
-        <div className="flex items-center justify-between px-4 py-4 border-b border-[#1E293B]">
+        <div className="flex items-center justify-between px-4 py-4 border-b border-slate-800">
           <div className="flex items-center gap-3 overflow-hidden">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0D9488] to-[#0F766E] flex items-center justify-center text-white shadow-md shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500 via-emerald-600 to-indigo-600 flex items-center justify-center text-white shadow-md shrink-0">
               <Trophy className="w-5 h-5" />
             </div>
             {!isCollapsed && (
@@ -140,7 +153,7 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
                 <div className="text-sm font-extrabold text-white tracking-tight">
                   Box Cricket Manager
                 </div>
-                <div className="text-[11px] font-semibold text-[#14B8A6]">
+                <div className="text-[11px] font-semibold text-teal-400">
                   MCG Manager • Arena Ops
                 </div>
               </div>
@@ -151,7 +164,7 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
             onClick={onToggleCollapse}
             aria-label="Toggle sidebar"
             data-testid="sidebar-collapse-btn"
-            className="p-1.5 rounded-lg bg-[#0F172A] text-slate-400 hover:text-white border border-[#1E293B]"
+            className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white border border-slate-700"
           >
             {isCollapsed ? (
               <ChevronRight className="w-4 h-4" />
@@ -164,23 +177,23 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
         {/* Navigation Links */}
         <nav className="p-3" aria-label="Sidebar Navigation">
           {renderSection('OVERVIEW', overviewItems)}
-          {renderSection('BOOKINGS', bookingItems)}
-          {renderSection('FINANCE', financeItems)}
+          {renderSection('BOOKINGS & OPS', bookingItems)}
+          {renderSection('FINANCE & HQ', financeItems)}
         </nav>
       </div>
 
       {/* Footer Admin Profile Pill */}
-      <div className="p-3 border-t border-[#1E293B]">
-        <div className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#0F172A] border border-[#1E293B]">
+      <div className="p-3 border-t border-slate-800">
+        <div className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-800/70 border border-slate-700/80">
           <div className="flex items-center gap-2.5 overflow-hidden">
-            <div className="w-8 h-8 rounded-lg bg-[#0D9488] text-white font-extrabold text-xs flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-teal-600 to-emerald-600 text-white font-extrabold text-xs flex items-center justify-center shrink-0">
               AD
             </div>
             {!isCollapsed && (
               <div className="leading-tight truncate">
                 <div className="text-xs font-extrabold text-white">admin</div>
-                <div className="text-[10px] font-mono uppercase text-[#10B981]">
-                  ADMIN
+                <div className="text-[10px] font-mono uppercase text-emerald-400">
+                  UNIFIED ADMIN
                 </div>
               </div>
             )}

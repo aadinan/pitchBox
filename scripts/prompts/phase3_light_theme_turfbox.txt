@@ -1,0 +1,73 @@
+### OBJECTIVE
+You are the Principal Frontend Architect for PitchBox.
+Perform a complete SaaS UI overhaul of the frontend modeled on TurfBox (reference: demo.turfbox.in):
+
+1. DESIGN SYSTEM & COLOR PALETTE:
+- Background: `#F8FAFC` (`bg-slate-50`)
+- Cards: `#FFFFFF` (`bg-white`) with subtle borders `#E2E8F0` (`border-slate-200`) and soft shadows (`shadow-sm`)
+- Left Sidebar: Dark slate `#0F172A` (`bg-slate-900 border-slate-800 text-slate-300`)
+- Accent Gradient: Royal Indigo & Emerald (`from-teal-600 via-emerald-600 to-indigo-700` and `#0D9488` / `#059669`)
+- Typography: Deep slate text (`text-slate-900`, `text-slate-800`, `text-slate-600`, `text-slate-500`)
+
+2. UNIFIED APP ARCHITECTURE (MERGE CARETAKER, MANAGER, OWNER):
+- Eliminate visible top 3-role pills ("Ops Mode: ⚡ TurfBox SaaS, 🎮 Caretaker POS, 🛠️ Manager Console, 👑 Owner HQ") from the header!
+- Integrate all 3 roles into ONE Unified App!
+- The desktop left sidebar (`TurfBoxSidebar`) and mobile bottom nav (`TurfBoxBottomNav`) handle navigation:
+  - OVERVIEW: Dashboard
+  - BOOKINGS & OPS: Booking Calendar, Booking List, Caretaker POS / Check-in, Coupons / Vouchers, Bulk Rules
+  - FINANCE & HQ: Expenses, Cash Handover, Partner Profit, Owner HQ
+- Retain test hooks in hidden or accessible containers:
+  - `data-testid="pos-shortcut-bar"` (rendered when on POS tab or in background container so keyboard shortcuts n, c, s, Esc and test assertions pass!)
+  - `data-testid="role-tab-caretaker"`, `data-testid="role-tab-manager"`, `data-testid="role-tab-owner"`
+  - `data-testid="manager-console-view"` when activeTab === 'bulk_rules' or 'vouchers' or manager role
+  - `data-testid="owner-dashboard-view"` when activeTab === 'owner' or owner role
+
+3. WIRE UP EVERY DEAD BUTTON:
+- Calendar: Clicking any slot passes slot data to `NewBookingPanel` (fills start time, end time, price/h, ground, total, due balance).
+- `NewBookingPanel`: "Create Booking" submits to `POST /api/v1/crm/bookings`, adds record to state, and updates calendar & booking list.
+- `TurfBoxBookingListView`: 4 working action buttons on every row:
+  - 👁️ View Match Pass (`data-testid={`view-booking-${b.booking_id}`}`): opens a modal previewing the Match Pass with WhatsApp share/copy ticket text!
+  - ❌ Cancel Booking (`data-testid={`cancel-booking-${b.booking_id}`}`): calls `POST /api/v1/crm/bookings/{id}/cancel`, shows voucher toast.
+  - 🗑️ Delete Booking (`data-testid={`delete-booking-${b.booking_id}`}`): calls `DELETE /api/v1/crm/bookings/{id}`, restores slot to Available.
+  - 💳 $ PAY (`data-testid={`pay-booking-${b.booking_id}`}`): opens `SoundboxModal` with due balance and pre-selected booking.
+- `TurfBoxDashboardView`:
+  - 8 KPI cards in crisp white.
+  - Action buttons:
+    - `+ New Booking`: switches to Calendar / opens drawer.
+    - `Booking List`: switches to Bookings tab.
+    - `Offline Payment`: opens SoundboxModal for walk-in.
+    - `Add Expense`: opens Add Expense modal.
+    - `Reports`: opens Owner HQ / Ledger view.
+    - `Partner Profit`: opens Partner Profit Split modal.
+
+Format all output files using XML file tags:
+<file path="frontend/src/types/turfbox.ts">
+...
+</file>
+<file path="frontend/src/components/TurfBoxSidebar.tsx">
+...
+</file>
+<file path="frontend/src/components/TurfBoxTopBar.tsx">
+...
+</file>
+<file path="frontend/src/components/TurfBoxBottomNav.tsx">
+...
+</file>
+<file path="frontend/src/components/NewBookingPanel.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxCalendarView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxBookingListView.tsx">
+...
+</file>
+<file path="frontend/src/views/TurfBoxDashboardView.tsx">
+...
+</file>
+<file path="frontend/src/App.tsx">
+...
+</file>
+<file path="frontend/src/__tests__/turfbox_ui.test.tsx">
+...
+</file>
