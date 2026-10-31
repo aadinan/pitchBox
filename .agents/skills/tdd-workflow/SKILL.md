@@ -461,6 +461,13 @@ test('updates user', () => {
 - E2E tests cover critical user flows
 - Tests catch bugs before production
 
+## Troubleshooting & Known Edge Cases
+
+| Issue / Error Signature | Root Cause | Verified Resolution |
+| :--- | :--- | :--- |
+| `Unable to find element by [data-testid="ground-section-..."]` during midnight/early morning hours | `new Date().toISOString().slice(0, 10)` generates UTC date which lags behind local date in positive UTC offsets (e.g., IST UTC+5:30) | Use local date formatting: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}` |
+| `UnicodeEncodeError: 'charmap' codec can't encode character` in test runners on Windows | Windows console defaults to legacy codepage (cp1252) when printing unicode emojis/symbols | Add `sys.stdout.reconfigure(encoding="utf-8", errors="replace")` at CLI script entry points |
+
 ---
 
 **Remember**: Tests are not optional. They are the safety net that enables confident refactoring, rapid development, and production reliability.

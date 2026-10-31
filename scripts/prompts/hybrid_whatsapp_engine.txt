@@ -1,0 +1,65 @@
+You are the Lead Systems Architect and Senior Full-Stack Engineer on PitchBox.
+Our goal is to implement an Omni-Step Parameter Extraction & Fast-Forward Router for WhatsApp, providing a truly hybrid interaction model:
+1. Users can tap interactive lists/buttons sequentially (6-Step Guided Interactive Funnel).
+2. At ANY step, users can type or speak unstructured natural language (English, Hinglish, Tanglish, Malayalam, etc.).
+3. The engine extracts all provided entities, updates the session state, fast-forwards past already-answered steps, or adjusts existing parameters without restarting the conversation.
+
+We need complete, production-grade implementations for:
+1. `backend/app/services/whatsapp_deck.py`
+2. `backend/app/services/gemini_parser.py`
+3. `backend/app/services/jev_triage.py` (updates/refinements)
+4. `backend/app/api/v1/whatsapp.py` (full router and session state machine)
+5. `scripts/test_whatsapp_flow.py` (standalone test simulator verifying all scenarios)
+
+### KEY SPECIFICATIONS:
+1. Session Schema:
+   - customer_phone: str
+   - ground_id: Optional[str] (MCGA_5S, MCGB_5S, FULL_7S, MCGC_CRICKET)
+   - date: Optional[str] (YYYY-MM-DD)
+   - day_part: Optional[str] (MORNING: 06:00-12:00, AFTERNOON: 12:00-18:00, FLOODLIGHT: 18:00-06:00)
+   - start_time: Optional[str] (HH:MM in 24hr, supports cross-midnight like 01:00 AM)
+   - duration_minutes: int (defaults to 60, handles 90, 120, etc.)
+   - held_slot_ids: List[str]
+   - total_amount: float
+   - advance_amount: float
+   - balance_due: float
+   - current_step: str (GREETING, GROUND_SELECT, DATE_SELECT, TIME_SELECT, PREVIEW_HELD, PAID)
+   - hold_expires_at: Optional[datetime]
+
+2. Ground Models & Pricing:
+   - MCGA_5S: ⚽ 5s Football — Pitch A (₹800/hr)
+   - MCGB_5S: ⚽ 5s Football — Pitch B (₹800/hr)
+   - FULL_7S: 🏟️ 7s/9s Football — Full Ground (Combines MCGA + MCGB) (₹1,400/hr)
+   - MCGC_CRICKET: 🏏 Box Cricket Arena (₹1,000/hr)
+
+3. Linked Ground Invariant:
+   - Booking FULL_7S locks BOTH MCGA and MCGB simultaneously.
+   - If either MCGA or MCGB is held or booked, FULL_7S cannot be locked.
+   - If FULL_7S is locked, neither MCGA nor MCGB can be booked at that hour.
+
+4. Linear Advance Pricing:
+   - Advance = ₹100 × (duration_minutes // 60)
+   - Balance Due = Total Ground Fee - Advance Paid
+
+5. 4 Natural Language Scenarios at Any Step:
+   - Full Intent Jump: "Bhai kal raat 8 to 10pm 7s full ground" -> Extracts all parameters, skips menus, locks MCGA & MCGB for 2 hours, sends Preview Card + 3-Button Payment Deck directly.
+   - Partial Intent Update: "cricket tonight" -> sets ground_id=MCGC_CRICKET, date=today, skips to time window selection.
+   - In-Flight Correction & Smart Pivot: "actually make it 9 PM" or "change to 5s pitch A" -> atomically releases old hold, acquires new hold, re-renders Preview Card.
+   - Conversational Slang / FAQ Intercept: "What are stud rules?" -> answers FAQ without dropping active hold or resetting session.
+
+6. 6-Step Guided Fallback Funnel:
+   - Step 1: Format selection list (MCGA_5S, MCGB_5S, FULL_7S, MCGC_CRICKET).
+   - Step 2: Date quick-reply buttons (Today, Tomorrow, Next 7 Days).
+   - Step 3: Time window buttons (Morning, Afternoon, Floodlight).
+   - Step 4: Vacant slot list (<=10 rows, 24 char title cap, 72 char desc cap).
+   - Step 5: 5-minute atomic hold + Booking Preview Card + 3-Button Deck:
+     - [💳 Pay ₹100 Advance]
+     - [💰 Pay Full Fee]
+     - [🔄 Change / Cancel]
+   - Step 6: Post-Payment Match Ticket with QR token reference & map pin.
+
+Please generate each file wrapped in:
+<file path="relative/path/to/file.py">
+... complete code ...
+</file>
+Ensure code is robust, fully typed, includes unit tests and deterministic offline fallbacks so all tests pass without network dependencies.

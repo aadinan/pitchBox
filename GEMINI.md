@@ -8,3 +8,4 @@ Whenever completing a milestone, complex feature, or resolving a non-obvious bug
    - Append the exact error signature, root cause, and verified command to the skill's Troubleshooting table.
    - Keep syntax clean and OS-compatible (PowerShell/Bash).
 4. Provide a brief 1-line note of what was learned and updated for future tasks.
+

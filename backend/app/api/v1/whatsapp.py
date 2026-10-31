@@ -1,9 +1,19 @@
+"""PitchBox WhatsApp Cloud API Webhook & Omni-Step Fast-Forward Router.
+
+Supports both:
+1. 6-Step Guided Interactive Funnel (Ground -> Date -> Day-Part -> Slot -> 5-Min Hold Preview -> Match Ticket)
+2. Omni-Step Natural Language & Voice Fast-Forwarding at any step:
+   - Full Intent Jump ("Bhai kal raat 8 to 10pm 7s full ground" -> Direct Step 5 Hold & Payment Deck)
+   - Partial Intent Update ("cricket tonight" -> Skips to Step 3 Time Window)
+   - In-Flight Correction & Smart Pivot ("actually make it 9 PM" or "change to 5s pitch A" -> Releases old hold, locks new hold, re-renders Preview)
+   - Non-Destructive FAQ Intercept ("What are stud rules?" -> Answers FAQ while preserving active hold & session state)
+"""
 import uuid
 import logging
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, date as dt_date
 from typing import Optional, List, Dict, Any
 
-from fastapi import APIRouter, Request, BackgroundTasks, Header, Query, HTTPException, Depends
+from fastapi import APIRouter, Request, BackgroundTasks, Header, Query, HTTPException
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
@@ -13,7 +23,19 @@ from backend.app.core.database import async_session_factory
 from backend.app.core.security import verify_meta_signature
 from backend.app.models.slot import Slot
 from backend.app.services.jev_triage import JevTriageEngine, IntentEnum, Intent
-from backend.app.services.whatsapp_client import WhatsAppClient, get_whatsapp_client
+from backend.app.services.whatsapp_client import WhatsAppClient
+from backend.app.services.whatsapp_deck import (
+    GroundId,
+    DayPart,
+    FunnelStep,
+    GROUND_CATALOG,
+    BookingSessionState,
+    LinkedInventoryManager,
+    WhatsAppDeckBuilder,
+    format_12hr,
+    infer_day_part,
+)
+from backend.app.services.gemini_parser import OmniStepParser, OmniExtractedParams
 from backend.app.services.upi_qr import build_upi_payload
 from backend.app.services.websocket_manager import ws_manager
 from backend.app.crud.booking import reserve_slot_atomic
@@ -24,22 +46,466 @@ router = APIRouter()
 
 DEFAULT_TURF_ID = uuid.UUID("11111111-2222-3333-4444-555555555555")
 
+# Global Singleton Session Store & Linked Ground Inventory Engine
+SESSION_STORE: Dict[str, BookingSessionState] = {}
+INVENTORY_MANAGER = LinkedInventoryManager()
+OMNI_PARSER = OmniStepParser()
 
-async def handle_interactive_or_button(
+
+def get_or_create_session(phone: str) -> BookingSessionState:
+    """Retrieves or initializes a player's Omni-Step BookingSessionState."""
+    if phone not in SESSION_STORE:
+        SESSION_STORE[phone] = BookingSessionState(customer_phone=phone)
+    return SESSION_STORE[phone]
+
+
+def reset_session(phone: str) -> BookingSessionState:
+    """Releases any active holds and resets the player's session to GREETING."""
+    INVENTORY_MANAGER.release_customer_holds(phone)
+    SESSION_STORE[phone] = BookingSessionState(customer_phone=phone)
+    return SESSION_STORE[phone]
+
+
+class OmniStepBookingEngine:
+    """Core state machine orchestrating the 6-Step Guided Funnel and Omni-Step Fast-Forwarding."""
+
+    def __init__(
+        self,
+        inventory: LinkedInventoryManager = INVENTORY_MANAGER,
+        parser: OmniStepParser = OMNI_PARSER,
+        sessions: Dict[str, BookingSessionState] = SESSION_STORE,
+    ) -> None:
+        self.inventory = inventory
+        self.parser = parser
+        self.sessions = sessions
+
+    def get_session(self, phone: str) -> BookingSessionState:
+        if phone not in self.sessions:
+            self.sessions[phone] = BookingSessionState(customer_phone=phone)
+        return self.sessions[phone]
+
+    async def advance_to_next_missing_step(
+        self,
+        session: BookingSessionState,
+        client: WhatsAppClient,
+        reference_date: Optional[dt_date] = None,
+        notice_banner: Optional[str] = None,
+    ) -> List[dict]:
+        """Inspects `session` and dispatches the exact interactive message for the next required step.
+
+        If all parameters (`ground_id`, `date`, `start_time`) are present, atomically acquires a
+        5-minute hold (releasing any prior hold for this user) and dispatches Step 5 Preview + Payment Deck.
+        """
+        outbound_payloads: List[dict] = []
+        phone = session.customer_phone
+        target_step = session.missing_step()
+
+        # STEP 1: Missing Ground
+        if target_step == FunnelStep.GROUND_SELECT:
+            session.current_step = FunnelStep.GROUND_SELECT.value
+            payload = WhatsAppDeckBuilder.build_step1_ground_list(
+                phone,
+                venue_name=session.venue_name,
+                preface_text=notice_banner,
+            )
+            await client.send_message(payload)
+            outbound_payloads.append(payload)
+            return outbound_payloads
+
+        # STEP 2: Missing Date
+        if target_step == FunnelStep.DATE_SELECT:
+            session.current_step = FunnelStep.DATE_SELECT.value
+            payload = WhatsAppDeckBuilder.build_step2_date_buttons(
+                phone,
+                session=session,
+                today_date=reference_date,
+            )
+            await client.send_message(payload)
+            outbound_payloads.append(payload)
+            return outbound_payloads
+
+        # STEP 3: Missing Day-Part & Start Time
+        if target_step == FunnelStep.TIME_SELECT:
+            session.current_step = FunnelStep.TIME_SELECT.value
+            payload = WhatsAppDeckBuilder.build_step3_daypart_buttons(
+                phone,
+                session=session,
+            )
+            await client.send_message(payload)
+            outbound_payloads.append(payload)
+            return outbound_payloads
+
+        # STEP 4: Have Ground, Date, Day-Part, but missing exact Start Time
+        if target_step == FunnelStep.SLOT_SELECT:
+            session.current_step = FunnelStep.SLOT_SELECT.value
+            open_slots = self.inventory.list_available_slots(
+                ground_id=session.ground_id,
+                date_str=session.date,
+                day_part=session.day_part or DayPart.FLOODLIGHT.value,
+                duration_minutes=session.duration_minutes,
+                exclude_phone=phone,
+            )
+            if not open_slots:
+                msg = (
+                    f"⚠️ All slots in *{session.day_part}* on *{session.date}* are booked for "
+                    f"*{GROUND_CATALOG[session.ground_id]['short_title']}*.\n"
+                    f"Please choose another session below:"
+                )
+                await client.send_text_message(phone, msg)
+                session.day_part = None
+                session.current_step = FunnelStep.TIME_SELECT.value
+                payload = WhatsAppDeckBuilder.build_step3_daypart_buttons(phone, session=session)
+                await client.send_message(payload)
+                outbound_payloads.append(payload)
+                return outbound_payloads
+
+            payload = WhatsAppDeckBuilder.build_step4_slot_list(phone, session=session, open_slots=open_slots)
+            await client.send_message(payload)
+            outbound_payloads.append(payload)
+            return outbound_payloads
+
+        # STEP 5: Have Ground, Date, and Start Time -> Acquire 5-Min Atomic Linked Hold & Show Preview
+        if target_step == FunnelStep.PREVIEW_HELD:
+            session.day_part = infer_day_part(session.start_time)
+            ok, held_ids, expires_at = self.inventory.acquire_hold(
+                ground_id=session.ground_id,
+                date_str=session.date,
+                start_time_24=session.start_time,
+                duration_minutes=session.duration_minutes,
+                customer_phone=phone,
+                hold_minutes=5,
+            )
+            if not ok:
+                # Conflict! Offer nearest available slots in the same day-part
+                ground_title = GROUND_CATALOG[session.ground_id]["short_title"]
+                conflict_msg = (
+                    f"⚠️ *{format_12hr(session.start_time)}* on *{session.date}* is already locked or booked "
+                    f"for *{ground_title}*.\n"
+                    f"Here are the open slots in that session:"
+                )
+                await client.send_text_message(phone, conflict_msg)
+                session.start_time = None
+                session.current_step = FunnelStep.SLOT_SELECT.value
+                open_slots = self.inventory.list_available_slots(
+                    ground_id=session.ground_id,
+                    date_str=session.date,
+                    day_part=session.day_part,
+                    duration_minutes=session.duration_minutes,
+                    exclude_phone=phone,
+                )
+                if open_slots:
+                    payload = WhatsAppDeckBuilder.build_step4_slot_list(phone, session=session, open_slots=open_slots)
+                else:
+                    payload = WhatsAppDeckBuilder.build_step3_daypart_buttons(phone, session=session)
+                await client.send_message(payload)
+                outbound_payloads.append(payload)
+                return outbound_payloads
+
+            session.held_slot_ids = held_ids
+            session.hold_expires_at = expires_at
+            session.current_step = FunnelStep.PREVIEW_HELD.value
+            session.recalculate_pricing()
+
+            payload = WhatsAppDeckBuilder.build_step5_preview_and_payment_deck(
+                phone,
+                session=session,
+                notice_banner=notice_banner,
+            )
+            await client.send_message(payload)
+            outbound_payloads.append(payload)
+            return outbound_payloads
+
+        return outbound_payloads
+
+    async def handle_interactive_action(
+        self,
+        sender: str,
+        item_id: str,
+        client: WhatsAppClient,
+        reference_date: Optional[dt_date] = None,
+    ) -> List[dict]:
+        """Handles all interactive list selections and button replies across the 6-Step Funnel & Legacy IDs."""
+        session = self.get_session(sender)
+        outbound: List[dict] = []
+
+        # --- NEW 6-STEP FUNNEL INTERACTIVE IDS ---
+        # Step 1 -> Ground selected
+        if item_id.startswith("ground_"):
+            gid = item_id.replace("ground_", "")
+            if gid in GROUND_CATALOG:
+                was_held = session.current_step == FunnelStep.PREVIEW_HELD.value
+                session.ground_id = gid
+                session.recalculate_pricing()
+                banner = f"🔄 Switched pitch to *{GROUND_CATALOG[gid]['title']}*!" if was_held else None
+                return await self.advance_to_next_missing_step(
+                    session, client, reference_date=reference_date, notice_banner=banner
+                )
+
+        # Step 2 -> Date selected
+        if item_id == "date_PICK_LIST":
+            payload = WhatsAppDeckBuilder.build_step2_extended_date_list(
+                sender, session=session, today_date=reference_date
+            )
+            await client.send_message(payload)
+            return [payload]
+
+        if item_id.startswith("date_"):
+            date_val = item_id.replace("date_", "")
+            ref_d = reference_date or datetime.now(timezone.utc).date()
+            if date_val.lower() == "today":
+                date_val = ref_d.isoformat()
+            elif date_val.lower() == "tomorrow":
+                date_val = (ref_d + timedelta(days=1)).isoformat()
+            session.date = date_val
+            return await self.advance_to_next_missing_step(session, client, reference_date=reference_date)
+
+        # Step 3 -> Day-part selected
+        if item_id.startswith("daypart_") or item_id.startswith("window_") or item_id.startswith("filter_"):
+            dp = item_id.replace("daypart_", "").replace("window_", "").replace("filter_", "").upper()
+            if dp == "PRIME":
+                session.day_part = DayPart.FLOODLIGHT.value
+            elif dp in (DayPart.MORNING.value, DayPart.AFTERNOON.value, DayPart.FLOODLIGHT.value):
+                session.day_part = dp
+            else:
+                session.day_part = dp
+            session.start_time = None
+            return await self.advance_to_next_missing_step(session, client, reference_date=reference_date)
+
+        # Step 4 -> Kickoff time selected
+        if item_id.startswith("time_") or item_id.startswith("slot_"):
+            raw_val = item_id.replace("time_", "").replace("slot_", "")
+            parts = raw_val.split("_")
+            if len(parts) >= 5 and ":" in parts[3]:
+                # format: MCGA_5S_YYYY-MM-DD_HH:MM_duration
+                session.ground_id = f"{parts[0]}_{parts[1]}"
+                session.date = parts[2]
+                session.start_time = parts[3]
+                try:
+                    session.duration_minutes = int(parts[4])
+                except ValueError:
+                    pass
+            elif len(parts) >= 4 and ":" in parts[2]:
+                session.ground_id = parts[0]
+                session.date = parts[1]
+                session.start_time = parts[2]
+            elif ":" in raw_val:
+                session.start_time = raw_val[:5]
+            else:
+                session.start_time = raw_val
+            return await self.advance_to_next_missing_step(session, client, reference_date=reference_date)
+
+        # Step 5 -> Change / Cancel button tapped
+        if item_id == "action_change_cancel" or item_id.startswith("change_"):
+            self.inventory.release_customer_holds(sender)
+            reset_session(sender)
+            new_sess = self.get_session(sender)
+            banner = "🔄 Hold released! You can pick a new pitch below or type your preferred time & ground:"
+            return await self.advance_to_next_missing_step(
+                new_sess, client, reference_date=reference_date, notice_banner=banner
+            )
+
+        # Step 5 -> Payment button tapped (Advance or Full) on Omni-Step Session
+        if (item_id.startswith("pay_adv_") or item_id.startswith("pay_full_")) and session.ground_id and session.start_time:
+            is_full = item_id.startswith("pay_full_")
+            session.recalculate_pricing()
+            amt = session.total_amount if is_full else session.advance_amount
+            txn_ref = f"PBX{uuid.uuid4().hex[:6].upper()}"
+
+            # Confirm hold in LinkedInventoryManager
+            self.inventory.confirm_customer_holds(sender)
+            session.current_step = FunnelStep.PAID.value
+
+            upi_vpa = getattr(settings, "TURF_UPI_VPA", None) or getattr(settings, "UPI_VPA", "8921075089@upi")
+            upi_payee = getattr(settings, "TURF_UPI_PAYEE_NAME", None) or getattr(settings, "UPI_PAYEE_NAME", "GreenPlay Arena")
+            upi_str = build_upi_payload(
+                vpa=upi_vpa,
+                payee_name=upi_payee,
+                amount_rupees=amt,
+                txn_ref=txn_ref,
+                txn_note=f"PitchBox {session.ground_id} {session.start_time}",
+            )
+            pay_link_text = (
+                f"⚡ *UPI Payment Link ({'Full Fee' if is_full else 'Advance'} — ₹{int(amt):,}):*\n"
+                f"{upi_str}\n\n"
+                f"🔖 *Txn Ref:* `{txn_ref}`"
+            )
+            await client.send_text_message(sender, pay_link_text)
+            ticket_payload = WhatsAppDeckBuilder.build_step6_match_ticket(
+                sender, session=session, paid_full=is_full, upi_txn_id=txn_ref
+            )
+            await client.send_message(ticket_payload)
+            outbound.append(ticket_payload)
+            return outbound
+
+        # --- LEGACY DB-BACKED INTERACTIVE IDS (filter_*, slot_<uuid>, pay_adv_<uuid>) ---
+        await handle_legacy_interactive_or_button(sender, item_id, client)
+        return outbound
+
+    async def handle_natural_language(
+        self,
+        sender: str,
+        text_body: str,
+        client: WhatsAppClient,
+        base_url: Optional[str] = None,
+        reference_date: Optional[dt_date] = None,
+    ) -> List[dict]:
+        """Processes free-form text or transcribed voice notes at ANY step in the funnel."""
+        session = self.get_session(sender)
+        ref_date = reference_date or datetime.now(timezone.utc).date()
+
+        # 1. Fast Jev Guardrail Check (Prompt Injection / Bargaining / Agent Handoff)
+        intent, guidance = JevTriageEngine.classify_text(text_body)
+        if intent == Intent.DISCOUNT_ATTEMPT and guidance:
+            await client.send_text_message(sender, guidance)
+            # If user had an active hold or was mid-funnel, re-prompt current step without losing state
+            if session.ground_id or session.held_slot_ids:
+                return await self.advance_to_next_missing_step(session, client, reference_date=ref_date)
+            return []
+
+        if intent == Intent.AGENT_HANDOFF and guidance:
+            await client.send_text_message(sender, guidance)
+            return []
+
+        # 2. Run Omni-Step Parameter Extractor
+        extracted: OmniExtractedParams = await self.parser.parse_message_async(
+            text_body, session=session, reference_date=ref_date
+        )
+
+        # Scenario D: Conversational Slang / FAQ Intercept (Non-destructive to active hold/session!)
+        if extracted.intent_type == "FAQ_QUERY":
+            faq_reply = JevTriageEngine.get_faq_response(extracted.faq_topic)
+            if session.current_step == FunnelStep.PREVIEW_HELD.value and session.held_slot_ids:
+                faq_reply += (
+                    f"\n\n🔒 *Your 5-minute hold on {GROUND_CATALOG[session.ground_id]['short_title']} "
+                    f"({session.date} @ {format_12hr(session.start_time)}) is still active!*"
+                )
+                await client.send_text_message(sender, faq_reply)
+                # Re-render the payment deck so buttons remain right at the bottom of chat
+                deck = WhatsAppDeckBuilder.build_step5_preview_and_payment_deck(sender, session=session)
+                await client.send_message(deck)
+                return [deck]
+            else:
+                await client.send_text_message(sender, faq_reply)
+                if session.current_step != FunnelStep.GREETING.value:
+                    return await self.advance_to_next_missing_step(session, client, reference_date=ref_date)
+                return []
+
+        # Explicit Cancel Request
+        if extracted.intent_type == "CANCEL_HOLD" or (
+            intent == Intent.CANCEL_REQUEST
+            and not any([extracted.ground_id, extracted.date, extracted.start_time, extracted.day_part])
+        ):
+            released = self.inventory.release_customer_holds(sender)
+            reset_session(sender)
+            cancel_msg = (
+                "ℹ️ *Cancellation & Rescheduling Policy*\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                "• >24 hrs: Full 30-day net Match Credit Voucher (₹80/hr net)\n"
+                "• 12–24 hrs: 50% Match Credit Voucher (₹40/hr net)\n"
+                "• <12 hrs: Advance forfeited to ground owner\n\n"
+                + ("✅ Your active slot hold has been released. " if released else "")
+                + "Reply *'hi'* anytime to book a new slot!"
+            )
+            await client.send_text_message(sender, cancel_msg)
+            return []
+
+        # 3. Check if any booking entities were extracted (Scenarios A, B, C)
+        has_entities = any(
+            v is not None
+            for v in (
+                extracted.ground_id,
+                extracted.date,
+                extracted.day_part,
+                extracted.start_time,
+                extracted.duration_minutes,
+            )
+        )
+
+        if has_entities:
+            was_preview_held = session.current_step == FunnelStep.PREVIEW_HELD.value
+            changes_made: List[str] = []
+
+            if extracted.ground_id and extracted.ground_id != session.ground_id:
+                session.ground_id = extracted.ground_id
+                changes_made.append(GROUND_CATALOG[extracted.ground_id]["short_title"])
+
+            if extracted.date and extracted.date != session.date:
+                session.date = extracted.date
+                changes_made.append(extracted.date)
+
+            if extracted.duration_minutes and extracted.duration_minutes != session.duration_minutes:
+                session.duration_minutes = extracted.duration_minutes
+                changes_made.append(f"{extracted.duration_minutes} mins")
+
+            if extracted.start_time:
+                session.start_time = extracted.start_time
+                session.day_part = infer_day_part(extracted.start_time)
+                changes_made.append(format_12hr(extracted.start_time))
+            elif extracted.day_part and extracted.day_part != session.day_part:
+                session.day_part = extracted.day_part
+                # If user pivoted day_part without specifying a time, clear old start_time
+                if extracted.is_modification:
+                    session.start_time = None
+                changes_made.append(extracted.day_part.capitalize())
+
+            # If user had an FAQ question embedded inside a booking message, answer it first
+            if extracted.faq_topic:
+                await client.send_text_message(sender, JevTriageEngine.get_faq_response(extracted.faq_topic))
+
+            banner = None
+            if was_preview_held and changes_made:
+                banner = f"🔄 *Updated Booking:* {', '.join(changes_made)} (Previous hold released)"
+
+            return await self.advance_to_next_missing_step(
+                session, client, reference_date=ref_date, notice_banner=banner
+            )
+
+        # 4. Greeting / Initial Entry ("hi", "hello", "book") with no specific entities yet
+        session.current_step = FunnelStep.GROUND_SELECT.value
+        image_sent = False
+        if base_url:
+            grid_url = f"{base_url}/api/v1/schedule/grid/{DEFAULT_TURF_ID}"
+            try:
+                await client.send_image_message(
+                    sender,
+                    image_url=grid_url,
+                    caption=(
+                        "⚽ *GreenPlay Arena — 7-Day Live Availability Grid*\n"
+                        "🟢 Open (₹800 - ₹1,400/hr)  🟡 Held  🔴 Booked\n\n"
+                        "⚡ Lock your pitch with a linear *₹100/hr micro-advance*."
+                    ),
+                )
+                image_sent = True
+            except Exception as e:
+                logger.warning("Failed to send schedule grid image to %s: %s", sender, e)
+
+        step1_payload = WhatsAppDeckBuilder.build_step1_ground_list(
+            sender, venue_name=session.venue_name
+        )
+        await client.send_message(step1_payload)
+        try:
+            await client.send_daypart_filter_list(sender, session.venue_name, "Today")
+        except Exception:
+            pass
+        return [step1_payload]
+
+
+BOOKING_ENGINE = OmniStepBookingEngine()
+
+
+async def handle_legacy_interactive_or_button(
     sender: str,
     item_id: str,
     client: WhatsAppClient,
 ) -> None:
-    """Processes interactive list choices and button taps."""
+    """Backward-compatible handler for legacy DB-backed interactive IDs (filter_*, slot_<uuid>, pay_adv_<uuid>)."""
     logger.info("Processing interactive action: from=%s, item_id=%s", sender, item_id)
     if not item_id:
         return
 
     async with async_session_factory() as session:
-        # 1. Day-part filter selection (filter_morning, filter_afternoon, filter_prime)
         if item_id.startswith("filter_"):
             day_part = item_id.replace("filter_", "").lower()
-            now_dt = datetime.now(timezone.utc)
             stmt = (
                 select(Slot)
                 .where(
@@ -90,7 +556,6 @@ async def handle_interactive_or_button(
                 day_part=day_part,
             )
 
-        # 2. Slot selected from list (slot_<uuid>)
         elif item_id.startswith("slot_"):
             slot_id_str = item_id.replace("slot_", "")
             try:
@@ -123,7 +588,6 @@ async def handle_interactive_or_button(
             except Exception as e:
                 logger.error("Error handling slot selection %s: %s", item_id, e)
 
-        # 3. Pay advance button clicked (pay_adv_<uuid> or pay_full_<uuid>)
         elif item_id.startswith("pay_adv_") or item_id.startswith("pay_full_"):
             is_full = item_id.startswith("pay_full_")
             slot_id_str = item_id.replace("pay_full_", "").replace("pay_adv_", "")
@@ -132,7 +596,6 @@ async def handle_interactive_or_button(
                 slot = await reserve_slot_atomic(session, slot_uuid, user_id=sender, hold_duration_minutes=5)
                 await session.commit()
 
-                # Emit WebSocket update to Caretaker CRM (<300ms SLA)
                 await ws_manager.broadcast_slot_update(
                     turf_id=slot.turf_id,
                     slot_id=slot.id,
@@ -144,9 +607,11 @@ async def handle_interactive_or_button(
                 amt = float(slot.hourly_rate) if is_full else 100.0
                 txn_ref = f"PBX{uuid.uuid4().hex[:6].upper()}"
 
+                upi_vpa = getattr(settings, "TURF_UPI_VPA", None) or getattr(settings, "UPI_VPA", "8921075089@upi")
+                upi_payee = getattr(settings, "TURF_UPI_PAYEE_NAME", None) or getattr(settings, "UPI_PAYEE_NAME", "GreenPlay Arena")
                 upi_str = build_upi_payload(
-                    vpa=settings.TURF_UPI_VPA,
-                    payee_name=settings.TURF_UPI_PAYEE_NAME,
+                    vpa=upi_vpa,
+                    payee_name=upi_payee,
                     amount_rupees=amt,
                     txn_ref=txn_ref,
                     txn_note=f"PitchBox Slot {slot.start_time.strftime('%I:%M %p')}",
@@ -172,15 +637,39 @@ async def handle_interactive_or_button(
                 )
                 await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
 
-        # 4. Change / cancel hold
-        elif item_id.startswith("change_"):
-            await client.send_text_message(
-                sender,
-                "Hold released. Reply 'hi' anytime to view available kickoff slots! ⚽",
-            )
+
+async def handle_interactive_or_button(
+    sender: str,
+    item_id: str,
+    client: WhatsAppClient,
+) -> None:
+    """Unified entry point for interactive list choices and button taps."""
+    if not item_id:
+        return
+    # Check if this is a legacy UUID-based slot/payment button
+    if item_id.startswith("filter_"):
+        await handle_legacy_interactive_or_button(sender, item_id, client)
+        return
+    if item_id.startswith("slot_"):
+        await handle_legacy_interactive_or_button(sender, item_id, client)
+        return
+    if item_id.startswith("pay_adv_") or item_id.startswith("pay_full_"):
+        suffix = item_id.replace("pay_full_", "").replace("pay_adv_", "")
+        try:
+            uuid.UUID(suffix)
+            await handle_legacy_interactive_or_button(sender, item_id, client)
+            return
+        except ValueError:
+            pass
+
+    await BOOKING_ENGINE.handle_interactive_action(sender, item_id, client)
 
 
-async def process_single_whatsapp_message(msg: dict, metadata: Optional[dict] = None, base_url: Optional[str] = None) -> None:
+async def process_single_whatsapp_message(
+    msg: dict,
+    metadata: Optional[dict] = None,
+    base_url: Optional[str] = None,
+) -> None:
     """Processes a single incoming WhatsApp message and dispatches responses."""
     phone_id = (metadata or {}).get("phone_number_id") or settings.META_PHONE_ID
     token = getattr(settings, "META_WHATSAPP_TOKEN", "") or getattr(settings, "WHATSAPP_ACCESS_TOKEN", "")
@@ -192,71 +681,13 @@ async def process_single_whatsapp_message(msg: dict, metadata: Optional[dict] = 
     try:
         if msg_type == "text":
             text_body = msg.get("text", {}).get("body", "").strip()
-            intent, guidance = JevTriageEngine.classify_text(text_body)
-            logger.info(
-                "WhatsApp text event: msg_id=%s, from=%s, intent=%s, guidance=%s",
-                msg_id,
-                sender,
-                intent,
-                guidance,
+            logger.info("WhatsApp text event: msg_id=%s, from=%s, body=%s", msg_id, sender, text_body)
+            await BOOKING_ENGINE.handle_natural_language(
+                sender=sender,
+                text_body=text_body,
+                client=client,
+                base_url=base_url,
             )
-
-            if guidance:
-                await client.send_text_message(sender, guidance)
-            elif intent == Intent.CANCEL_REQUEST:
-                cancel_msg = (
-                    "ℹ️ *Cancellation & Rescheduling Policy*\n"
-                    "━━━━━━━━━━━━━━━━━━━━\n"
-                    "• >24 hrs: Full 30-day net Match Credit Voucher (₹80/hr net)\n"
-                    "• 12–24 hrs: 50% Match Credit Voucher (₹40/hr net)\n"
-                    "• <12 hrs: Advance forfeited to ground owner\n\n"
-                    "To cancel or reschedule, please contact the manager or reply with your Match ID."
-                )
-                await client.send_text_message(sender, cancel_msg)
-            elif intent == Intent.FAQ_RULES:
-                faq_msg = (
-                    "📋 *GreenPlay Arena Venue Rules & Amenities*\n"
-                    "━━━━━━━━━━━━━━━━━━━━\n"
-                    "⚽ 7s Turf Football & Box Cricket\n"
-                    "👟 Footwear: Rubber turf studs or flat sports shoes (no metal studs)\n"
-                    "💡 Floodlights: International standard high-lumen LED\n"
-                    "🚗 Free dedicated car & bike parking\n"
-                    "💧 Chilled mineral drinking water provided\n"
-                    "⏱️ Please report 10 minutes before kickoff time"
-                )
-                await client.send_text_message(sender, faq_msg)
-            else:
-                # General greeting ('hi', 'hello', etc.) or booking/slot query
-                welcome_msg = (
-                    "👋 *Welcome to GreenPlay Arena!*\n"
-                    "Koramangala 7s Football & Box Cricket\n\n"
-                    "⚡ Lock your pitch with a linear *₹100/hr micro-advance*.\n"
-                    "Select your preferred session below or send an audio note (e.g. *'Book 8 PM tonight'*):"
-                )
-                image_sent = False
-                if base_url:
-                    grid_url = f"{base_url}/api/v1/schedule/grid/{DEFAULT_TURF_ID}"
-                    try:
-                        await client.send_image_message(
-                            sender,
-                            image_url=grid_url,
-                            caption=(
-                                "⚽ *GreenPlay Arena — 7-Day Live Availability Grid*\n"
-                                "🟢 Open (₹800 - ₹1,200/hr)  🟡 Held  🔴 Booked\n\n"
-                                "⚡ Lock your pitch with a linear *₹100/hr micro-advance*."
-                            ),
-                        )
-                        image_sent = True
-                    except Exception as e:
-                        logger.warning("Failed to send schedule grid image to %s: %s", sender, e)
-
-                if not image_sent:
-                    await client.send_text_message(sender, welcome_msg)
-
-                try:
-                    await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
-                except Exception as e:
-                    logger.error("Failed to send daypart list to %s: %s", sender, e)
 
         elif msg_type == "interactive":
             interactive = msg.get("interactive", {})
@@ -278,6 +709,7 @@ async def process_single_whatsapp_message(msg: dict, metadata: Optional[dict] = 
             media_id = audio_info.get("id")
             duration = audio_info.get("duration") or audio_info.get("duration_seconds")
             file_size = audio_info.get("file_size")
+            caption_or_transcript = audio_info.get("transcript") or audio_info.get("caption")
 
             if duration and duration > 20:
                 await client.send_text_message(
@@ -289,6 +721,14 @@ async def process_single_whatsapp_message(msg: dict, metadata: Optional[dict] = 
                     sender,
                     "⚠️ Audio file exceeds 200KB limit. Please send a shorter voice note!",
                 )
+            elif caption_or_transcript:
+                # If transcript is attached (or simulated in tests), route directly through Omni-Step NLU!
+                await BOOKING_ENGINE.handle_natural_language(
+                    sender=sender,
+                    text_body=caption_or_transcript,
+                    client=client,
+                    base_url=base_url,
+                )
             else:
                 logger.info(
                     "WhatsApp audio event: msg_id=%s, from=%s, media_id=%s received",
@@ -296,7 +736,6 @@ async def process_single_whatsapp_message(msg: dict, metadata: Optional[dict] = 
                     sender,
                     media_id,
                 )
-                # Acknowledge voice note and provide slot filter
                 ack_msg = (
                     "🎙️ *Voice Note Received!*\n"
                     "Analyzing your booking request with Gemini Flash...\n\n"
@@ -315,13 +754,12 @@ async def process_single_whatsapp_message(msg: dict, metadata: Optional[dict] = 
         logger.error("Error processing WhatsApp message from %s: %s", sender, ex, exc_info=True)
 
 
-async def dispatch_whatsapp_event(payload: dict, session: Optional[AsyncSession] = None, base_url: Optional[str] = None) -> None:
-    """Background task processing inbound WhatsApp events.
-
-    1. Iterates entry[].changes[].value.messages[]
-    2. Runs Jev triage and dispatches interactive responses
-    3. Guarantees sub-second feedback to player
-    """
+async def dispatch_whatsapp_event(
+    payload: dict,
+    session: Optional[AsyncSession] = None,
+    base_url: Optional[str] = None,
+) -> None:
+    """Background task processing inbound WhatsApp events."""
     try:
         import json
         with open("last_webhook.json", "w", encoding="utf-8") as f:
@@ -361,10 +799,7 @@ async def verify_webhook_handshake(
     hub_verify_token: Optional[str] = Query(None, alias="hub.verify_token"),
     hub_challenge: Optional[str] = Query(None, alias="hub.challenge"),
 ):
-    """Meta Webhook Verification Handshake.
-
-    Returns hub.challenge when hub.mode == 'subscribe' and hub.verify_token matches.
-    """
+    """Meta Webhook Verification Handshake."""
     valid_token = getattr(settings, "META_VERIFY_TOKEN", None) or getattr(settings, "META_WEBHOOK_VERIFY_TOKEN", None)
     if hub_mode == "subscribe" and hub_verify_token and valid_token and hub_verify_token == valid_token:
         return hub_challenge or ""
@@ -378,13 +813,9 @@ async def receive_whatsapp_event(
     background_tasks: BackgroundTasks,
     x_hub_signature_256: Optional[str] = Header(None, alias="X-Hub-Signature-256"),
 ):
-    """Inbound WhatsApp Event — < 20ms ACK SLA.
-
-    Validates HMAC-SHA256 signature (production only), then offloads to BackgroundTasks.
-    """
+    """Inbound WhatsApp Event — < 20ms ACK SLA."""
     raw_body = await request.body()
 
-    # Signature validation in production
     if settings.ENVIRONMENT == "production":
         if not verify_meta_signature(raw_body, x_hub_signature_256, settings.META_APP_SECRET):
             raise HTTPException(status_code=403, detail="Invalid signature")
@@ -396,11 +827,9 @@ async def receive_whatsapp_event(
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
-    # Derive public base URL for media links (Cloudflare tunnel / public reverse proxy)
     forwarded_proto = request.headers.get("x-forwarded-proto", "https")
     forwarded_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
     base_url = f"{forwarded_proto}://{forwarded_host}" if forwarded_host else str(request.base_url).rstrip("/")
 
-    # Offload async — return 200 immediately (<20ms SLA)
     background_tasks.add_task(dispatch_whatsapp_event, payload, base_url=base_url)
     return {"status": "ok", "ack": True}

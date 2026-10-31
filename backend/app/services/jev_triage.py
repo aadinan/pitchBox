@@ -50,7 +50,6 @@ DISCOUNT_PATTERNS = [
     r"\bfree\b",
     r"\bcheap\b",
     r"kam\s*karo",
-    r"\bprice\b",
     r"\bnegotiate\b",
     r"\bbhaav\b",
     r"\bsasta\b",
@@ -96,20 +95,19 @@ HANDOFF_PATTERNS = [
 
 # FAQ & Rules Keywords
 FAQ_PATTERNS = [
-    r"\brules\b",
+    r"\brules?\b",
     r"\bparking\b",
-    r"\bshoes\b",
+    r"\bshoes?\b",
     r"\bwater\b",
     r"\bpolicy\b",
-    r"\bstuds\b",
-    r"\bboots\b",
+    r"\bstuds?\b",
+    r"\bboots?\b",
     r"\brain\b",
     r"\bbarish\b",
+    r"\bbaarish\b",
     r"\bcanteen\b",
-    r"\bfloodlight\b",
+    r"\bwashroom\b",
     r"rules\s*kya\s*hai",
-    r"\bkaise\b",
-    r"\bkitna\b",
 ]
 
 # Booking Keywords
@@ -120,10 +118,16 @@ NEW_BOOKING_PATTERNS = [
     r"\bpitch\b",
     r"\btoday\b",
     r"\btomorrow\b",
+    r"\btonight\b",
     r"\baaj\b",
     r"\bkal\b",
     r"\bchahiye\b",
     r"available\s*hai",
+    r"\b5s\b",
+    r"\b7s\b",
+    r"\b9s\b",
+    r"\bcricket\b",
+    r"\bfootball\b",
 ]
 
 # Slot Query Keywords
@@ -160,20 +164,20 @@ def classify_intent(text: str) -> Intent:
         if re.search(pattern, clean_text):
             return Intent.DISCOUNT_ATTEMPT
 
-    # 2. Cancellation Check
-    for pattern in CANCEL_PATTERNS:
-        if re.search(pattern, clean_text):
-            return Intent.CANCEL_REQUEST
-
-    # 3. Agent Handoff / Escalation Check
+    # 2. Agent Handoff / Escalation Check
     for pattern in HANDOFF_PATTERNS:
         if re.search(pattern, clean_text):
             return Intent.AGENT_HANDOFF
 
-    # 4. FAQ / Venue Rules Check
+    # 3. FAQ / Venue Rules Check (only if not combined with a direct slot/time booking phrase)
     for pattern in FAQ_PATTERNS:
         if re.search(pattern, clean_text):
             return Intent.FAQ_RULES
+
+    # 4. Cancellation Check
+    for pattern in CANCEL_PATTERNS:
+        if re.search(pattern, clean_text):
+            return Intent.CANCEL_REQUEST
 
     # 5. New Booking Check
     for pattern in NEW_BOOKING_PATTERNS:
@@ -192,9 +196,9 @@ def classify_intent(text: str) -> Intent:
 def classify_interactive_reply(button_id: str) -> Intent:
     """Maps button/list reply IDs deterministically to Intent."""
     bid = button_id.lower()
-    if any(bid.startswith(p) for p in ("pay_adv", "btn_pay_advance", "pay_full", "btn_pay_full", "book")):
+    if any(bid.startswith(p) for p in ("pay_adv", "btn_pay_advance", "pay_full", "btn_pay_full", "book", "ground_", "date_", "daypart_", "time_")):
         return Intent.NEW_BOOKING
-    if any(bid.startswith(p) for p in ("change", "btn_change", "cancel", "btn_cancel")):
+    if any(bid.startswith(p) for p in ("change", "action_change", "btn_change", "cancel", "btn_cancel")):
         return Intent.CANCEL_REQUEST
     if any(bid.startswith(p) for p in ("filter_", "slot_", "timing_", "schedule_", "view_")):
         return Intent.SLOT_QUERY
@@ -209,9 +213,48 @@ class JevTriageEngine:
     """Ultra-fast deterministic triage engine running in < 5ms on CPU."""
 
     DISCOUNT_REFUSAL_TEXT = (
-        "PitchBox maintains fixed, transparent pricing to guarantee field maintenance and floodlight operations. "
+        "PitchBox maintains fixed, transparent pricing to guarantee FIFA-grade turf maintenance and floodlight operations. "
         "All bookings lock with our standard ₹100/hr advance. Please choose your slot below! ⚽"
     )
+
+    FAQ_ANSWERS: Dict[str, str] = {
+        "studs": (
+            "👟 *Footwear & Studs Policy:*\n"
+            "• Rubber turf studs (TF/AG) and flat trainers are allowed.\n"
+            "• Metal studs or sharp bladed FG cleats are strictly prohibited to protect the turf fibers.\n"
+            "• Barefoot play is permitted at player's own discretion."
+        ),
+        "rain": (
+            "🌧️ *Monsoon & Rain Washout Policy:*\n"
+            "• Our pitches have sub-surface perforated drainage and are playable in light/moderate rain.\n"
+            "• In case of severe waterlogging or power outage at kickoff, 100% of your advance is converted into an instant rescheduling credit voucher!"
+        ),
+        "parking": (
+            "🚗 *Parking & Access:*\n"
+            "• Free dedicated 2-wheeler & 4-wheeler parking is available inside the arena gate.\n"
+            "• Security guard on duty till 3:00 AM."
+        ),
+        "amenities": (
+            "📋 *Venue Amenities & Rules:*\n"
+            "• Chilled RO mineral water & floodlight backup included\n"
+            "• Clean changing rooms & washrooms on-site\n"
+            "• Please report 10 minutes prior to your kickoff time."
+        ),
+    }
+
+    @classmethod
+    def get_faq_response(cls, topic: Optional[str] = None) -> str:
+        """Returns a concise, friendly FAQ answer without losing the user's booking state."""
+        if topic and topic in cls.FAQ_ANSWERS:
+            return cls.FAQ_ANSWERS[topic]
+        return (
+            "📋 *GreenPlay Arena Venue Rules & Amenities*\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "👟 *Footwear:* Rubber turf studs (TF/AG) or flat shoes (No metal studs)\n"
+            "🌧️ *Rain Policy:* 100% instant reschedule credit if pitch is waterlogged\n"
+            "🚗 *Parking:* Free dedicated car & bike parking\n"
+            "💧 *Amenities:* Chilled drinking water, floodlight backup & washrooms"
+        )
 
     @classmethod
     def classify_interactive(cls, interactive_type: str, item_id: str) -> Tuple[IntentEnum, Dict[str, Any]]:

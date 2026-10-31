@@ -18,6 +18,18 @@ class UPIQRPayload:
     txn_ref: str       # UUID4 unique reference
     note: str          # e.g. "Advance: 2hr slot 19:00"
 
+    def to_uri(self) -> str:
+        return (
+            f"upi://pay?pa={self.vpa}"
+            f"&pn={self.payee_name}"
+            f"&am={self.amount:.2f}"
+            f"&tr={self.txn_ref}"
+            f"&tn={self.note}"
+        )
+
+    def __str__(self) -> str:
+        return self.to_uri()
+
 
 def generate_upi_qr_png(payload: UPIQRPayload, size: int = 256) -> bytes:
     """Generates a UPI deep-link QR code as PNG bytes.
@@ -54,21 +66,23 @@ def generate_upi_qr_png(payload: UPIQRPayload, size: int = 256) -> bytes:
 
 
 def build_upi_payload(
-    slot_id: str,
-    hours: int,
-    vpa: str,
-    payee_name: str,
+    slot_id: Optional[str] = None,
+    hours: int = 1,
+    vpa: str = "",
+    payee_name: str = "",
     advance_per_hour: int = 100,
+    amount_rupees: Optional[float] = None,
+    txn_ref: Optional[str] = None,
+    txn_note: Optional[str] = None,
 ) -> UPIQRPayload:
-    """Builds a UPIQRPayload for a slot advance payment."""
-    txn_ref = str(uuid.uuid4())
-    amount = float(advance_per_hour * hours)
-    short_slot = str(slot_id)[:8]
-    note = f"Advance: {hours}hr slot {short_slot}"
+    """Builds a UPIQRPayload for a slot payment."""
+    ref = txn_ref or str(uuid.uuid4())
+    amt = float(amount_rupees) if amount_rupees is not None else float(advance_per_hour * hours)
+    note = txn_note or f"Advance: {hours}hr slot {str(slot_id or '')[:8]}"
     return UPIQRPayload(
         vpa=vpa,
         payee_name=payee_name,
-        amount=amount,
-        txn_ref=txn_ref,
+        amount=amt,
+        txn_ref=ref,
         note=note,
     )
