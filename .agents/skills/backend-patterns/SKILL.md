@@ -594,4 +594,50 @@ export async function GET(request: Request) {
 }
 ```
 
+### High-Concurrency ACID Row Locking Pattern
+
+```python
+# Zero Double-Booking Lock using SQLAlchemy & PostgreSQL FOR UPDATE SKIP LOCKED
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+async def acquire_slot_atomic(session: AsyncSession, slot_id: str) -> Optional[Slot]:
+    stmt = (
+        select(Slot)
+        .where(Slot.id == slot_id, Slot.status == SlotStatus.AVAILABLE)
+        .with_for_update(skip_locked=True)
+    )
+    result = await session.execute(stmt)
+    slot = result.scalar_one_or_none()
+    if not slot:
+        return None  # Slot is already locked or booked concurrently
+    slot.status = SlotStatus.HELD
+    await session.commit()
+    return slot
+```
+
+### Google GenAI LLM Endpoint Version Resiliency
+
+```python
+# Handle modern Gemini model names with graceful fallback
+from google import genai
+import os
+
+PREFERRED_MODELS = ["models/gemini-3.8-flash", "models/gemini-4-argon", "gemini-flash-latest"]
+
+def get_genai_client():
+    api_key = os.getenv("GEMINI_API_KEY")
+    return genai.Client(api_key=api_key)
+```
+
+## Troubleshooting & Common Backend Edge Cases
+
+| Error / Symptom | Root Cause | Working Resolution |
+| :--- | :--- | :--- |
+| `404 Not Found: models/gemini-1.5-flash is not found` | Upstream Google GenAI endpoint retired legacy flash model name | Switch to `models/gemini-3.8-flash` or `models/gemini-4-argon` |
+| `UnicodeEncodeError: 'charmap' codec can't encode character` on Windows | Standard stdout defaults to cp1252 in PowerShell | Run `sys.stdout.reconfigure(encoding="utf-8", errors="replace")` at script top |
+| Race conditions / double-allocations under load | Non-atomic check-then-insert logic | Enforce PostgreSQL `FOR UPDATE SKIP LOCKED` inside transactions |
+
+---
+
 **Remember**: Backend patterns enable scalable, maintainable server-side applications. Choose patterns that fit your complexity level.

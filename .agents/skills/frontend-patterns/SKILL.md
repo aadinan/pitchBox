@@ -658,4 +658,28 @@ export function Modal({ isOpen, onClose, children }: ModalProps) {
 }
 ```
 
+### Timezone Boundary & Date Synchronization Pattern
+
+```typescript
+// PASS: Consistent local date calculation preventing UTC midnight drift in tests & UI
+export function getLocalDateKey(d: Date = new Date()): string {
+  const year = d.getFullYear()
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+// FAIL: Do NOT use toISOString().slice(0, 10) for UI date pickers in non-UTC timezones
+// In UTC+5:30 at 02:00 AM Nov 1, toISOString() yields "2026-10-31" causing state desync.
+```
+
+## Troubleshooting & Frontend Edge Cases
+
+| Error / Symptom | Root Cause | Working Resolution |
+| :--- | :--- | :--- |
+| `Unable to find element by [data-testid="ground-section-..."]` in tests | UTC ISO date (`toISOString().slice(0, 10)`) desynced from local calendar date during early morning hours | Replace with local date formatting: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}` |
+| Modal unmount focus error | Active element lost or null when unmounting | Store `previousFocusRef.current = document.activeElement` before focus trap |
+
+---
+
 **Remember**: Modern frontend patterns enable maintainable, performant user interfaces. Choose patterns that fit your project complexity.

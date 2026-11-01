@@ -520,3 +520,38 @@ Before shipping a new endpoint:
 - [ ] Response does not leak internal details (stack traces, SQL errors)
 - [ ] Consistent naming with existing endpoints (camelCase vs snake_case)
 - [ ] Documented (OpenAPI/Swagger spec updated)
+
+---
+
+## Messaging & Webhook Ingestion Patterns
+
+### Meta WhatsApp Cloud API Constraints
+When building APIs that dispatch or handle interactive WhatsApp messages:
+- **Interactive Lists**: Maximum 10 items total across all sections. Row `title` $\le 24$ chars, `description` $\le 72$ chars.
+- **Interactive Button Decks**: Maximum 3 buttons. Button `title` $\le 20$ chars.
+- **Payload Truncation**: Always apply truncation guards before dispatching:
+  ```python
+  title = title[:24]
+  description = description[:72]
+  ```
+
+### HMAC-SHA256 Webhook Verification
+```python
+import hmac
+import hashlib
+
+def verify_meta_webhook(raw_payload: bytes, signature_header: str, secret: str) -> bool:
+    if not signature_header or not signature_header.startswith("sha256="):
+        return False
+    expected_hash = signature_header.split("sha256=")[1]
+    computed_hash = hmac.new(secret.encode(), raw_payload, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected_hash, computed_hash)
+```
+
+## Troubleshooting & API Edge Cases
+
+| Error / Symptom | Root Cause | Working Resolution |
+| :--- | :--- | :--- |
+| `400 Bad Request` on Meta WhatsApp Cloud API | List rows > 10, title > 24 chars, or >3 buttons | Use multi-stage category/day-part filters to keep list items $\le 10$ |
+| Webhook handshake `403 Forbidden` | `hub.verify_token` mismatch or missing `hub.challenge` return | Return raw integer `hub.challenge` as plain text response on GET handshake |
+
