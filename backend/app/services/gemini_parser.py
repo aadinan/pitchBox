@@ -80,6 +80,21 @@ WEEKDAY_MAP = {
     "sunday": 6, "sun": 6, "raviwar": 6,
 }
 
+MONTH_MAP = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+
 
 class OmniStepParser:
     """Hybrid Deterministic + Gemini LLM Omni-Step Parameter Extractor."""
@@ -119,7 +134,7 @@ class OmniStepParser:
 
     @staticmethod
     def _extract_date(text_lower: str, reference_date: dt_date) -> Optional[str]:
-        """Resolves relative and explicit dates (today/aaj/innu/iniki, tomorrow/kal/nale/naalai, weekdays, ISO)."""
+        """Resolves relative and explicit dates (today/aaj/innu/iniki, tomorrow/kal/nale/naalai, weekdays, ISO, '5 Nov')."""
         # 1. Explicit YYYY-MM-DD
         iso_match = re.search(r"\b(202\d-\d{2}-\d{2})\b", text_lower)
         if iso_match:
@@ -133,11 +148,44 @@ class OmniStepParser:
         if re.search(r"\b(tomorrow|tmrw|tmr|kal|naalai|nale|naale)\b", text_lower):
             return (reference_date + timedelta(days=1)).isoformat()
 
-        # 4. Today / Tonight (today / tonight / aaj / iniki / innu / ivattu)
+        # 4. Today / Tonight (today / tonight / tonite / aaj / iniki / innu / ivattu)
         if re.search(r"\b(today|tonight|tonite|aaj|iniki|inniku|innu|ivattu)\b", text_lower):
             return reference_date.isoformat()
 
-        # 5. Day of week (e.g. "this friday", "sunday")
+        # 5. Day-Month phrases like "5 Nov", "5th Nov", "Nov 5", "04 Nov"
+        dm_match = re.search(
+            r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b",
+            text_lower,
+        )
+        if dm_match:
+            day = int(dm_match.group(1))
+            m_str = dm_match.group(2)[:3]
+            month = MONTH_MAP.get(m_str, 1)
+            year = reference_date.year
+            if month < reference_date.month or (month == reference_date.month and day < reference_date.day - 7):
+                year += 1
+            try:
+                return dt_date(year, month, day).isoformat()
+            except ValueError:
+                pass
+
+        md_match = re.search(
+            r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?\b",
+            text_lower,
+        )
+        if md_match:
+            m_str = md_match.group(1)[:3]
+            day = int(md_match.group(2))
+            month = MONTH_MAP.get(m_str, 1)
+            year = reference_date.year
+            if month < reference_date.month or (month == reference_date.month and day < reference_date.day - 7):
+                year += 1
+            try:
+                return dt_date(year, month, day).isoformat()
+            except ValueError:
+                pass
+
+        # 6. Day of week (e.g. "this friday", "sunday", "wednesday")
         for day_name, weekday_idx in WEEKDAY_MAP.items():
             if re.search(rf"\b{day_name}\b", text_lower):
                 days_ahead = (weekday_idx - reference_date.weekday()) % 7
@@ -181,7 +229,7 @@ class OmniStepParser:
         cleaned = re.sub(r"\b202\d-\d{2}-\d{2}\b", " ", cleaned)
         cleaned = re.sub(r"\b\d+(?:\.\d+)?\s*(?:hours?|hrs?|ghant[ea]|mins?|minutes?)\b", " ", cleaned)
 
-        # 1. Time Range Pattern: e.g. "8 to 10pm", "8pm - 10pm", "9:00 to 11:00 pm", "20:00 to 22:00", "11pm to 1am"
+        # 1. Time Range Pattern: e.g. "8 to 10pm", "8pm - 10pm", "10 to 12", "11 to 1", "10pm - 12am", "11pm to 1am"
         range_pattern = re.compile(
             r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:to|-|se|till|until)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b"
         )
@@ -194,12 +242,59 @@ class OmniStepParser:
             m2 = int(rm.group(5) or 0)
             mer2 = rm.group(6)
 
-            eff_mer1 = mer1 or mer2
-            h1_24 = OmniStepParser._to_24h(h1, eff_mer1, day_part or existing_day_part)
-            h2_24 = OmniStepParser._to_24h(h2, mer2 or eff_mer1, day_part or existing_day_part)
+            # Resolve 24-hr start and end with sports turf heuristics:
+            # Case 1: Both meridians specified
+            if mer1 and mer2:
+                h1_24 = 12 if h1 == 12 else (h1 + 12 if mer1.lower() == "pm" else (0 if h1 == 12 else h1))
+                if mer1.lower() == "pm" and mer2.lower() == "am":
+                    h2_24 = 24 if h2 == 12 else (24 + h2)
+                else:
+                    h2_24 = 12 if h2 == 12 else (h2 + 12 if mer2.lower() == "pm" else (0 if h2 == 12 else h2))
+            # Case 2: Only mer2 specified (e.g. "8 to 10pm", "10 to 12am", "11 to 1am")
+            elif mer2:
+                if mer2.lower() == "am" and (h1 >= 6 or h1 in (10, 11)):
+                    h1_24 = 12 if h1 == 12 else h1 + 12
+                    h2_24 = 24 if h2 == 12 else (24 + h2)
+                else:
+                    h2_24 = 12 if h2 == 12 else (h2 + 12 if mer2.lower() == "pm" else (0 if h2 == 12 else h2))
+                    h1_24 = 12 if h1 == 12 else (h1 + 12 if mer2.lower() == "pm" else (0 if h1 == 12 else h1))
+            # Case 3: Only mer1 specified (e.g. "8pm to 10")
+            elif mer1:
+                h1_24 = 12 if h1 == 12 else (h1 + 12 if mer1.lower() == "pm" else (0 if h1 == 12 else h1))
+                if mer1.lower() == "pm":
+                    if h2 == 12:
+                        h2_24 = 24
+                    elif 1 <= h2 <= 5:
+                        h2_24 = 24 + h2
+                    else:
+                        h2_24 = h2 + 12 if h2 < 12 else 12
+                else:
+                    h2_24 = 12 if h2 == 12 else (h2 + 12 if mer1.lower() == "pm" else (0 if h2 == 12 else h2))
+            # Case 4: Neither meridian specified (e.g. "10 to 12", "11 to 1", "8 to 10")
+            else:
+                if day_part == DayPart.MORNING.value:
+                    h1_24 = h1
+                    h2_24 = 12 if h2 == 12 else h2
+                else:
+                    if 6 <= h1 <= 11:
+                        h1_24 = h1 + 12
+                        if h2 == 12:
+                            h2_24 = 24  # 10 to 12 = 22:00 to 24:00 (2 hrs)
+                        elif 1 <= h2 <= 5:
+                            h2_24 = 24 + h2  # 11 to 1 = 23:00 to 01:00 (2 hrs)
+                        elif h2 > h1:
+                            h2_24 = h2 + 12
+                        else:
+                            h2_24 = 24 + h2
+                    elif 1 <= h1 <= 5:
+                        h1_24 = h1 + 12
+                        h2_24 = h2 + 12 if h2 > h1 else 24 + h2
+                    else:
+                        h1_24 = h1
+                        h2_24 = h2
 
-            start_24 = f"{h1_24:02d}:{m1:02d}"
-            diff_mins = ((h2_24 * 60 + m2) - (h1_24 * 60 + m1)) % (24 * 60)
+            start_24 = f"{(h1_24 % 24):02d}:{m1:02d}"
+            diff_mins = (h2_24 * 60 + m2) - (h1_24 * 60 + m1)
             if 30 <= diff_mins <= 360:
                 duration_minutes = diff_mins
             return start_24, duration_minutes, infer_day_part(start_24)

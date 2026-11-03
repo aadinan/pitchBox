@@ -1,7 +1,9 @@
 """PitchBox Schedule & Availability Grid API Endpoints.
 
-Serves cinema-style 800x600 PNG schedule images generated dynamically via PIL in < 30ms,
-and provides a read-only public slot availability feed for the player booking portal.
+Serves:
+1. Cinema-style 800x600 PNG 7-day schedule images generated dynamically via PIL in < 30ms.
+2. Single-day 800x1000 PNG mobile-optimized timeline schedule cards with zero glyph errors (no □).
+3. Read-only public slot availability feed for the player booking portal.
 """
 import uuid
 import logging
@@ -17,6 +19,7 @@ from backend.app.models.turf import Turf
 from backend.app.models.pitch import Pitch
 from backend.app.models.slot import Slot
 from backend.app.services.pil_grid import PILScheduleGridRenderer
+from backend.app.services.whatsapp_deck import GROUND_CATALOG, GroundId
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +118,66 @@ async def get_public_availability(
         )
 
     return public_items
+
+
+@router.get("/schedule/day-card/{turf_id}", response_class=Response)
+@router.get("/schedule/day/{turf_id}", response_class=Response)
+async def get_day_timeline_card_image(
+    turf_id: uuid.UUID,
+    ground_id: Optional[str] = Query("FULL_7S", description="Ground identifier (MCGA_5S, MCGB_5S, FULL_7S, MCGC_CRICKET)"),
+    target_date: Optional[date] = Query(None, alias="date", description="Target calendar date (YYYY-MM-DD)"),
+    session: AsyncSession = Depends(get_db),
+):
+    """Generates and returns an 800x1000 PNG single-day visual timeline card for mobile screens in < 30ms."""
+    turf = await session.get(Turf, turf_id)
+    turf_name = turf.name if turf else "GreenPlay Arena"
+
+    gid = ground_id or GroundId.FULL_7S.value
+    ground_info = GROUND_CATALOG.get(gid, GROUND_CATALOG[GroundId.FULL_7S.value])
+    ground_name = ground_info["title"]
+    rate = float(ground_info["hourly_rate"])
+
+    match_d = target_date or datetime.now(timezone.utc).date()
+
+    # Query existing slots for this day from DB if available
+    start_dt = datetime(match_d.year, match_d.month, match_d.day, 0, 0, 0, tzinfo=timezone.utc)
+    end_dt = start_dt + timedelta(days=1, hours=4)  # extend to 4 AM next morning for cross-midnight
+
+    stmt_slots = (
+        select(Slot)
+        .where(
+            Slot.turf_id == turf_id,
+            Slot.start_time >= start_dt,
+            Slot.start_time < end_dt,
+        )
+    )
+    res_slots = await session.execute(stmt_slots)
+    db_slots = res_slots.scalars().all()
+
+    slot_status_dict: Dict[str, str] = {}
+    for s in db_slots:
+        time_key = s.start_time.strftime("%H:%M")
+        slot_status_dict[time_key] = s.status
+
+    cache_key = f"daycard:{turf_id}:{gid}:{match_d.isoformat()}"
+
+    buffer, elapsed_ms = PILScheduleGridRenderer.render_day_timeline_card(
+        venue_name=turf_name,
+        ground_name=ground_name,
+        match_date=match_d,
+        slot_status_dict=slot_status_dict,
+        hourly_rate=rate,
+        cache_key=cache_key,
+    )
+
+    return Response(
+        content=buffer.getvalue(),
+        media_type="image/png",
+        headers={
+            "X-Render-Time-Ms": f"{elapsed_ms:.2f}",
+            "Cache-Control": "public, max-age=60",
+        },
+    )
 
 
 @router.get("/schedule/grid/{turf_id}", response_class=Response)
