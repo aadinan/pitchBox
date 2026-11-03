@@ -14,11 +14,28 @@ __pycache__/
 .env.*
 !.env.example
 !.env.production.example
+*.key
+*.keystore
+*.jks
+*.pem
+google-services.json
 
 # Database & SQLite files
 *.db
 *.sqlite
 *.sqlite3
+*.sqlite-wal
+*.bin
+
+# Binaries & Builds
+build/
+*.apk
+*.aab
+
+# IDE & Tooling
+.idea/
+.vscode/
+.dart_tool/
 
 # Test & Coverage
 .coverage

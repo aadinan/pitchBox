@@ -91,11 +91,13 @@ This document compares **Interactive WhatsApp Buttons/Lists** against **Native W
 ## 3. Detailed Trade-off Analysis
 
 ### Why Interactive Buttons & Lists Excel for Launch (Day 1 – 30)
+
 1. **Zero Setup Lead Time:** You do not need to register Flow schemas, configure public-key payload decryption, or wait for asset sync in Meta Business Manager.
 2. **Universal Compatibility:** Works regardless of user app update status, low network connectivity, or users running WhatsApp on older budget phones.
 3. **Payload Simplicity:** The payload arrives as a standard webhook `messages[0].interactive.button_reply.id` or `list_reply.id`. A simple `switch/case` statement handles state transitions in $<15\text{ ms}$.
 
 ### Why WhatsApp Flows Excel for Long-Term Scale (Day 60+)
+
 1. **Form Factor Advantage:** Users do not need to scroll through four separate chat bubbles. Everything happens on a unified screen.
 2. **Date Picking:** Allows picking dates days in advance using a standard calendar component rather than clunky `[Today]`, `[Tomorrow]`, `[Other Date]` button cascades.
 3. **Reduced Notification Spam:** Reduces chat clutter for users who dislike back-and-forth bot pings.
