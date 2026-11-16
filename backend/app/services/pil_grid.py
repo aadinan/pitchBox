@@ -277,20 +277,20 @@ class PILScheduleGridRenderer:
         draw = ImageDraw.Draw(img)
 
         # Load fonts
-        font_header = _load_font(22, bold=True)
+        font_header = _load_font(24, bold=True)
         font_sub = _load_font(15, bold=False)
-        font_sec = _load_font(16, bold=True)
-        font_time = _load_font(16, bold=True)
+        font_sec = _load_font(18, bold=True)
+        font_time = _load_font(18, bold=True)
         font_rate = _load_font(13, bold=False)
         font_badge = _load_font(12, bold=True)
-        font_footer = _load_font(13, bold=False)
+        font_footer = _load_font(14, bold=False)
 
         # 1. Header Banner
         draw.rounded_rectangle([(20, 16), (780, 100)], radius=8, fill=COLOR_CARD, outline=COLOR_BORDER, width=1)
-        draw.text((36, 26), f"{venue_name.upper()}  |  {ground_name}", fill=COLOR_TEXT, font=font_header)
+        draw.text((36, 24), f"{venue_name.upper()}  |  {ground_name}", fill=COLOR_TEXT, font=font_header)
         draw.text(
             (36, 62),
-            f"{match_date.strftime('%A, %d %B %Y')}  •  Tariff: Rs. {int(hourly_rate)}/hr  •  Adv: Rs. {int(advance_rate)}/hr",
+            f"{match_date.strftime('%A, %d %B %Y')}  |  Tariff: Rs. {int(hourly_rate)}/hr  |  Adv: Rs. {int(advance_rate)}/hr",
             fill=COLOR_SUBTEXT,
             font=font_sub,
         )
@@ -353,8 +353,8 @@ class PILScheduleGridRenderer:
             )
 
             # Left content: Time range & Rate
-            draw.text((x + 12, y + 6), time_label, fill=COLOR_TEXT, font=font_time)
-            rate_str = f"Rs. {int(hourly_rate)}/hr  •  Adv: Rs. {int(advance_rate)}"
+            draw.text((x + 12, y + 5), time_label, fill=COLOR_TEXT, font=font_time)
+            rate_str = f"Rs. {int(hourly_rate)}/hr  |  Adv: Rs. {int(advance_rate)}"
             draw.text((x + 12, y + 27), rate_str, fill=COLOR_SUBTEXT, font=font_rate)
 
             # Right content: Status Pill Badge
