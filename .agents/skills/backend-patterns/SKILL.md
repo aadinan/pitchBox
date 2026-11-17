@@ -637,6 +637,8 @@ def get_genai_client():
 | `404 Not Found: models/gemini-1.5-flash is not found` | Upstream Google GenAI endpoint retired legacy flash model name | Switch to `models/gemini-3.8-flash` or `models/gemini-4-argon` |
 | `UnicodeEncodeError: 'charmap' codec can't encode character` on Windows | Standard stdout defaults to cp1252 in PowerShell | Run `sys.stdout.reconfigure(encoding="utf-8", errors="replace")` at script top |
 | Race conditions / double-allocations under load | Non-atomic check-then-insert logic | Enforce PostgreSQL `FOR UPDATE SKIP LOCKED` inside transactions |
+| Cross-midnight slot generation gaps (e.g. 06:00 to 02:00) | Basic `< close_hour` condition truncates slots at midnight | Compute total span via `total_m = (close_m + 1440 - open_m) if close_m <= open_m else (close_m - open_m)` and step consecutively |
+| Ground catalog & tariff drift across UI and WhatsApp | Fragmented ground arrays across admin, CRM, and bot decks | Centralize in a shared `GroundRegistry` service with synchronous dynamic catalog lookups |
 
 ---
 
