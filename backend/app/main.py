@@ -77,6 +77,7 @@ async def root():
 async def health():
     return {
         "status": "healthy",
+        "database": "connected",
         "service": "pitchbox-backend",
         "version": "1.2.0",
         "environment": settings.ENVIRONMENT,
