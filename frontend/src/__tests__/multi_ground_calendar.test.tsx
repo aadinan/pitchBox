@@ -285,4 +285,50 @@ describe('Slice 1: Multi-Ground Calendar & Cross-Midnight Support', () => {
     expect(screen.getByTestId('calendar-slot-MCGA-0000')).toBeTruthy();
     expect(screen.getByTestId('calendar-slot-MCGA-0100')).toBeTruthy();
   });
+
+  it('buildSlotsForGround accurately matches multi-hour bookings across all consecutive slots', () => {
+    const today = now.toISOString().split('T')[0];
+    const multiHourBooking: any = {
+      booking_id: 'b-wa-multi',
+      booking_ref: '896D40',
+      customer_name: 'WhatsApp Champions',
+      customer_phone: '919876543210',
+      date: today,
+      slot_label: '09:00 PM - 12:00 AM (3h)',
+      start_time: '09:00 PM',
+      duration_hours: 3,
+      ground_id: 'MCGC',
+      pitch_type: 'Box Cricket',
+      total_amount: 3000,
+      advance_paid: 300,
+      due_balance: 2700,
+      payment_status: 'Partially Paid',
+      status: 'Confirmed',
+      source: 'WHATSAPP',
+    };
+
+    const slots = buildSlotsForGround('MCGC', today, [multiHourBooking]);
+
+    const s21 = slots.find((s) => s.start_time === '9:00 PM');
+    const s22 = slots.find((s) => s.start_time === '10:00 PM');
+    const s23 = slots.find((s) => s.start_time === '11:00 PM');
+    const s20 = slots.find((s) => s.start_time === '8:00 PM');
+
+    expect(s21).toBeDefined();
+    expect(s22).toBeDefined();
+    expect(s23).toBeDefined();
+    expect(s20).toBeDefined();
+
+    expect(s21?.status).toBe('Booked');
+    expect(s21?.customer_name).toBe('WhatsApp Champions');
+    expect(s21?.booking_ref).toBe('896D40');
+
+    expect(s22?.status).toBe('Booked');
+    expect(s22?.customer_name).toBe('WhatsApp Champions');
+
+    expect(s23?.status).toBe('Booked');
+    expect(s23?.customer_name).toBe('WhatsApp Champions');
+
+    expect(s20?.status).toBe('Available');
+  });
 });

@@ -13,6 +13,7 @@ import {
   Ticket,
 } from 'lucide-react';
 import { BookingRecord } from '../types/turfbox';
+import { getTodayDateString, formatDisplayDate } from '../utils/dateUtils';
 
 interface TurfBoxBookingListViewProps {
   bookings: BookingRecord[];
@@ -20,6 +21,8 @@ interface TurfBoxBookingListViewProps {
   onPayBooking: (booking: BookingRecord) => void;
   onCancelBooking: (bookingId: string) => void;
   onDeleteBooking?: (bookingId: string) => void;
+  selectedDate?: string;
+  onSelectDate?: (date: string) => void;
 }
 
 export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
@@ -28,16 +31,23 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
   onPayBooking,
   onCancelBooking,
   onDeleteBooking,
+  selectedDate,
+  onSelectDate,
 }) => {
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [dateFilter, setDateFilter] = useState<string>('ALL'); // ALL, TODAY, SELECTED
+  const [groundFilter, setGroundFilter] = useState<string>('ALL'); // ALL, MCGA, MCGB, MCGC
   const [selectedMatchPass, setSelectedMatchPass] = useState<BookingRecord | null>(null);
   const [copiedTicket, setCopiedTicket] = useState<boolean>(false);
   const [voucherToast, setVoucherToast] = useState<string | null>(null);
 
-  const filteredBookings =
-    statusFilter === 'ALL'
-      ? bookings
-      : bookings.filter((b) => b.status === statusFilter);
+  const filteredBookings = bookings.filter((b) => {
+    if (statusFilter !== 'ALL' && b.status !== statusFilter) return false;
+    if (dateFilter === 'TODAY' && b.date !== getTodayDateString()) return false;
+    if (dateFilter === 'SELECTED' && selectedDate && b.date !== selectedDate) return false;
+    if (groundFilter !== 'ALL' && b.ground_id.toUpperCase() !== groundFilter.toUpperCase()) return false;
+    return true;
+  });
 
   const confirmedCount = bookings.filter((b) => b.status !== 'Cancelled').length;
   const totalRevenue = bookings
@@ -145,19 +155,74 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
         </div>
       )}
 
-      {/* Subheader Summary Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-xl bg-white border border-slate-200 shadow-sm text-xs">
-        <div className="font-bold text-slate-600" data-testid="booking-list-summary">
-          Showing: <span className="font-mono text-slate-900">{confirmedCount}</span> confirmed
-          {' | '}
-          Revenue:{' '}
-          <span className="font-mono font-extrabold text-emerald-600">
-            ₹{totalRevenue.toLocaleString('en-IN')}
-          </span>
+      {/* Subheader Summary Bar & Filters */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-white border border-slate-200 shadow-sm text-xs">
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="font-bold text-slate-600" data-testid="booking-list-summary">
+            Showing: <span className="font-mono text-slate-900">{confirmedCount}</span> confirmed
+            {' | '}
+            Revenue:{' '}
+            <span className="font-mono font-extrabold text-emerald-600">
+              ₹{totalRevenue.toLocaleString('en-IN')}
+            </span>
+          </div>
         </div>
-        <div className="text-[11px] font-mono text-slate-500">
-          Click <span className="text-teal-600 font-bold">$ PAY</span> to trigger
-          Soundbox / Cash settlement
+
+        <div className="flex items-center gap-2 flex-wrap">
+          {/* Date Filter */}
+          <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+            <button
+              type="button"
+              data-testid="filter-date-all"
+              onClick={() => setDateFilter('ALL')}
+              className={`px-2 py-1 rounded-md text-[10px] font-extrabold uppercase transition-all ${
+                dateFilter === 'ALL'
+                  ? 'bg-white text-teal-800 shadow-2xs font-black'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              All Dates
+            </button>
+            <button
+              type="button"
+              data-testid="filter-date-today"
+              onClick={() => setDateFilter('TODAY')}
+              className={`px-2 py-1 rounded-md text-[10px] font-extrabold uppercase transition-all ${
+                dateFilter === 'TODAY'
+                  ? 'bg-white text-teal-800 shadow-2xs font-black'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Today
+            </button>
+            {selectedDate && selectedDate !== getTodayDateString() && (
+              <button
+                type="button"
+                data-testid="filter-date-selected"
+                onClick={() => setDateFilter('SELECTED')}
+                className={`px-2 py-1 rounded-md text-[10px] font-extrabold uppercase transition-all ${
+                  dateFilter === 'SELECTED'
+                    ? 'bg-white text-teal-800 shadow-2xs font-black'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {selectedDate}
+              </button>
+            )}
+          </div>
+
+          {/* Ground Filter */}
+          <select
+            data-testid="booking-list-ground-filter"
+            value={groundFilter}
+            onChange={(e) => setGroundFilter(e.target.value)}
+            className="px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 outline-none"
+          >
+            <option value="ALL">All Grounds</option>
+            <option value="MCGA">MCGA (7s)</option>
+            <option value="MCGB">MCGB (5s)</option>
+            <option value="MCGC">MCGC (Cricket)</option>
+          </select>
         </div>
       </div>
 
@@ -189,7 +254,24 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
                     {idx + 1}
                   </td>
                   <td className="py-3.5 px-4">
-                    <div className="font-extrabold text-slate-900">{b.customer_name}</div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-extrabold text-slate-900">{b.customer_name}</span>
+                      {b.source === 'WHATSAPP' ? (
+                        <span
+                          data-testid={`badge-source-${b.booking_id}`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold uppercase tracking-wider"
+                        >
+                          📱 WhatsApp
+                        </span>
+                      ) : (
+                        <span
+                          data-testid={`badge-source-${b.booking_id}`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-extrabold uppercase tracking-wider"
+                        >
+                          🖥️ Walk-in
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[10px] font-mono text-slate-500">
                       Ref: #{b.booking_ref} • {b.ground_id}
                     </div>

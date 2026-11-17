@@ -10,6 +10,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { NavigationTab } from '../types/turfbox';
+import { getTodayDateString, formatDisplayDate } from '../utils/dateUtils';
 
 interface TurfBoxTopBarProps {
   activeTab: NavigationTab;
@@ -20,6 +21,8 @@ interface TurfBoxTopBarProps {
   onSyncOffline: () => void;
   onToggleMobileMenu: () => void;
   onToggleNewBookingDrawer: () => void;
+  selectedDate?: string;
+  onSelectDate?: (date: string) => void;
 }
 
 export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
@@ -31,6 +34,8 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
   onSyncOffline,
   onToggleMobileMenu,
   onToggleNewBookingDrawer,
+  selectedDate,
+  onSelectDate,
 }) => {
   const topPills: { id: NavigationTab; label: string }[] = [
     { id: 'dashboard', label: 'Dashboard' },
@@ -96,9 +101,34 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
             <span>New Booking</span>
           </button>
 
-          <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700">
-            <CalendarIcon className="w-3.5 h-3.5 text-teal-600" />
-            <span>27 Oct 2026, Tuesday</span>
+          <div className="hidden md:flex items-center gap-1.5">
+            <label
+              className="relative flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer transition-colors shadow-2xs"
+              title="Click to select operating date"
+            >
+              <CalendarIcon className="w-3.5 h-3.5 text-teal-600" />
+              <span data-testid="topbar-display-date">
+                {formatDisplayDate(selectedDate || getTodayDateString())}
+              </span>
+              <input
+                type="date"
+                data-testid="topbar-date-picker"
+                value={selectedDate || getTodayDateString()}
+                onChange={(e) => onSelectDate && e.target.value && onSelectDate(e.target.value)}
+                className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+              />
+            </label>
+            {selectedDate && selectedDate !== getTodayDateString() && (
+              <button
+                type="button"
+                data-testid="topbar-jump-today-btn"
+                onClick={() => onSelectDate && onSelectDate(getTodayDateString())}
+                className="px-2 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 text-[10px] font-extrabold uppercase tracking-wide transition-colors"
+                title="Jump to today's date"
+              >
+                Today
+              </button>
+            )}
           </div>
 
           {pendingOfflineCount > 0 && (

@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { Sun, Sunset, Moon } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Sun, Sunset, Moon, Calendar } from 'lucide-react';
 import { BookingRecord, CalendarSlotCell, DayPart, GroundTab } from '../types/turfbox';
+import { getTodayDateString, generateDateRibbon, formatDisplayDate } from '../utils/dateUtils';
 
 export interface GroundConfig {
   id: string;
@@ -95,6 +96,25 @@ export function formatTime12(h: number, m: number): string {
   return `${h12}:${mStr} ${period}`;
 }
 
+export function parseTimeToMinutes(tStr: string): number {
+  if (!tStr) return 0;
+  if (tStr.includes('T')) {
+    const timePart = tStr.split('T')[1];
+    const [hh, mm] = timePart.split(':').map(Number);
+    return hh * 60 + (mm || 0);
+  }
+  const upper = tStr.trim().toUpperCase();
+  const isPM = upper.includes('PM');
+  const isAM = upper.includes('AM');
+  const clean = upper.replace('AM', '').replace('PM', '').trim();
+  const [hhStr, mmStr] = clean.split(':');
+  let hh = parseInt(hhStr, 10) || 0;
+  const mm = parseInt(mmStr, 10) || 0;
+  if (isPM && hh < 12) hh += 12;
+  if (isAM && hh === 12) hh = 0;
+  return hh * 60 + mm;
+}
+
 export function buildSlotsForGround(
   groundCode: string,
   selectedDate: string,
@@ -165,20 +185,32 @@ export function buildSlotsForGround(
     currentMinutes = nextMinutes;
   }
 
-  // Merge live bookings
+  // Merge live bookings supporting multi-hour spans
   return generatedSlots.map((slot) => {
-    const matchedBooking = bookings.find(
-      (b) =>
-        b.ground_id.toUpperCase() === ground.code.toUpperCase() &&
-        b.date === selectedDate &&
-        b.status !== 'Cancelled' &&
-        (b.start_time === slot.start_time ||
-          b.slot_label.startsWith(slot.start_time))
-    );
+    const slotStartMins = parseTimeToMinutes(slot.start_time);
+    const matchedBooking = bookings.find((b) => {
+      if (b.ground_id.toUpperCase() !== ground.code.toUpperCase()) return false;
+      if (b.date !== selectedDate) return false;
+      if (b.status === 'Cancelled') return false;
+
+      // Check direct label match
+      if (b.start_time === slot.start_time || b.slot_label.startsWith(slot.start_time)) {
+        return true;
+      }
+
+      // Check multi-hour interval containment
+      const bStartStr = b.start_time || b.slot_label.split('-')[0].trim();
+      const bStartMins = parseTimeToMinutes(bStartStr);
+      const bDurationHours = b.duration_hours || 1;
+      const bEndMins = bStartMins + Math.round(bDurationHours * 60);
+
+      return slotStartMins >= bStartMins && slotStartMins < bEndMins;
+    });
+
     if (matchedBooking) {
       return {
         ...slot,
-        status: 'Booked',
+        status: matchedBooking.status === 'Held' ? 'Held' : 'Booked',
         customer_name: matchedBooking.customer_name,
         booking_ref: matchedBooking.booking_ref,
       };
@@ -198,6 +230,7 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
 }) => {
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [grounds, setGrounds] = useState<GroundConfig[]>(groundsOverride || DEFAULT_GROUNDS);
+  const dateRibbon = useMemo(() => generateDateRibbon(selectedDate), [selectedDate]);
 
   useEffect(() => {
     if (groundsOverride) {
@@ -341,6 +374,17 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
           <p className="text-xs font-medium text-teal-50 mt-0.5">
             Click any slot to auto-populate the New Booking panel
           </p>
+          {selectedDate !== getTodayDateString() && (
+            <button
+              type="button"
+              data-testid="calendar-jump-today-btn"
+              onClick={() => onSelectDate(getTodayDateString())}
+              className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-bold transition-all shadow-xs"
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <span>Jump to Today ({formatDisplayDate(getTodayDateString())})</span>
+            </button>
+          )}
         </div>
 
         {/* Dynamic Ground Selector Tabs */}
@@ -388,7 +432,7 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
 
       {/* Horizontal Date Scroller Ribbon */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {DATE_RIBBON.map((item) => {
+        {dateRibbon.map((item) => {
           const isSelected = selectedDate === item.date;
           return (
             <button

@@ -88,6 +88,8 @@ GROUND_CATALOG: Dict[str, Dict[str, Any]] = DynamicGroundCatalog()
 class BookingSessionState(BaseModel):
     """Persistent or In-Memory Omni-Step WhatsApp Conversation Session."""
     customer_phone: str
+    customer_name: Optional[str] = None
+    turf_id: Optional[uuid.UUID] = None
     ground_id: Optional[str] = None
     date: Optional[str] = None              # YYYY-MM-DD
     day_part: Optional[str] = None          # MORNING, AFTERNOON, FLOODLIGHT

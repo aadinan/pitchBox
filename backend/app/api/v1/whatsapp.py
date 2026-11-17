@@ -225,6 +225,13 @@ class OmniStepBookingEngine:
             session.current_step = FunnelStep.PREVIEW_HELD.value
             session.recalculate_pricing()
 
+            # Record held status to unified store so CRM reflects HELD state
+            try:
+                from backend.app.api.v1.caretaker import record_whatsapp_booking_to_store
+                await record_whatsapp_booking_to_store(session, status_str="Held")
+            except Exception as e:
+                logger.warning("Could not record whatsapp hold to store: %s", e)
+
             payload = WhatsAppDeckBuilder.build_step5_preview_and_payment_deck(
                 phone,
                 session=session,
@@ -324,6 +331,13 @@ class OmniStepBookingEngine:
 
         # Step 5 -> Change / Cancel button tapped
         if item_id == "action_change_cancel" or item_id.startswith("change_"):
+            try:
+                from backend.app.api.v1.caretaker import _BOOKING_EXT_METADATA
+                for meta in _BOOKING_EXT_METADATA.values():
+                    if meta.get("customer_phone") == sender and meta.get("status") == "Held":
+                        meta["status"] = "Cancelled"
+            except Exception:
+                pass
             self.inventory.release_customer_holds(sender)
             reset_session(sender)
             new_sess = self.get_session(sender)
@@ -363,6 +377,19 @@ class OmniStepBookingEngine:
             )
             await client.send_message(ticket_payload)
             outbound.append(ticket_payload)
+
+            # Persist confirmed booking in unified DB and CRM metadata store
+            try:
+                from backend.app.api.v1.caretaker import record_whatsapp_booking_to_store
+                await record_whatsapp_booking_to_store(
+                    session,
+                    status_str="Confirmed",
+                    paid_full=is_full,
+                    txn_ref=txn_ref,
+                )
+            except Exception as e:
+                logger.exception("Failed to record confirmed whatsapp booking to store: %s", e)
+
             return outbound
 
         # --- LEGACY DB-BACKED INTERACTIVE IDS (filter_*, slot_<uuid>, pay_adv_<uuid>) ---
@@ -423,6 +450,13 @@ class OmniStepBookingEngine:
             intent == Intent.CANCEL_REQUEST
             and not any([extracted.ground_id, extracted.date, extracted.start_time, extracted.day_part])
         ):
+            try:
+                from backend.app.api.v1.caretaker import _BOOKING_EXT_METADATA
+                for meta in _BOOKING_EXT_METADATA.values():
+                    if meta.get("customer_phone") == sender and meta.get("status") == "Held":
+                        meta["status"] = "Cancelled"
+            except Exception:
+                pass
             released = self.inventory.release_customer_holds(sender)
             reset_session(sender)
             cancel_msg = (

@@ -8,7 +8,10 @@ import {
   GroundTab,
   NavigationTab,
   NewBookingFormPayload,
+  PaymentStatus,
+  BookingRecordStatus,
 } from './types/turfbox';
+import { getTodayDateString } from './utils/dateUtils';
 import { useSlotWebSocket } from './hooks/useSlotWebSocket';
 import {
   getOfflineQueue,
@@ -159,7 +162,7 @@ const INITIAL_BOOKING_RECORDS: BookingRecord[] = [
     booking_ref: 'PB-802',
     customer_name: 'Ramesh XI',
     customer_phone: '9811122233',
-    date: '2026-10-27',
+    date: getTodayDateString(),
     slot_label: '07:00 PM - 08:00 PM',
     start_time: '07:00 PM',
     end_time: '08:00 PM',
@@ -171,13 +174,14 @@ const INITIAL_BOOKING_RECORDS: BookingRecord[] = [
     due_balance: 1100,
     payment_status: 'Unpaid',
     status: 'Confirmed',
+    source: 'WALK_IN',
   },
   {
     booking_id: 'b-booked-103',
     booking_ref: 'PB-803',
     customer_name: 'Vikram Strikers',
     customer_phone: '9900011122',
-    date: '2026-10-27',
+    date: getTodayDateString(),
     slot_label: '08:00 PM - 09:00 PM',
     start_time: '08:00 PM',
     end_time: '09:00 PM',
@@ -189,13 +193,14 @@ const INITIAL_BOOKING_RECORDS: BookingRecord[] = [
     due_balance: 700,
     payment_status: 'Unpaid',
     status: 'Confirmed',
+    source: 'WALK_IN',
   },
   {
     booking_id: 'b-paid-104',
     booking_ref: 'PB-804',
     customer_name: 'Royal Challengers Box',
     customer_phone: '9845012345',
-    date: '2026-10-27',
+    date: getTodayDateString(),
     slot_label: '09:00 PM - 10:00 PM',
     start_time: '09:00 PM',
     end_time: '10:00 PM',
@@ -207,6 +212,7 @@ const INITIAL_BOOKING_RECORDS: BookingRecord[] = [
     due_balance: 0,
     payment_status: 'Fully Paid',
     status: 'Confirmed',
+    source: 'WALK_IN',
   },
 ];
 
@@ -273,7 +279,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
   const [isMobileNewBookingOpen, setIsMobileNewBookingOpen] = useState<boolean>(false);
 
   const [selectedGround, setSelectedGround] = useState<GroundTab>('MCGA');
-  const [selectedDate, setSelectedDate] = useState<string>('2026-10-27');
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayDateString());
   const [prefilledSlot, setPrefilledSlot] = useState<CalendarSlotCell | null>(null);
 
   const [bookingRecords, setBookingRecords] = useState<BookingRecord[]>(
@@ -292,6 +298,46 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     getOfflineQueue().length
   );
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  const fetchLiveBookings = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/v1/crm/bookings?turf_id=${DEFAULT_TURF_ID}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          const mapped: BookingRecord[] = data.map((b: any) => ({
+            booking_id: b.booking_id,
+            booking_ref: (b.booking_ref || '').replace('#', ''),
+            customer_name: b.customer_name || 'Customer',
+            customer_phone: b.customer_phone || '',
+            date: b.date,
+            slot_label: b.slot_label,
+            start_time: b.start_time,
+            end_time: b.end_time,
+            duration_hours: b.duration_hours || 1,
+            ground_id: b.ground_id as GroundTab,
+            pitch_type: b.pitch_type as PitchType,
+            total_amount: b.total_amount,
+            advance_paid: b.advance_paid,
+            due_balance: b.due_balance,
+            payment_status: b.payment_status as PaymentStatus,
+            status: b.status as BookingRecordStatus,
+            notes: b.notes,
+            source: b.source || 'WALK_IN',
+          }));
+          setBookingRecords(mapped);
+        }
+      }
+    } catch {
+      // Keep offline/in-memory records if fetch fails
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchLiveBookings();
+    const interval = setInterval(fetchLiveBookings, 5000);
+    return () => clearInterval(interval);
+  }, [fetchLiveBookings]);
 
   useEffect(() => {
     const handleRouteChange = () => {
@@ -353,11 +399,12 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
       const custom = evt as CustomEvent;
       if (custom.detail) {
         applyEventToSlots(custom.detail);
+        fetchLiveBookings();
       }
     };
     window.addEventListener('pitchbox:ws-event', handleSimulatedWs);
     return () => window.removeEventListener('pitchbox:ws-event', handleSimulatedWs);
-  }, [applyEventToSlots]);
+  }, [applyEventToSlots, fetchLiveBookings]);
 
   const handleWalkInPing = useCallback(
     async (slot: TurfSlot, mode: 'UPI_SOUNDBOX' | 'CASH') => {
@@ -765,6 +812,8 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
           onSyncOffline={syncOfflineQueue}
           onToggleMobileMenu={() => setIsSidebarCollapsed((prev) => !prev)}
           onToggleNewBookingDrawer={() => setIsMobileNewBookingOpen(true)}
+          selectedDate={selectedDate}
+          onSelectDate={setSelectedDate}
         />
 
         {/* Accessible Unified Navigation & POS Shortcut Hooks */}
@@ -893,6 +942,8 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
                 onPayBooking={handlePayFromBookingList}
                 onCancelBooking={handleCancelBookingRecord}
                 onDeleteBooking={handleDeleteBookingRecord}
+                selectedDate={selectedDate}
+                onSelectDate={setSelectedDate}
               />
             ) : (
               <TurfBoxCalendarView
