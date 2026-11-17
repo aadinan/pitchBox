@@ -1,4 +1,4 @@
-"""PitchBox Admin, Manager & Owner Operations API Endpoints.
+﻿"""PitchBox Admin, Manager & Owner Operations API Endpoints.
 
 Provides financial ledger aggregation, ₹2,999/month platform fee cap tracking,
 caretaker shift handover variance auditing, atomic cash handover requests,
@@ -24,6 +24,7 @@ from backend.app.models.booking import Booking
 from backend.app.models.ledger import TurfBalance, EscrowLedger, OwnerAutoOffsetLedger
 from backend.app.models.voucher import CreditVoucher
 from backend.app.services.websocket_manager import ws_manager
+from backend.app.services.ground_registry import ground_registry, GroundConfig
 from backend.app.api.v1.caretaker import _BOOKING_EXT_METADATA, coerce_uuid
 
 logger = logging.getLogger(__name__)
@@ -1284,3 +1285,103 @@ async def get_date_range_analytics_report(
         ground_breakdown=ground_breakdown,
         staff_performance=staff_performance,
     )
+
+
+# ==========================================
+# Ground Management Endpoints (Single Source of Truth)
+# ==========================================
+
+class GroundResponse(BaseModel):
+    id: str
+    code: str
+    name: str
+    sport_type: str
+    format_label: str
+    open_time: str
+    close_time: str
+    slot_duration_minutes: int
+    day_rate: float
+    prime_rate: float
+    linked_ground_codes: List[str]
+    is_active: bool
+    facilities: List[str] = Field(default_factory=list)
+    weekend_surge_pct: float = 0.0
+
+
+class GroundCreateRequest(BaseModel):
+    id: Optional[str] = None
+    code: str = Field(..., min_length=1, max_length=50)
+    name: str = Field(..., min_length=1, max_length=100)
+    sport_type: str = Field(default="Football", max_length=50)
+    format_label: Optional[str] = Field(default=None, max_length=100)
+    open_time: str = Field(default="06:00")
+    close_time: str = Field(default="02:00")
+    slot_duration_minutes: int = Field(default=60, ge=15, le=240)
+    day_rate: float = Field(..., ge=0.0)
+    prime_rate: float = Field(..., ge=0.0)
+    linked_ground_codes: Optional[List[str]] = None
+    is_active: bool = True
+    facilities: Optional[List[str]] = None
+    weekend_surge_pct: Optional[float] = 0.0
+
+
+class GroundUpdateRequest(BaseModel):
+    code: Optional[str] = None
+    name: Optional[str] = None
+    sport_type: Optional[str] = None
+    format_label: Optional[str] = None
+    open_time: Optional[str] = None
+    close_time: Optional[str] = None
+    slot_duration_minutes: Optional[int] = None
+    day_rate: Optional[float] = None
+    prime_rate: Optional[float] = None
+    linked_ground_codes: Optional[List[str]] = None
+    is_active: Optional[bool] = None
+    facilities: Optional[List[str]] = None
+    weekend_surge_pct: Optional[float] = None
+
+
+@router.get("/grounds", response_model=List[GroundResponse])
+async def list_admin_grounds(
+    active_only: bool = Query(default=False, description="Filter only active grounds"),
+):
+    """Returns list of ground configurations from the shared ground registry."""
+    grounds = ground_registry.get_active_grounds() if active_only else ground_registry.get_all_grounds()
+    return [GroundResponse(**g.to_dict()) for g in grounds]
+
+
+@router.post("/grounds", response_model=GroundResponse, status_code=status.HTTP_201_CREATED)
+async def create_admin_ground(
+    payload: GroundCreateRequest,
+):
+    """Creates a new ground configuration in the shared ground registry."""
+    data = payload.model_dump(exclude_unset=True)
+    if not data.get("format_label"):
+        data["format_label"] = data["name"]
+    ground = ground_registry.create_ground(data)
+    return GroundResponse(**ground.to_dict())
+
+
+@router.put("/grounds/{ground_id}", response_model=GroundResponse)
+async def update_admin_ground(
+    ground_id: str,
+    payload: GroundUpdateRequest,
+):
+    """Updates an existing ground configuration in the shared ground registry."""
+    updates = payload.model_dump(exclude_unset=True)
+    try:
+        ground = ground_registry.update_ground(ground_id, updates)
+        return GroundResponse(**ground.to_dict())
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Ground '{ground_id}' not found")
+
+
+@router.delete("/grounds/{ground_id}")
+async def delete_admin_ground(
+    ground_id: str,
+):
+    """Deactivates a ground in the shared ground registry."""
+    success = ground_registry.delete_ground(ground_id)
+    if not success:
+        raise HTTPException(status_code=404, detail=f"Ground '{ground_id}' not found")
+    return {"status": "success", "message": f"Ground '{ground_id}' deactivated", "id": ground_id}

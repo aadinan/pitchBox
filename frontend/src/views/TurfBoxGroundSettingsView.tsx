@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { GroundTab } from '../types/turfbox';
 
 export interface GroundFacilityConfig {
@@ -86,6 +86,39 @@ export const TurfBoxGroundSettingsView: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    let isMounted = true;
+    fetch('/api/v1/admin/grounds')
+      .then((res) => {
+        if (!res.ok) throw new Error('Failed to fetch grounds');
+        return res.json();
+      })
+      .then((data: any[]) => {
+        if (isMounted && Array.isArray(data) && data.length > 0) {
+          const mapped: GroundFacilityConfig[] = data.map((d) => ({
+            id: d.id,
+            code: d.code,
+            name: d.name,
+            sportType: (d.sport_type === 'Cricket' ? 'Cricket' : d.sport_type === 'Multi-Sport' ? 'Multi-Sport' : 'Football'),
+            slotDurationMinutes: (d.slot_duration_minutes === 30 ? 30 : 60),
+            openTime: d.open_time || '06:00',
+            closeTime: d.close_time || '02:00',
+            crossMidnight: true,
+            daytimeRate: d.day_rate || 600,
+            floodlightRate: d.prime_rate || 1000,
+            weekendSurgePct: d.weekend_surge_pct || 10,
+            facilities: d.facilities || [],
+            isActive: d.is_active !== false,
+          }));
+          setGrounds(mapped);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
@@ -120,6 +153,11 @@ export const TurfBoxGroundSettingsView: React.FC = () => {
       prev.map((g) => {
         if (g.id === id) {
           const nextState = !g.isActive;
+          fetch(`/api/v1/admin/grounds/${encodeURIComponent(g.code || id)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ is_active: nextState }),
+          }).catch(() => {});
           triggerToast(`${g.code} marked as ${nextState ? 'Active' : 'Maintenance / Inactive'}`);
           return { ...g, isActive: nextState };
         }
@@ -141,10 +179,39 @@ export const TurfBoxGroundSettingsView: React.FC = () => {
     e.preventDefault();
     if (!editingGround || !editingGround.code.trim() || !editingGround.name.trim()) return;
 
+    const exists = grounds.some((g) => g.id === editingGround.id || g.code.toUpperCase() === editingGround.code.toUpperCase());
+    const method = exists ? 'PUT' : 'POST';
+    const url = exists
+      ? `/api/v1/admin/grounds/${encodeURIComponent(editingGround.code || editingGround.id)}`
+      : '/api/v1/admin/grounds';
+    const payload = {
+      id: editingGround.id,
+      code: editingGround.code,
+      name: editingGround.name,
+      sport_type: editingGround.sportType,
+      format_label: editingGround.name,
+      open_time: editingGround.openTime,
+      close_time: editingGround.closeTime,
+      slot_duration_minutes: editingGround.slotDurationMinutes,
+      day_rate: editingGround.daytimeRate,
+      prime_rate: editingGround.floodlightRate,
+      linked_ground_codes: [editingGround.code],
+      is_active: editingGround.isActive,
+      facilities: editingGround.facilities,
+      weekend_surge_pct: editingGround.weekendSurgePct,
+    };
+    fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+
     setGrounds((prev) => {
-      const exists = prev.some((g) => g.id === editingGround.id);
-      if (exists) {
-        return prev.map((g) => (g.id === editingGround.id ? editingGround : g));
+      const idx = prev.findIndex((g) => g.id === editingGround.id || g.code.toUpperCase() === editingGround.code.toUpperCase());
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = editingGround;
+        return copy;
       }
       return [...prev, editingGround];
     });

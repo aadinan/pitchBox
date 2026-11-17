@@ -1,14 +1,30 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Sun, Sunset, Moon } from 'lucide-react';
 import { BookingRecord, CalendarSlotCell, DayPart, GroundTab } from '../types/turfbox';
 
+export interface GroundConfig {
+  id: string;
+  code: string;
+  name: string;
+  sport_type: string;
+  format_label: string;
+  open_time: string;
+  close_time: string;
+  slot_duration_minutes: number;
+  day_rate: number;
+  prime_rate: number;
+  linked_ground_codes?: string[];
+  is_active: boolean;
+}
+
 interface TurfBoxCalendarViewProps {
-  selectedGround: GroundTab;
+  selectedGround: GroundTab | string;
   onSelectGround: (ground: GroundTab) => void;
   selectedDate: string;
   onSelectDate: (date: string) => void;
   onSelectSlotForBooking: (slot: CalendarSlotCell) => void;
   bookings?: BookingRecord[];
+  groundsOverride?: GroundConfig[];
 }
 
 interface DateRibbonItem {
@@ -29,152 +45,131 @@ const DATE_RIBBON: DateRibbonItem[] = [
   { date: '2026-11-01', dayShort: 'SUN', dayNum: '01' },
 ];
 
-const GROUND_TABS: { id: GroundTab; label: string; subtitle: string }[] = [
-  { id: 'MCGA', label: 'MCGA', subtitle: '7s Football' },
-  { id: 'MCGB', label: 'MCGB', subtitle: '5s Football' },
-  { id: 'MCGC', label: 'MCGC', subtitle: 'Box Cricket' },
+export const DEFAULT_GROUNDS: GroundConfig[] = [
+  {
+    id: 'grd-mcga',
+    code: 'MCGA',
+    name: 'MCGA - 7s Football',
+    sport_type: 'Football',
+    format_label: '5s Football - Pitch A',
+    open_time: '06:00',
+    close_time: '02:00',
+    slot_duration_minutes: 60,
+    day_rate: 600,
+    prime_rate: 1200,
+    is_active: true,
+  },
+  {
+    id: 'grd-mcgb',
+    code: 'MCGB',
+    name: 'MCGB - 5s Football',
+    sport_type: 'Football',
+    format_label: '5s Football - Pitch B',
+    open_time: '06:00',
+    close_time: '02:00',
+    slot_duration_minutes: 60,
+    day_rate: 500,
+    prime_rate: 1000,
+    is_active: true,
+  },
+  {
+    id: 'grd-mcgc',
+    code: 'MCGC',
+    name: 'MCGC - Box Cricket',
+    sport_type: 'Cricket',
+    format_label: 'Box Cricket Arena',
+    open_time: '06:00',
+    close_time: '02:00',
+    slot_duration_minutes: 60,
+    day_rate: 500,
+    prime_rate: 800,
+    is_active: true,
+  },
 ];
 
-function buildSlotsForGround(
-  ground: GroundTab,
+export function formatTime12(h: number, m: number): string {
+  const normH = ((h % 24) + 24) % 24;
+  const period = normH < 12 ? 'AM' : 'PM';
+  const h12 = normH % 12 === 0 ? 12 : normH % 12;
+  const mStr = String(m).padStart(2, '0');
+  return `${h12}:${mStr} ${period}`;
+}
+
+export function buildSlotsForGround(
+  groundCode: string,
   selectedDate: string,
-  bookings: BookingRecord[] = []
+  bookings: BookingRecord[] = [],
+  groundConfigs: GroundConfig[] = DEFAULT_GROUNDS
 ): CalendarSlotCell[] {
-  const baseMorningPrice = ground === 'MCGA' ? 600 : ground === 'MCGB' ? 500 : 500;
-  const baseEveningPrice = ground === 'MCGA' ? 1200 : ground === 'MCGB' ? 800 : 1000;
+  const ground = groundConfigs.find(
+    (g) => g.code.toUpperCase() === groundCode.toUpperCase()
+  ) || groundConfigs[0] || DEFAULT_GROUNDS[0];
 
-  const baseSlots: CalendarSlotCell[] = [
-    // Morning (6am - 12pm)
-    {
-      slot_id: `${ground}-0600`,
-      time_range: '6:00 AM - 6:30 AM',
-      start_time: '06:00 AM',
-      end_time: '06:30 AM',
-      day_part: 'Morning',
-      ground_id: ground,
-      status: 'Available',
-      price: baseMorningPrice,
-    },
-    {
-      slot_id: `${ground}-0630`,
-      time_range: '6:30 AM - 7:00 AM',
-      start_time: '06:30 AM',
-      end_time: '07:00 AM',
-      day_part: 'Morning',
-      ground_id: ground,
-      status: 'Available',
-      price: baseMorningPrice,
-    },
-    {
-      slot_id: `${ground}-0700`,
-      time_range: '7:00 AM - 8:00 AM',
-      start_time: '07:00 AM',
-      end_time: '08:00 AM',
-      day_part: 'Morning',
-      ground_id: ground,
-      status: 'Booked',
-      price: baseMorningPrice,
-      customer_name: 'Kiran XI',
-    },
-    {
-      slot_id: `${ground}-0800`,
-      time_range: '8:00 AM - 9:00 AM',
-      start_time: '08:00 AM',
-      end_time: '09:00 AM',
-      day_part: 'Morning',
-      ground_id: ground,
-      status: 'Available',
-      price: baseMorningPrice,
-    },
-    // Afternoon (12pm - 6pm)
-    {
-      slot_id: `${ground}-1200`,
-      time_range: '12:00 PM - 1:00 PM',
-      start_time: '12:00 PM',
-      end_time: '01:00 PM',
-      day_part: 'Afternoon',
-      ground_id: ground,
-      status: 'Available',
-      price: baseMorningPrice,
-    },
-    {
-      slot_id: `${ground}-1400`,
-      time_range: '2:00 PM - 3:00 PM',
-      start_time: '02:00 PM',
-      end_time: '03:00 PM',
-      day_part: 'Afternoon',
-      ground_id: ground,
-      status: 'Available',
-      price: baseMorningPrice,
-    },
-    {
-      slot_id: `${ground}-1600`,
-      time_range: '4:00 PM - 5:00 PM',
-      start_time: '04:00 PM',
-      end_time: '05:00 PM',
-      day_part: 'Afternoon',
-      ground_id: ground,
-      status: 'Held',
-      price: baseMorningPrice,
-    },
-    {
-      slot_id: `${ground}-1700`,
-      time_range: '5:00 PM - 6:00 PM',
-      start_time: '05:00 PM',
-      end_time: '06:00 PM',
-      day_part: 'Afternoon',
-      ground_id: ground,
-      status: 'Available',
-      price: baseMorningPrice,
-    },
-    // Evening / Prime (6pm - 12am)
-    {
-      slot_id: `${ground}-1800`,
-      time_range: '6:00 PM - 7:00 PM',
-      start_time: '06:00 PM',
-      end_time: '07:00 PM',
-      day_part: 'Evening',
-      ground_id: ground,
-      status: 'Booked',
-      price: baseEveningPrice,
-      customer_name: 'Ramesh XI',
-    },
-    {
-      slot_id: `${ground}-1900`,
-      time_range: '7:00 PM - 8:00 PM',
-      start_time: '07:00 PM',
-      end_time: '08:00 PM',
-      day_part: 'Evening',
-      ground_id: ground,
-      status: 'Available',
-      price: baseEveningPrice,
-    },
-    {
-      slot_id: `${ground}-2000`,
-      time_range: '8:00 PM - 9:00 PM',
-      start_time: '08:00 PM',
-      end_time: '09:00 PM',
-      day_part: 'Evening',
-      ground_id: ground,
-      status: 'Available',
-      price: baseEveningPrice,
-    },
-    {
-      slot_id: `${ground}-2100`,
-      time_range: '9:00 PM - 10:00 PM',
-      start_time: '09:00 PM',
-      end_time: '10:00 PM',
-      day_part: 'Evening',
-      ground_id: ground,
-      status: 'Held',
-      price: baseEveningPrice,
-    },
-  ];
+  const [openH, openM] = (ground.open_time || '06:00').split(':').map(Number);
+  const [closeH, closeM] = (ground.close_time || '02:00').split(':').map(Number);
+  const durationMins = ground.slot_duration_minutes || 60;
 
-  return baseSlots.map((slot) => {
+  // Total operating minutes calculation with cross-midnight support
+  let totalOpenMinutes = openH * 60 + openM;
+  let totalCloseMinutes = closeH * 60 + closeM;
+  if (totalCloseMinutes <= totalOpenMinutes) {
+    totalCloseMinutes += 24 * 60; // cross-midnight next day (e.g. 06:00 to 02:00 = 20 operating hours)
+  }
+
+  const generatedSlots: CalendarSlotCell[] = [];
+  let currentMinutes = totalOpenMinutes;
+
+  while (currentMinutes + durationMins <= totalCloseMinutes) {
+    const nextMinutes = currentMinutes + durationMins;
+
+    const startH = Math.floor(currentMinutes / 60);
+    const startM = currentMinutes % 60;
+    const endH = Math.floor(nextMinutes / 60);
+    const endM = nextMinutes % 60;
+
+    const startTime12 = formatTime12(startH, startM);
+    const endTime12 = formatTime12(endH, endM);
+    const timeRange = `${startTime12} - ${endTime12}`;
+
+    const slotStartHour = startH % 24;
+    const slotId = `${ground.code}-${String(slotStartHour).padStart(2, '0')}${String(startM).padStart(2, '0')}`;
+
+    // Day-part categorization:
+    // Morning: 06:00 to 12:00 (first day)
+    // Afternoon: 12:00 to 18:00 (first day)
+    // Evening: 18:00 onwards + cross-midnight hours (00:00 - 02:00 next day)
+    let dayPart: DayPart = 'Evening';
+    if (startH < 12) {
+      dayPart = 'Morning';
+    } else if (startH < 18) {
+      dayPart = 'Afternoon';
+    } else {
+      dayPart = 'Evening';
+    }
+
+    // Pricing rule: before 18:00 uses day_rate; from 18:00 onwards (including cross-midnight) uses prime_rate
+    const isPrime = startH >= 18;
+    const price = isPrime ? ground.prime_rate : ground.day_rate;
+
+    generatedSlots.push({
+      slot_id: slotId,
+      time_range: timeRange,
+      start_time: startTime12,
+      end_time: endTime12,
+      day_part: dayPart,
+      ground_id: ground.code as GroundTab,
+      status: 'Available',
+      price: price,
+    });
+
+    currentMinutes = nextMinutes;
+  }
+
+  // Merge live bookings
+  return generatedSlots.map((slot) => {
     const matchedBooking = bookings.find(
       (b) =>
-        b.ground_id === ground &&
+        b.ground_id.toUpperCase() === ground.code.toUpperCase() &&
         b.date === selectedDate &&
         b.status !== 'Cancelled' &&
         (b.start_time === slot.start_time ||
@@ -199,9 +194,37 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
   onSelectDate,
   onSelectSlotForBooking,
   bookings = [],
+  groundsOverride,
 }) => {
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
-  const slots = buildSlotsForGround(selectedGround, selectedDate, bookings);
+  const [grounds, setGrounds] = useState<GroundConfig[]>(groundsOverride || DEFAULT_GROUNDS);
+
+  useEffect(() => {
+    if (groundsOverride) {
+      setGrounds(groundsOverride);
+      return;
+    }
+    let isMounted = true;
+    fetch('/api/v1/admin/grounds?active_only=true')
+      .then((res) => {
+        if (!res.ok) throw new Error('Failed to fetch grounds');
+        return res.json();
+      })
+      .then((data: GroundConfig[]) => {
+        if (isMounted && Array.isArray(data) && data.length > 0) {
+          setGrounds(data.filter((g) => g.is_active));
+        }
+      })
+      .catch(() => {
+        // Fallback to DEFAULT_GROUNDS gracefully on network error or offline preview
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, [groundsOverride]);
+
+  const activeGrounds = grounds.filter((g) => g.is_active);
+  const slots = buildSlotsForGround(selectedGround, selectedDate, bookings, activeGrounds);
 
   const renderDayPartSection = (
     dayPart: DayPart,
@@ -320,30 +343,43 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
           </p>
         </div>
 
-        {/* Ground Selector Tabs: MCGA, MCGB, MCGC */}
+        {/* Dynamic Ground Selector Tabs */}
         <div
           role="tablist"
           aria-label="Ground Selector"
-          className="flex items-center gap-2 bg-slate-900/30 backdrop-blur p-1.5 rounded-2xl border border-white/20"
+          className="flex flex-wrap items-center gap-2 bg-slate-900/30 backdrop-blur p-1.5 rounded-2xl border border-white/20"
         >
-          {GROUND_TABS.map((tab) => {
-            const active = selectedGround === tab.id;
+          {activeGrounds.map((tab) => {
+            const active = selectedGround.toUpperCase() === tab.code.toUpperCase();
+            const sportEmoji = tab.sport_type?.toLowerCase().includes('foot')
+              ? '⚽'
+              : tab.sport_type?.toLowerCase().includes('crick')
+              ? '🏏'
+              : '🏟️';
             return (
               <button
-                key={tab.id}
+                key={tab.code}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                data-testid={`ground-tab-${tab.id}`}
-                onClick={() => onSelectGround(tab.id)}
-                className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all ${
+                data-testid={`ground-tab-${tab.code}`}
+                onClick={() => onSelectGround(tab.code as GroundTab)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all text-left ${
                   active
                     ? 'bg-white text-teal-800 shadow-sm'
                     : 'text-white/90 hover:text-white hover:bg-white/10'
                 }`}
               >
-                <div>{tab.label}</div>
-                <div className="text-[10px] font-medium opacity-80">{tab.subtitle}</div>
+                <div className="flex items-center gap-1.5">
+                  <span>{sportEmoji}</span>
+                  <span>{tab.code}</span>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/10 text-emerald-800">
+                    ₹{tab.day_rate}/₹{tab.prime_rate}
+                  </span>
+                </div>
+                <div className="text-[10px] font-medium opacity-80 truncate max-w-[140px]">
+                  {tab.format_label || tab.name}
+                </div>
               </button>
             );
           })}
@@ -400,7 +436,7 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
         )}
         {renderDayPartSection(
           'Evening',
-          '🌙 Evening / Prime (6pm – 12am)',
+          '🌙 Evening / Prime (6pm – 12am+)',
           <Moon className="w-4 h-4 text-indigo-600" />
         )}
       </div>

@@ -1,4 +1,4 @@
-"""PitchBox Caretaker Mobile PWA API & WebSocket Endpoints.
+﻿"""PitchBox Caretaker Mobile PWA API & WebSocket Endpoints.
 
 Enforces online live availability checks, anti-leakage Dual-Pill Drawer, and check-in workflows.
 """
@@ -24,10 +24,12 @@ from backend.app.crud.booking import (
     SlotStateError,
 )
 from backend.app.services.websocket_manager import ws_manager
+from backend.app.services.ground_registry import ground_registry
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/crm", tags=["Caretaker CRM"])
+slots_router = APIRouter(prefix="/slots", tags=["Slots & Availability"])
 
 # In-memory metadata store for extended TurfBox fields (ground_id, pitch_type, notes, discount)
 _BOOKING_EXT_METADATA: Dict[str, Dict[str, Any]] = {}
@@ -167,23 +169,24 @@ def _resolve_ground_name(ground_id: Optional[str]) -> str:
         return "MCGC (Box Cricket)"
     if normalized in ("mcga", "ground-a") or normalized.endswith("a"):
         return "MCGA (7s Football)"
-    return "MCGA (7s Football)"
+    g = ground_registry.get_ground(ground_id)
+    if g:
+        return f"{g.name} ({g.format_label})"
+    return f"Ground {ground_id.upper()}"
 
 
 def _normalize_ground_code(ground_id: Optional[str]) -> str:
     if not ground_id:
         return "MCGA"
-    normalized = ground_id.strip().lower()
-    if normalized in ("mcgb", "ground-b") or normalized.endswith("b"):
-        return "MCGB"
-    if normalized in ("mcgc", "ground-c") or normalized.endswith("c"):
-        return "MCGC"
-    return "MCGA"
+    return ground_registry.normalize_code(ground_id)
 
 
 def _resolve_pitch_type(ground_code: str, custom_pitch_type: Optional[str] = None) -> str:
     if custom_pitch_type:
         return custom_pitch_type
+    g = ground_registry.get_ground(ground_code)
+    if g:
+        return g.format_label
     code = ground_code.upper()
     if code == "MCGB":
         return "5s Football"
@@ -206,58 +209,144 @@ def _compute_payment_status(advance_paid: float, due_balance: float) -> str:
     return "Fully Paid"
 
 
+def _get_whatsapp_inventory():
+    try:
+        from backend.app.api.v1.whatsapp import INVENTORY_MANAGER
+        return INVENTORY_MANAGER
+    except Exception:
+        return None
+
+
 @router.get("/slots/{turf_id}")
+@router.get("/slots")
+@slots_router.get("/{turf_id}")
+@slots_router.get("")
 async def get_caretaker_slots(
-    turf_id: uuid.UUID,
+    turf_id: Optional[uuid.UUID] = None,
     ground_id: Optional[str] = Query(default=None, description="Optional ground filter"),
+    date: Optional[str] = Query(default=None, description="Target date YYYY-MM-DD"),
     days: int = Query(default=1, ge=1, le=7, description="Number of calendar days (1-7)"),
     session: AsyncSession = Depends(get_db),
 ):
-    """Fetches upcoming slots for the caretaker mobile web calendar with multi-ground and cross-midnight metadata."""
-    max_limit = max(48, days * 24)
-    stmt = select(Slot).where(Slot.turf_id == turf_id)
+    """Fetches upcoming slots with zero-gap full operating-hours generation,
+    merging live CRM and WhatsApp booking states."""
+    effective_turf_id = turf_id or uuid.UUID("11111111-1111-1111-1111-111111111111")
 
+    # 1. Fetch persisted DB slots for this turf
+    stmt = select(Slot).where(Slot.turf_id == effective_turf_id)
     if ground_id is not None and hasattr(Slot, "ground_id"):
         stmt = stmt.where(getattr(Slot, "ground_id") == ground_id)
-
-    stmt = stmt.order_by(Slot.start_time).limit(max_limit)
     result = await session.execute(stmt)
-    slots = list(result.scalars().all())
+    db_slots = list(result.scalars().all())
 
-    if ground_id is not None and not hasattr(Slot, "ground_id"):
-        slots = [
-            s
-            for s in slots
-            if getattr(s, "ground_id", ground_id) == ground_id
-        ]
+    db_slot_map: Dict[Tuple[str, str], Slot] = {}
+    for s in db_slots:
+        s_gid = getattr(s, "ground_id", None) or ground_id or "MCGA"
+        norm_code = ground_registry.normalize_code(s_gid)
+        key = (norm_code, s.start_time.strftime("%Y-%m-%d %H:%M"))
+        db_slot_map[key] = s
 
-    if slots and days < 7:
-        first_date = slots[0].start_time.date()
-        cutoff_date = first_date + timedelta(days=days)
-        slots = [s for s in slots if s.start_time.date() < cutoff_date]
+    # 2. Determine target grounds & date
+    target_grounds = []
+    if ground_id is not None and ground_id.strip() and ground_id.lower() != "all":
+        g_obj = ground_registry.get_ground(ground_id)
+        if g_obj:
+            target_grounds = [g_obj]
+    if not target_grounds:
+        target_grounds = ground_registry.get_active_grounds()
 
-    response_payload = []
-    for s in slots:
-        slot_ground_id = getattr(s, "ground_id", None) or ground_id or "ground-a"
-        slot_ground_name = getattr(s, "ground_name", None) or _resolve_ground_name(slot_ground_id)
-        is_cross_midnight = s.start_time.hour >= 22
-        logical_date = s.start_time.date().isoformat()
+    if date:
+        try:
+            base_date = datetime.strptime(date.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            base_date = datetime.now(timezone.utc).date()
+    else:
+        if db_slots:
+            base_date = db_slots[0].start_time.date()
+        else:
+            base_date = datetime.now(timezone.utc).date()
 
-        response_payload.append(
-            {
+    inv = _get_whatsapp_inventory()
+    now_utc = datetime.now(timezone.utc)
+
+    # 3. Generate consecutive slots for each day and ground
+    generated_payload: List[Dict[str, Any]] = []
+    matched_db_slot_ids = set()
+
+    for d in range(min(days, 7)):
+        cur_date = base_date + timedelta(days=d)
+        for g in target_grounds:
+            consecutive = ground_registry.generate_consecutive_slots(
+                g.code,
+                cur_date,
+                turf_id=str(effective_turf_id),
+            )
+            for s_info in consecutive:
+                slot_st = datetime.fromisoformat(s_info["start_time"])
+                slot_key = (g.code, slot_st.strftime("%Y-%m-%d %H:%M"))
+
+                # Check DB slot match
+                if slot_key in db_slot_map:
+                    matched_s = db_slot_map[slot_key]
+                    s_info["slot_id"] = str(matched_s.id)
+                    s_info["status"] = matched_s.status
+                    s_info["hourly_rate"] = float(matched_s.price)
+                    s_info["price"] = float(matched_s.price)
+                    matched_db_slot_ids.add(matched_s.id)
+
+                # Check WhatsApp inventory hold/book
+                if inv and s_info["status"] == "AVAILABLE":
+                    date_str = cur_date.isoformat()
+                    hr_str = slot_st.strftime("%H:%M")
+                    for unit in (g.linked_ground_codes or [g.code]):
+                        lock = inv._locks.get((date_str, hr_str, unit))
+                        if lock:
+                            if lock.get("status") == "HELD" and lock.get("expires_at") and lock["expires_at"] > now_utc:
+                                s_info["status"] = "HELD"
+                                break
+                            elif lock.get("status") == "BOOKED":
+                                s_info["status"] = "BOOKED"
+                                break
+
+                # Check CRM _BOOKING_EXT_METADATA for walk-in booking details
+                for b_id, meta in _BOOKING_EXT_METADATA.items():
+                    if (
+                        meta.get("ground_id") == g.code
+                        and meta.get("start_time") == slot_st.strftime("%I:%M %p")
+                        and meta.get("status") != "Cancelled"
+                    ):
+                        s_info["status"] = "BOOKED"
+                        s_info["customer_name"] = meta.get("customer_name")
+                        s_info["booking_ref"] = meta.get("booking_ref")
+                        break
+
+                generated_payload.append(s_info)
+
+    # 4. If there were DB slots that didn't match standard hours, prepend them
+    unmatched_db_payload = []
+    for s in db_slots:
+        if s.id not in matched_db_slot_ids:
+            slot_ground_id = getattr(s, "ground_id", None) or ground_id or "MCGA"
+            slot_ground_name = getattr(s, "ground_name", None) or _resolve_ground_name(slot_ground_id)
+            is_cross_midnight = s.start_time.hour >= 22
+            unmatched_db_payload.append({
                 "slot_id": str(s.id),
+                "turf_id": str(s.turf_id),
                 "start_time": s.start_time.isoformat(),
                 "end_time": s.end_time.isoformat(),
                 "status": s.status,
                 "hourly_rate": float(s.price),
+                "price": float(s.price),
                 "ground_id": slot_ground_id,
                 "ground_name": slot_ground_name,
-                "date": logical_date,
+                "pitch_type": _resolve_pitch_type(slot_ground_id),
+                "date": s.start_time.date().isoformat(),
+                "time_range": f"{s.start_time.strftime('%I:%M %p').lstrip('0')} - {s.end_time.strftime('%I:%M %p').lstrip('0')}",
+                "day_part": "Evening" if is_cross_midnight or s.start_time.hour >= 18 else ("Morning" if s.start_time.hour < 12 else "Afternoon"),
                 "is_cross_midnight": is_cross_midnight,
-            }
-        )
+            })
 
-    return response_payload
+    return unmatched_db_payload + generated_payload
 
 
 @router.post("/bookings", response_model=BookingDetailResponse, status_code=status.HTTP_201_CREATED)

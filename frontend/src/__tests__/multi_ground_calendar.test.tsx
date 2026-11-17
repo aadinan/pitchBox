@@ -1,9 +1,10 @@
-import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+﻿import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DayPicker } from '../components/DayPicker';
 import { GroundSelector } from '../components/GroundSelector';
 import { CrossMidnightSlotCard } from '../components/CrossMidnightSlotCard';
 import { MultiGroundCalendar } from '../components/MultiGroundCalendar';
+import { TurfBoxCalendarView, buildSlotsForGround, GroundConfig } from '../views/TurfBoxCalendarView';
 import { CalendarDay, Ground, TurfSlot } from '../types/slot';
 
 const mockDays: CalendarDay[] = [
@@ -164,5 +165,124 @@ describe('Slice 1: Multi-Ground Calendar & Cross-Midnight Support', () => {
     expect(screen.getByTestId('empty-block-slots-btn').textContent).toContain(
       '[+ Block Slots]'
     );
+  });
+
+  it('TurfBoxCalendarView dynamically loads active grounds from /api/v1/admin/grounds and renders ground tabs with rates', async () => {
+    const mockApiGrounds: GroundConfig[] = [
+      {
+        id: 'grd-mcga',
+        code: 'MCGA',
+        name: 'MCGA - 7s Football',
+        sport_type: 'Football',
+        format_label: '7s/9s Football',
+        open_time: '06:00',
+        close_time: '02:00',
+        slot_duration_minutes: 60,
+        day_rate: 650,
+        prime_rate: 1250,
+        is_active: true,
+      },
+      {
+        id: 'grd-mcgd',
+        code: 'MCGD',
+        name: 'MCGD - Multi-Sport Cage',
+        sport_type: 'Multi-Sport',
+        format_label: 'Cage Arena',
+        open_time: '06:00',
+        close_time: '02:00',
+        slot_duration_minutes: 60,
+        day_rate: 750,
+        prime_rate: 1150,
+        is_active: true,
+      },
+    ];
+
+    const originalFetch = global.fetch;
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => mockApiGrounds,
+    } as any);
+
+    try {
+      render(
+        <TurfBoxCalendarView
+          selectedGround="MCGA"
+          onSelectGround={vi.fn()}
+          selectedDate="2026-10-27"
+          onSelectDate={vi.fn()}
+          onSelectSlotForBooking={vi.fn()}
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('ground-tab-MCGD')).toBeTruthy();
+      });
+
+      const mcgdTab = screen.getByTestId('ground-tab-MCGD');
+      expect(mcgdTab.textContent).toContain('MCGD');
+      expect(mcgdTab.textContent).toContain('Cage Arena');
+      expect(mcgdTab.textContent).toContain('₹750/₹1150');
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('TurfBoxCalendarView generates and renders all 20 consecutive hourly slots across full operating window (06:00 AM - 02:00 AM) without gaps', () => {
+    // 1. Direct generator verification
+    const slots = buildSlotsForGround('MCGA', '2026-10-27');
+    expect(slots).toHaveLength(20);
+
+    // Morning: exactly 6 slots from 06:00 AM to 12:00 PM
+    const morningSlots = slots.filter((s) => s.day_part === 'Morning');
+    expect(morningSlots).toHaveLength(6);
+    expect(morningSlots[0].start_time).toBe('6:00 AM');
+    expect(morningSlots[0].end_time).toBe('7:00 AM');
+    expect(morningSlots[5].start_time).toBe('11:00 AM');
+    expect(morningSlots[5].end_time).toBe('12:00 PM');
+    morningSlots.forEach((s) => expect(s.price).toBe(600));
+
+    // Afternoon: exactly 6 slots from 12:00 PM to 06:00 PM
+    const afternoonSlots = slots.filter((s) => s.day_part === 'Afternoon');
+    expect(afternoonSlots).toHaveLength(6);
+    expect(afternoonSlots[0].start_time).toBe('12:00 PM');
+    expect(afternoonSlots[0].end_time).toBe('1:00 PM');
+    expect(afternoonSlots[5].start_time).toBe('5:00 PM');
+    expect(afternoonSlots[5].end_time).toBe('6:00 PM');
+    afternoonSlots.forEach((s) => expect(s.price).toBe(600));
+
+    // Evening: exactly 8 slots from 06:00 PM to 02:00 AM (cross-midnight)
+    const eveningSlots = slots.filter((s) => s.day_part === 'Evening');
+    expect(eveningSlots).toHaveLength(8);
+    expect(eveningSlots[0].start_time).toBe('6:00 PM');
+    expect(eveningSlots[0].end_time).toBe('7:00 PM');
+    expect(eveningSlots[6].start_time).toBe('12:00 AM');
+    expect(eveningSlots[6].end_time).toBe('1:00 AM');
+    expect(eveningSlots[7].start_time).toBe('1:00 AM');
+    expect(eveningSlots[7].end_time).toBe('2:00 AM');
+    eveningSlots.forEach((s) => expect(s.price).toBe(1200));
+
+    // 2. Render view and check DOM sections
+    render(
+      <TurfBoxCalendarView
+        selectedGround="MCGA"
+        onSelectGround={vi.fn()}
+        selectedDate="2026-10-27"
+        onSelectDate={vi.fn()}
+        onSelectSlotForBooking={vi.fn()}
+      />
+    );
+
+    const morningSection = screen.getByTestId('daypart-section-morning');
+    expect(morningSection.textContent).toContain('6 Available');
+
+    const afternoonSection = screen.getByTestId('daypart-section-afternoon');
+    expect(afternoonSection.textContent).toContain('6 Available');
+
+    const eveningSection = screen.getByTestId('daypart-section-evening');
+    expect(eveningSection.textContent).toContain('8 Available');
+
+    // Verify cross-midnight slot cards render correctly in DOM
+    expect(screen.getByTestId('calendar-slot-MCGA-0000')).toBeTruthy();
+    expect(screen.getByTestId('calendar-slot-MCGA-0100')).toBeTruthy();
   });
 });
