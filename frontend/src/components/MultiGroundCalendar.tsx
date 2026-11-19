@@ -107,18 +107,18 @@ export const MultiGroundCalendar: React.FC<MultiGroundCalendarProps> = ({
         key={ground.ground_id}
         aria-label={ground.name}
         data-testid={`ground-section-${ground.ground_id}`}
-        className="bg-[#090D16] border-2 border-[#1E2D40] rounded-2xl p-3.5 space-y-4"
+        className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-4 shadow-sm"
       >
-        <div className="flex items-center justify-between border-b border-[#1E2D40] pb-2.5">
+        <div className="flex items-center justify-between border-b border-slate-200 pb-2.5">
           <div>
-            <h3 className="text-sm sm:text-base font-black uppercase tracking-wider text-[#10B981]">
+            <h3 className="text-sm sm:text-base font-extrabold uppercase tracking-wider text-slate-900">
               {ground.name}
             </h3>
-            <p className="text-xs font-mono text-gray-400">
+            <p className="text-xs font-mono text-slate-500">
               {ground.pitch_types.join(' • ')}
             </p>
           </div>
-          <span className="px-2.5 py-1 rounded-lg bg-[#0B2620] border border-[#10B981]/50 text-[#10B981] font-mono font-extrabold text-xs">
+          <span className="px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 font-mono font-extrabold text-xs">
             {groundSlots.length} Slots
           </span>
         </div>
@@ -126,16 +126,16 @@ export const MultiGroundCalendar: React.FC<MultiGroundCalendarProps> = ({
         {groundSlots.length === 0 ? (
           <div
             data-testid={`empty-ground-${ground.ground_id}`}
-            className="rounded-2xl border-2 border-dashed border-[#06B6D4]/40 bg-[#0F1927]/60 p-6 text-center space-y-3"
+            className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 p-6 text-center space-y-3"
           >
-            <ShieldAlert className="w-7 h-7 text-[#06B6D4] mx-auto" />
-            <p className="text-sm font-black uppercase tracking-wide text-gray-200">
+            <ShieldAlert className="w-7 h-7 text-slate-400 mx-auto" />
+            <p className="text-sm font-bold uppercase tracking-wide text-slate-700">
               No slots scheduled
             </p>
             <button
               type="button"
               onClick={onBlockSlotsClick}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B2620] border border-[#10B981] text-[#10B981] font-black text-xs uppercase"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-50 border border-teal-300 text-teal-800 font-bold text-xs uppercase hover:bg-teal-100 transition"
             >
               <PlusCircle className="w-3.5 h-3.5" />
               [+ Block Slots]
@@ -186,7 +186,7 @@ export const MultiGroundCalendar: React.FC<MultiGroundCalendarProps> = ({
   return (
     <div
       data-testid="multi-ground-calendar"
-      className="space-y-4 bg-[#090D16] text-white"
+      className="space-y-4 bg-slate-50/50 text-slate-900"
     >
       {/* 1. 7-Day Horizontal Date Pill Strip */}
       <DayPicker
@@ -206,13 +206,13 @@ export const MultiGroundCalendar: React.FC<MultiGroundCalendarProps> = ({
       {filteredSlots.length === 0 ? (
         <div
           data-testid="empty-slots-wireframe"
-          className="rounded-2xl border-2 border-dashed border-[#06B6D4]/50 bg-[#0F1927]/80 p-8 text-center space-y-3"
+          className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center space-y-3 shadow-2xs"
         >
-          <ShieldAlert className="w-10 h-10 text-[#06B6D4] mx-auto" />
-          <h3 className="text-base sm:text-lg font-black uppercase tracking-wider text-white">
+          <ShieldAlert className="w-10 h-10 text-slate-400 mx-auto" />
+          <h3 className="text-base sm:text-lg font-extrabold uppercase tracking-wider text-slate-900">
             No slots scheduled
           </h3>
-          <p className="text-xs font-mono text-gray-400 max-w-md mx-auto">
+          <p className="text-xs font-mono text-slate-500 max-w-md mx-auto">
             Zero active match slots found for {selectedDate}. You can open slots
             or create a maintenance block.
           </p>
@@ -220,7 +220,7 @@ export const MultiGroundCalendar: React.FC<MultiGroundCalendarProps> = ({
             type="button"
             onClick={onBlockSlotsClick}
             data-testid="empty-block-slots-btn"
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0B2620] border-2 border-[#10B981] text-[#10B981] font-black text-xs uppercase tracking-wider hover:bg-[#10B981] hover:text-black transition-all"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-50 border border-teal-300 text-teal-800 font-extrabold text-xs uppercase tracking-wider hover:bg-teal-100 transition-all"
           >
             <PlusCircle className="w-4 h-4" />
             [+ Block Slots]

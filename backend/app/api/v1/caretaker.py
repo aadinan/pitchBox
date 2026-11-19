@@ -268,7 +268,29 @@ async def record_whatsapp_booking_to_store(
         cust_name = getattr(session_state, "customer_name", None) or f"WhatsApp Squad ({cust_phone[-4:] if len(cust_phone) >= 4 else 'WA'})"
 
         slot_status = SlotStatus.BOOKED.value if status_str == "Confirmed" else SlotStatus.HELD.value
-        booking_id = uuid.uuid4()
+
+        # Reuse existing metadata ID if this session/booking_ref is already tracked
+        existing_meta_id = None
+        for mid, mdata in list(_BOOKING_EXT_METADATA.items()):
+            if mdata.get("booking_ref") == booking_ref:
+                existing_meta_id = mid
+                break
+            if (
+                mdata.get("customer_phone") == cust_phone
+                and mdata.get("ground_id") == ground_code
+                and mdata.get("date") == date_str
+                and mdata.get("status") in ("Held", "Confirmed")
+            ):
+                existing_meta_id = mid
+                break
+
+        if existing_meta_id:
+            try:
+                booking_id = uuid.UUID(existing_meta_id)
+            except Exception:
+                booking_id = uuid.uuid4()
+        else:
+            booking_id = uuid.uuid4()
 
         # Database persistence
         async def _persist_in_db(db_session: AsyncSession):
@@ -413,6 +435,21 @@ async def record_whatsapp_booking_to_store(
             "date": date_str,
             "payment_status": payment_status,
         }
+        # Clean up any stale or previous held entry for this booking_ref or customer hold
+        for mid in list(_BOOKING_EXT_METADATA.keys()):
+            if mid != str(booking_id):
+                m = _BOOKING_EXT_METADATA[mid]
+                if m.get("booking_ref") == booking_ref:
+                    _BOOKING_EXT_METADATA.pop(mid, None)
+                elif (
+                    m.get("customer_phone") == cust_phone
+                    and m.get("ground_id") == ground_code
+                    and m.get("date") == date_str
+                    and m.get("status") == "Held"
+                    and status_str == "Confirmed"
+                ):
+                    _BOOKING_EXT_METADATA.pop(mid, None)
+
         _BOOKING_EXT_METADATA[str(booking_id)] = meta_dict
 
         # Broadcast WebSocket event
@@ -907,8 +944,37 @@ async def list_crm_bookings(
             return dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc)
 
-    items.sort(key=lambda pair: _sort_dt_key(pair[0]), reverse=True)
-    return [pair[1] for pair in items]
+    # Deduplicate items by booking_ref, prioritizing Confirmed/Completed over Held
+    status_priority = {
+        "Completed": 5,
+        "In Play": 4,
+        "Confirmed": 3,
+        "Held": 2,
+        "Cancelled": 1,
+        "Deleted": 0,
+    }
+    deduped: Dict[str, tuple[datetime, BookingDetailResponse]] = {}
+    for dt_val, detail in items:
+        raw_ref = (detail.booking_ref or "").strip().upper()
+        if not raw_ref or raw_ref in ("#", "#NONE"):
+            ref_key = f"{detail.ground_id}_{detail.date}_{detail.start_time}"
+        else:
+            ref_key = raw_ref
+
+        if ref_key not in deduped:
+            deduped[ref_key] = (dt_val, detail)
+        else:
+            existing_dt, existing_detail = deduped[ref_key]
+            existing_weight = status_priority.get(existing_detail.status, 2)
+            current_weight = status_priority.get(detail.status, 2)
+            if current_weight > existing_weight:
+                deduped[ref_key] = (dt_val, detail)
+            elif current_weight == existing_weight and detail.advance_paid >= existing_detail.advance_paid:
+                deduped[ref_key] = (dt_val, detail)
+
+    final_items = list(deduped.values())
+    final_items.sort(key=lambda pair: _sort_dt_key(pair[0]), reverse=True)
+    return [pair[1] for pair in final_items]
 
 
 @router.post("/bookings/{booking_id}/cancel", response_model=CancelBookingResponse)

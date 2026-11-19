@@ -11,9 +11,10 @@ import {
   Check,
   X,
   Ticket,
+  Download,
 } from 'lucide-react';
 import { BookingRecord } from '../types/turfbox';
-import { getTodayDateString, formatDisplayDate } from '../utils/dateUtils';
+import { getTodayDateString } from '../utils/dateUtils';
 
 interface TurfBoxBookingListViewProps {
   bookings: BookingRecord[];
@@ -32,7 +33,7 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
   onCancelBooking,
   onDeleteBooking,
   selectedDate,
-  onSelectDate,
+  onSelectDate: _onSelectDate,
 }) => {
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [dateFilter, setDateFilter] = useState<string>('ALL'); // ALL, TODAY, SELECTED
@@ -461,6 +462,19 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
                   <span>WhatsApp Share</span>
                 </a>
               </div>
+
+              {/* Shareable High-Resolution Match Pass Graphic */}
+              <a
+                href={`/api/v1/schedule/match-pass/${selectedMatchPass.booking_ref.replace('#', '')}`}
+                target="_blank"
+                rel="noreferrer"
+                download={`match-pass-${selectedMatchPass.booking_ref.replace('#', '')}.png`}
+                data-testid="download-pass-image-btn"
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-extrabold text-xs shadow-sm transition"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download / Share Pass Image (PNG)</span>
+              </a>
             </div>
           </div>
         </div>

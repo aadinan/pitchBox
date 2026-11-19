@@ -415,7 +415,7 @@ class WhatsAppDeckBuilder:
         session: BookingSessionState,
         today_date: Optional[dt_date] = None,
     ) -> dict:
-        """Step 2: Date Selection 3-Button Quick Reply ([Today] [Tomorrow] [Next 7 Days])."""
+        """Step 2: Date Selection 3-Button Quick Reply ([Today] [Tomorrow] [Pick Date])."""
         base_date = today_date or datetime.now(timezone.utc).date()
         tmrw_date = base_date + timedelta(days=1)
         ground_info = GROUND_CATALOG.get(session.ground_id or GroundId.FULL_7S.value)
@@ -423,7 +423,7 @@ class WhatsAppDeckBuilder:
 
         body = (
             f"✅ *Pitch:* {ground_title}\n"
-            f"💰 *Tariff:* ₹{int(ground_info['hourly_rate'])}/hr (₹100/hr Advance)\n\n"
+            f"💰 *Price:* ₹{int(ground_info['hourly_rate'])}/hr (₹100/hr Advance)\n\n"
             f"📅 *Which day are you playing?*\n\n"
             f"💡 _Or simply type any date and time (e.g. 'Wednesday 8pm to 10pm' or '5 Nov 9pm')._"
         )
@@ -469,14 +469,14 @@ class WhatsAppDeckBuilder:
         session: BookingSessionState,
         today_date: Optional[dt_date] = None,
     ) -> dict:
-        """Step 2b: 7-Day Date Picker Interactive List when user taps 'Pick Date'."""
+        """Step 2b: 10-Day Date Picker Interactive List when user taps 'Pick Date' (Meta 10-row limit)."""
         base_date = today_date or datetime.now(timezone.utc).date()
         ground_info = GROUND_CATALOG.get(session.ground_id or GroundId.FULL_7S.value)
         ground_title = ground_info["short_title"] if ground_info else "Pitch"
         rate = int(ground_info["hourly_rate"]) if ground_info else 1400
 
         rows = []
-        for offset in range(7):
+        for offset in range(10):
             d = base_date + timedelta(days=offset)
             title = d.strftime("%a, %d %b")
             label = "Today" if offset == 0 else ("Tomorrow" if offset == 1 else d.strftime("%A"))
@@ -497,7 +497,7 @@ class WhatsAppDeckBuilder:
                 "body": {"text": f"Select your match date for *{ground_title}*:"},
                 "action": {
                     "button": "Select Date",
-                    "sections": [{"title": "Next 7 Days", "rows": rows}],
+                    "sections": [{"title": "Next 10 Days", "rows": rows}],
                 },
             },
         }

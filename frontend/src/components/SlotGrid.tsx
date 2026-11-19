@@ -41,90 +41,90 @@ export const STATUS_STYLES: Record<
   }
 > = {
   AVAILABLE: {
-    bg: 'bg-[#0F291E]',
-    border: 'border-[#22C55E]',
-    badgeBg: 'bg-[#22C55E]',
-    badgeText: 'text-black',
+    bg: 'bg-emerald-50/70',
+    border: 'border-emerald-300',
+    badgeBg: 'bg-emerald-100',
+    badgeText: 'text-emerald-800',
     label: 'AVAILABLE',
     hex: '#22C55E',
   },
   HELD: {
-    bg: 'bg-[#2E2008]',
-    border: 'border-[#F59E0B]',
-    badgeBg: 'bg-[#F59E0B]',
-    badgeText: 'text-black',
+    bg: 'bg-amber-50/70',
+    border: 'border-amber-300',
+    badgeBg: 'bg-amber-100',
+    badgeText: 'text-amber-800',
     label: 'HELD (5M LOCK)',
     hex: '#F59E0B',
   },
   BOOKED: {
-    bg: 'bg-[#0B2620]',
-    border: 'border-[#10B981]',
-    badgeBg: 'bg-[#10B981]',
-    badgeText: 'text-black',
+    bg: 'bg-sky-50/70',
+    border: 'border-sky-300',
+    badgeBg: 'bg-sky-100',
+    badgeText: 'text-sky-800',
     label: 'BOOKED • ADVANCE PAID',
     hex: '#10B981',
   },
   IN_PLAY: {
-    bg: 'bg-[#0F1E3A]',
-    border: 'border-[#3B82F6]',
-    badgeBg: 'bg-[#3B82F6]',
-    badgeText: 'text-white',
+    bg: 'bg-amber-50/70',
+    border: 'border-amber-300',
+    badgeBg: 'bg-amber-100',
+    badgeText: 'text-amber-800',
     label: 'IN PLAY • ON GROUND',
     hex: '#3B82F6',
   },
   LATE_OVERDUE: {
-    bg: 'bg-[#311115]',
-    border: 'border-[#EF4444]',
-    badgeBg: 'bg-[#EF4444]',
-    badgeText: 'text-white',
+    bg: 'bg-rose-50/70',
+    border: 'border-rose-300',
+    badgeBg: 'bg-rose-100',
+    badgeText: 'text-rose-800',
     label: 'LATE OVERDUE (SOS)',
     hex: '#EF4444',
   },
   COMPLETED: {
-    bg: 'bg-[#181B20]',
-    border: 'border-[#6B7280]',
-    badgeBg: 'bg-[#6B7280]',
-    badgeText: 'text-white',
+    bg: 'bg-slate-50',
+    border: 'border-slate-200',
+    badgeBg: 'bg-slate-100',
+    badgeText: 'text-slate-700',
     label: 'COMPLETED & SETTLED',
     hex: '#6B7280',
   },
   CANCELLED_CREDITED: {
-    bg: 'bg-[#181B20]',
-    border: 'border-[#6B7280]',
-    badgeBg: 'bg-[#6B7280]',
-    badgeText: 'text-white',
+    bg: 'bg-slate-50',
+    border: 'border-slate-200',
+    badgeBg: 'bg-slate-100',
+    badgeText: 'text-slate-700',
     label: 'CANCELLED (CREDITED)',
     hex: '#6B7280',
   },
   CANCELLED_PARTIAL: {
-    bg: 'bg-[#181B20]',
-    border: 'border-[#6B7280]',
-    badgeBg: 'bg-[#6B7280]',
-    badgeText: 'text-white',
+    bg: 'bg-slate-50',
+    border: 'border-slate-200',
+    badgeBg: 'bg-slate-100',
+    badgeText: 'text-slate-700',
     label: 'CANCELLED (50% VOUCHER)',
     hex: '#6B7280',
   },
   FORFEITED: {
-    bg: 'bg-[#281418]',
-    border: 'border-[#EF4444]',
-    badgeBg: 'bg-[#EF4444]',
-    badgeText: 'text-white',
+    bg: 'bg-rose-50/60',
+    border: 'border-rose-200',
+    badgeBg: 'bg-rose-100',
+    badgeText: 'text-rose-800',
     label: 'FORFEITED ADVANCE',
     hex: '#EF4444',
   },
   NO_SHOW_RELEASED: {
-    bg: 'bg-[#281418]',
-    border: 'border-[#EF4444]',
-    badgeBg: 'bg-[#EF4444]',
-    badgeText: 'text-white',
+    bg: 'bg-rose-50/60',
+    border: 'border-rose-200',
+    badgeBg: 'bg-rose-100',
+    badgeText: 'text-rose-800',
     label: 'NO-SHOW RELEASED',
     hex: '#EF4444',
   },
   BLOCKED: {
-    bg: 'bg-[#1C1D24]',
-    border: 'border-[#4B5563]',
-    badgeBg: 'bg-[#4B5563]',
-    badgeText: 'text-white',
+    bg: 'bg-slate-100',
+    border: 'border-slate-200',
+    badgeBg: 'bg-slate-200',
+    badgeText: 'text-slate-600',
     label: 'BLOCKED / MAINTENANCE',
     hex: '#4B5563',
   },
@@ -184,10 +184,10 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
               key={pitch}
               type="button"
               onClick={() => onSelectPitch(pitch)}
-              className={`py-3 px-3 rounded-xl font-black text-sm tracking-wide uppercase transition-all border-2 ${
+              className={`py-2.5 px-3 rounded-xl font-extrabold text-xs sm:text-sm tracking-wide uppercase transition-all border ${
                 isSelected
-                  ? 'bg-emerald-500 text-black border-white shadow-lg'
-                  : 'bg-[#141C2B] text-gray-200 border-gray-700 hover:border-gray-500'
+                  ? 'bg-gradient-to-r from-teal-600 to-emerald-600 text-white border-teal-600 shadow-sm'
+                  : 'bg-white text-slate-700 border-slate-200 hover:border-teal-400 shadow-2xs'
               }`}
             >
               {pitch}
@@ -200,16 +200,16 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
       {!isOnline && (
         <div
           role="status"
-          className="flex items-center gap-3 p-3 rounded-xl bg-amber-950 border-2 border-amber-500 text-amber-100 font-bold text-sm"
+          className="flex items-center gap-3 p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 font-bold text-sm"
         >
-          <WifiOff className="w-5 h-5 text-amber-400 shrink-0" />
+          <WifiOff className="w-5 h-5 text-amber-600 shrink-0" />
           <span>
             OFFLINE MODE: Walk-in holds & new locks are disabled. Post-match balance settlements will queue locally.
           </span>
         </div>
       )}
 
-      {/* High-Contrast Outdoor Cards */}
+      {/* High-Contrast Light Theme Outdoor Cards */}
       <div className="space-y-3">
         {filteredSlots.map((slot) => {
           const style = STATUS_STYLES[slot.status] || STATUS_STYLES.AVAILABLE;
@@ -237,13 +237,13 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
               key={slot.slot_id}
               data-testid={`slot-card-${slot.slot_id}`}
               data-status={slot.status}
-              className={`rounded-2xl p-4 high-contrast-border outdoor-shadow transition-all ${style.bg} ${style.border}`}
+              className={`rounded-2xl p-4 border-2 transition-all shadow-xs ${style.bg} ${style.border}`}
             >
               {/* Top Row: Time & Status Badge */}
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div className="flex items-center gap-2">
-                  <Clock className="w-5 h-5 text-white shrink-0" />
-                  <span className="text-lg sm:text-xl font-black tracking-tight text-white">
+                  <Clock className="w-5 h-5 text-slate-700 shrink-0" />
+                  <span className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900">
                     {formatTimeRange(slot.start_time, slot.end_time)}
                   </span>
                 </div>
@@ -252,7 +252,7 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
                   {slot.status === 'HELD' && (
                     <span
                       data-testid={`hold-timer-${slot.slot_id}`}
-                      className="px-2.5 py-1 rounded-lg bg-black/80 text-amber-400 font-mono font-extrabold text-sm border border-amber-400"
+                      className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 font-mono font-extrabold text-sm border border-amber-300"
                     >
                       ⏳ {Math.floor(holdRemainingSec / 60)}:
                       {String(holdRemainingSec % 60).padStart(2, '0')}
@@ -263,8 +263,8 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
                     <span
                       className={`px-2.5 py-1 rounded-lg font-mono font-extrabold text-sm border ${
                         isOvertime
-                          ? 'bg-red-600 text-white border-white animate-pulse'
-                          : 'bg-black/80 text-blue-300 border-blue-400'
+                          ? 'bg-rose-600 text-white border-rose-700 animate-pulse'
+                          : 'bg-amber-100 text-amber-800 border-amber-300'
                       }`}
                     >
                       ⏱️ {inPlayElapsedMin}m {isOvertime ? 'OVERTIME!' : 'ELAPSED'}
@@ -280,14 +280,14 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
               </div>
 
               {/* Middle Row: Pricing & Captain Info */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4 bg-black/40 p-3 rounded-xl border border-white/10">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4 bg-white/90 p-3 rounded-xl border border-slate-200 shadow-2xs">
                 <div>
-                  <p className="text-xs uppercase font-bold text-gray-400">Pitch & Rate</p>
-                  <p className="text-base font-extrabold text-white flex items-center gap-1">
+                  <p className="text-xs uppercase font-bold text-slate-500">Pitch & Rate</p>
+                  <p className="text-base font-extrabold text-slate-900 flex items-center gap-1">
                     {slot.pitch_type} • ₹{slot.hourly_rate}/hr
                   </p>
                   {slot.booking && (
-                    <p className="text-xs font-bold text-emerald-300 mt-0.5">
+                    <p className="text-xs font-bold text-teal-700 mt-0.5">
                       Ref: #{slot.booking.booking_ref} • {slot.booking.captain_name}
                     </p>
                   )}
@@ -295,17 +295,17 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
 
                 {slot.booking ? (
                   <div className="sm:text-right">
-                    <p className="text-xs uppercase font-bold text-gray-400">
+                    <p className="text-xs uppercase font-bold text-slate-500">
                       Advance: ₹{slot.booking.advance_paid}
                     </p>
-                    <p className="text-lg font-black text-amber-300">
+                    <p className="text-lg font-black text-amber-700">
                       Balance Due: ₹{slot.booking.balance_due}
                     </p>
                   </div>
                 ) : (
                   <div className="sm:text-right">
-                    <p className="text-xs uppercase font-bold text-gray-400">Walk-in Advance</p>
-                    <p className="text-base font-black text-emerald-400">
+                    <p className="text-xs uppercase font-bold text-slate-500">Walk-in Advance</p>
+                    <p className="text-base font-black text-emerald-700">
                       Linear ₹100/hr Lock
                     </p>
                   </div>
@@ -315,8 +315,8 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
               {/* Action Controls by Slot State */}
               {slot.status === 'AVAILABLE' && (
                 <div className="space-y-2">
-                  <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
-                    <Zap className="w-4 h-4" /> Dual-Pill Live Switch (1-Tap Walk-in Lock)
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 flex items-center gap-1">
+                    <Zap className="w-4 h-4 text-emerald-600" /> Dual-Pill Live Switch (1-Tap Walk-in Lock)
                   </p>
                   <div className="grid grid-cols-2 gap-3">
                     <button
@@ -324,7 +324,7 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
                       disabled={!isOnline || pingingSlotId === slot.slot_id}
                       onClick={() => handleWalkInClick(slot, 'UPI_SOUNDBOX')}
                       data-testid={`walkin-upi-${slot.slot_id}`}
-                      className="flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl font-black text-sm uppercase bg-emerald-500 text-black hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed border-2 border-white shadow-md"
+                      className="flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-extrabold text-sm uppercase bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40 disabled:cursor-not-allowed shadow-sm transition"
                     >
                       <Lock className="w-4 h-4" />
                       🔊 UPI / Soundbox
@@ -334,7 +334,7 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
                       disabled={!isOnline || pingingSlotId === slot.slot_id}
                       onClick={() => handleWalkInClick(slot, 'CASH')}
                       data-testid={`walkin-cash-${slot.slot_id}`}
-                      className="flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl font-black text-sm uppercase bg-amber-400 text-black hover:bg-amber-300 disabled:opacity-40 disabled:cursor-not-allowed border-2 border-white shadow-md"
+                      className="flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-extrabold text-sm uppercase bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-40 disabled:cursor-not-allowed shadow-sm transition"
                     >
                       <IndianRupee className="w-4 h-4" />
                       💵 Cash Walk-In
@@ -349,16 +349,16 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
                     type="button"
                     onClick={() => onCheckIn(slot)}
                     data-testid={`checkin-btn-${slot.slot_id}`}
-                    className="flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl font-black text-base uppercase bg-blue-500 text-white hover:bg-blue-400 border-2 border-white shadow-md"
+                    className="flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-extrabold text-sm uppercase bg-sky-600 hover:bg-sky-700 text-white shadow-sm transition"
                   >
-                    <Play className="w-5 h-5 fill-current" />
+                    <Play className="w-4 h-4 fill-current" />
                     ⚽ On Ground (Check-In)
                   </button>
                   <a
                     href={`tel:${slot.booking.captain_phone}`}
-                    className="flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl font-black text-base uppercase bg-gray-800 text-white hover:bg-gray-700 border-2 border-gray-400"
+                    className="flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-extrabold text-sm uppercase bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 shadow-2xs transition"
                   >
-                    <Phone className="w-5 h-5" />
+                    <Phone className="w-4 h-4 text-slate-600" />
                     📞 Call Captain
                   </a>
                 </div>
@@ -370,7 +370,7 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
                     type="button"
                     onClick={() => onOpenSettleModal(slot)}
                     data-testid={`open-settle-btn-${slot.slot_id}`}
-                    className="flex-1 flex items-center justify-center gap-2 py-4 px-5 rounded-xl font-black text-base uppercase bg-emerald-400 text-black hover:bg-emerald-300 border-2 border-white shadow-lg"
+                    className="flex-1 flex items-center justify-center gap-2 py-3.5 px-5 rounded-xl font-extrabold text-sm uppercase bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition"
                   >
                     <CheckCircle2 className="w-5 h-5" />
                     Collect Balance ₹{slot.booking.balance_due} & Settle
@@ -379,15 +379,15 @@ export const SlotGrid: React.FC<SlotGridProps> = ({
               )}
 
               {slot.status === 'LATE_OVERDUE' && slot.booking && (
-                <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-red-950/90 border border-red-400 text-red-100">
+                <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-rose-100/90 border border-rose-300 text-rose-900">
                   <div className="flex items-center gap-2 font-bold text-sm">
-                    <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
+                    <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
                     <span>Kickoff +5m Passed! Check SOS Banner above.</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => onCheckIn(slot)}
-                    className="px-3 py-2 rounded-lg bg-blue-600 text-white font-black text-xs uppercase border border-white shrink-0"
+                    className="px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-extrabold text-xs uppercase shadow-sm shrink-0"
                   >
                     ⚽ Arrived Now
                   </button>

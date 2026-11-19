@@ -28,23 +28,7 @@ interface TurfBoxCalendarViewProps {
   groundsOverride?: GroundConfig[];
 }
 
-interface DateRibbonItem {
-  date: string;
-  dayShort: string;
-  dayNum: string;
-  isToday?: boolean;
-}
 
-const DATE_RIBBON: DateRibbonItem[] = [
-  { date: '2026-10-25', dayShort: 'SUN', dayNum: '25' },
-  { date: '2026-10-26', dayShort: 'MON', dayNum: '26' },
-  { date: '2026-10-27', dayShort: 'TUE', dayNum: '27', isToday: true },
-  { date: '2026-10-28', dayShort: 'WED', dayNum: '28' },
-  { date: '2026-10-29', dayShort: 'THU', dayNum: '29' },
-  { date: '2026-10-30', dayShort: 'FRI', dayNum: '30' },
-  { date: '2026-10-31', dayShort: 'SAT', dayNum: '31' },
-  { date: '2026-11-01', dayShort: 'SUN', dayNum: '01' },
-];
 
 export const DEFAULT_GROUNDS: GroundConfig[] = [
   {

@@ -325,7 +325,36 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
             notes: b.notes,
             source: b.source || 'WALK_IN',
           }));
-          setBookingRecords(mapped);
+          // Deduplicate by booking_ref, prioritizing Confirmed/Completed over Held
+          const statusPriority: Record<string, number> = {
+            Completed: 5,
+            'In Play': 4,
+            Confirmed: 3,
+            Held: 2,
+            Cancelled: 1,
+          };
+          const dedupedMap = new Map<string, BookingRecord>();
+          for (const item of mapped) {
+            const key = item.booking_ref
+              ? item.booking_ref.trim().toUpperCase()
+              : `${item.ground_id}_${item.date}_${item.start_time}`;
+            if (!dedupedMap.has(key)) {
+              dedupedMap.set(key, item);
+            } else {
+              const existing = dedupedMap.get(key)!;
+              const existingWeight = statusPriority[existing.status] || 2;
+              const currentWeight = statusPriority[item.status] || 2;
+              if (currentWeight > existingWeight) {
+                dedupedMap.set(key, item);
+              } else if (
+                currentWeight === existingWeight &&
+                item.advance_paid >= existing.advance_paid
+              ) {
+                dedupedMap.set(key, item);
+              }
+            }
+          }
+          setBookingRecords(Array.from(dedupedMap.values()));
         }
       }
     } catch {

@@ -1,5 +1,5 @@
 ﻿import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { DayPicker } from '../components/DayPicker';
 import { GroundSelector } from '../components/GroundSelector';
 import { CrossMidnightSlotCard } from '../components/CrossMidnightSlotCard';
@@ -197,8 +197,8 @@ describe('Slice 1: Multi-Ground Calendar & Cross-Midnight Support', () => {
       },
     ];
 
-    const originalFetch = global.fetch;
-    global.fetch = vi.fn().mockResolvedValue({
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => mockApiGrounds,
     } as any);
@@ -223,7 +223,7 @@ describe('Slice 1: Multi-Ground Calendar & Cross-Midnight Support', () => {
       expect(mcgdTab.textContent).toContain('Cage Arena');
       expect(mcgdTab.textContent).toContain('₹750/₹1150');
     } finally {
-      global.fetch = originalFetch;
+      globalThis.fetch = originalFetch;
     }
   });
 

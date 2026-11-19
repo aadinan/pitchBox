@@ -140,7 +140,7 @@ class OmniStepBookingEngine:
                         caption=(
                             f"📊 *{ground_title} — Schedule for {session.date}*\n"
                             f"🟢 OPEN  🟡 HELD  🔴 BOOKED\n\n"
-                            f"⚡ Select a session below to view kickoff times:"
+                            f"⚡ Type your time directly (e.g. '8pm to 10pm' or '9 to 12') or tap a session above:"
                         ),
                     )
                 except Exception as e:
@@ -378,6 +378,19 @@ class OmniStepBookingEngine:
             await client.send_message(ticket_payload)
             outbound.append(ticket_payload)
 
+            # Dispatch official shareable Match Pass graphic if base_url is available
+            if base_url and session.booking_ref:
+                clean_bref = session.booking_ref.replace("#", "")
+                pass_img_url = f"{base_url}/api/v1/schedule/match-pass/{clean_bref}"
+                try:
+                    await client.send_image_message(
+                        sender,
+                        image_url=pass_img_url,
+                        caption=f"🎟️ *Official Match Pass #{clean_bref}* — Show this pass at kickoff!",
+                    )
+                except Exception as e:
+                    logger.warning("Failed to dispatch match-pass image to %s: %s", sender, e)
+
             # Persist confirmed booking in unified DB and CRM metadata store
             try:
                 from backend.app.api.v1.caretaker import record_whatsapp_booking_to_store
@@ -528,6 +541,12 @@ class OmniStepBookingEngine:
             sender, venue_name=session.venue_name
         )
         await client.send_message(step1_payload)
+        # Separate follow-up tip message to guide users they can skip steps anytime
+        tip_text = "💡 Simply type or send a voice note with your plan anytime (e.g. 'Tomorrow 8 PM 7s full ground') to skip steps!"
+        try:
+            await client.send_text_message(sender, tip_text)
+        except Exception as e:
+            logger.warning("Could not send greeting tip message: %s", e)
         return [step1_payload]
 
 

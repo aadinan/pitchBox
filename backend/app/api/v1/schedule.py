@@ -242,15 +242,73 @@ async def get_schedule_grid_image(
 
     cache_key = f"{turf_id}:{pitch_id}:{start_date.isoformat()}"
 
-    # 6. Render PIL Grid
-    buffer, elapsed_ms = PILScheduleGridRenderer.render_7day_grid(
-        turf_name=turf.name,
-        pitch_name=pitch_name,
-        start_date=start_date,
-        slot_status_matrix=slot_matrix,
-        standard_rate=float(turf.hourly_rate_standard),
-        prime_rate=float(turf.hourly_rate_prime),
-        cache_key=cache_key,
+    return Response(
+        content=buffer.getvalue(),
+        media_type="image/png",
+        headers={
+            "X-Render-Time-Ms": f"{elapsed_ms:.2f}",
+            "Cache-Control": "public, max-age=60",
+        },
+    )
+
+
+@router.get("/schedule/match-pass/{booking_ref_or_id}", response_class=Response)
+@router.get("/schedule/match-pass", response_class=Response)
+async def get_match_pass_image(
+    booking_ref_or_id: Optional[str] = None,
+    booking_ref: Optional[str] = Query(None),
+    venue_name: Optional[str] = Query(None),
+    ground: Optional[str] = Query(None),
+    date_str: Optional[str] = Query(None, alias="date"),
+    start_time: Optional[str] = Query(None),
+    end_time: Optional[str] = Query(None),
+    captain: Optional[str] = Query(None),
+    mobile: Optional[str] = Query(None),
+    total: Optional[float] = Query(None),
+    paid: Optional[float] = Query(None),
+    due: Optional[float] = Query(None),
+    txn: Optional[str] = Query(None),
+    session: AsyncSession = Depends(get_db),
+):
+    """Generates and returns an 800x900 PNG shareable Match Pass graphic with QR verification block in < 30ms."""
+    ref_lookup = booking_ref_or_id or booking_ref or "896D40"
+    clean_ref = ref_lookup.replace("#", "")
+
+    from backend.app.api.v1.caretaker import _BOOKING_EXT_METADATA
+    meta = None
+    for k, v in _BOOKING_EXT_METADATA.items():
+        if k == clean_ref or v.get("booking_ref") == clean_ref or v.get("booking_ref") == f"#{clean_ref}":
+            meta = v
+            break
+
+    v_name = venue_name or (meta.get("venue_name") if meta else None) or "GreenPlay Sports Arena"
+    g_name = ground or (meta.get("ground_id") if meta else None) or (meta.get("pitch_type") if meta else None) or "Box Cricket Arena (MCGC)"
+    m_date = date_str or (meta.get("date") if meta else None) or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    s_time = start_time or (meta.get("start_time") if meta else None) or "09:00 PM"
+    e_time = end_time or (meta.get("end_time") if meta else None) or "12:00 AM"
+
+    capt_name = captain or (meta.get("customer_name") if meta else None) or "Captain Squad"
+    capt_phone = mobile or (meta.get("customer_phone") if meta else None) or "9876543210"
+
+    tot_fee = total if total is not None else (float(meta.get("total_amount", 3000.0)) if meta else 3000.0)
+    paid_online = paid if paid is not None else (float(meta.get("advance_paid", 300.0)) if meta else 300.0)
+    bal_due = due if due is not None else (float(meta.get("due_balance", 2700.0)) if meta else max(0.0, tot_fee - paid_online))
+    txn_ref = txn or (meta.get("txn_ref") if meta else None) or f"PBX{clean_ref}"
+
+    buffer, elapsed_ms = PILScheduleGridRenderer.generate_match_pass_image(
+        venue_name=v_name,
+        booking_ref=clean_ref,
+        ground_name=g_name,
+        match_date=m_date,
+        start_time=s_time,
+        end_time=e_time,
+        captain_name=capt_name,
+        captain_phone=capt_phone,
+        total_fee=tot_fee,
+        paid_online=paid_online,
+        balance_due=bal_due,
+        txn_ref=txn_ref,
     )
 
     return Response(
@@ -258,6 +316,6 @@ async def get_schedule_grid_image(
         media_type="image/png",
         headers={
             "X-Render-Time-Ms": f"{elapsed_ms:.2f}",
-            "Cache-Control": "public, max-age=60",
+            "Cache-Control": "public, max-age=120",
         },
     )

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { CalendarPlus, X, CheckCircle2 } from 'lucide-react';
 import { GroundTab, NewBookingFormPayload } from '../types/turfbox';
+import { getTodayDateString } from '../utils/dateUtils';
 
 interface NewBookingPanelProps {
   selectedGround: GroundTab;
@@ -58,6 +59,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
 }) => {
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
+  const [bookingDate, setBookingDate] = useState<string>(selectedDate || getTodayDateString());
   const [startTime, setStartTime] = useState<string>(prefilledStartTime || '06:00 PM');
   const [endTime, setEndTime] = useState<string>(prefilledEndTime || '07:00 PM');
   const [pricePerHour, setPricePerHour] = useState<number>(prefilledRate ?? 800);
@@ -66,6 +68,10 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
   const [notes, setNotes] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (selectedDate) setBookingDate(selectedDate);
+  }, [selectedDate]);
 
   useEffect(() => {
     if (prefilledStartTime) setStartTime(prefilledStartTime);
@@ -85,11 +91,13 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
       return;
     }
 
+    const targetDate = bookingDate || selectedDate || getTodayDateString();
+
     const payload: NewBookingFormPayload = {
       customer_name: customerName.trim(),
       customer_phone: customerPhone.trim(),
       ground_id: selectedGround,
-      date: selectedDate,
+      date: targetDate,
       start_time: startTime,
       end_time: endTime,
       hourly_rate: pricePerHour,
@@ -138,15 +146,15 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
             <h3 className="text-sm font-extrabold tracking-tight">+ New Booking</h3>
           </div>
           <div className="flex items-center gap-2">
-            <span className="px-2 py-0.5 rounded-md bg-white/20 text-[10px] font-mono font-bold text-white">
+            <span className="text-[11px] font-mono font-extrabold px-2 py-0.5 rounded-md bg-white/20 text-white">
               {selectedGround}
             </span>
-            {onCloseMobile && (
+            {isOpenMobile && onCloseMobile && (
               <button
                 type="button"
                 onClick={onCloseMobile}
-                aria-label="Close panel"
-                className="xl:hidden p-1 rounded-lg bg-black/20 text-white"
+                aria-label="Close booking drawer"
+                className="p-1 rounded-lg bg-white/20 text-white hover:bg-white/30"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -190,6 +198,24 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
               value={customerPhone}
               onChange={(e) => setCustomerPhone(e.target.value)}
               className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono font-semibold text-slate-900 placeholder-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          {/* Booking Date (Interactive Calendar Picker) */}
+          <div>
+            <label
+              htmlFor="nb-date"
+              className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-600 mb-1"
+            >
+              DATE *
+            </label>
+            <input
+              id="nb-date"
+              data-testid="nb-date-input"
+              type="date"
+              value={bookingDate}
+              onChange={(e) => setBookingDate(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono font-semibold text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
             />
           </div>
 

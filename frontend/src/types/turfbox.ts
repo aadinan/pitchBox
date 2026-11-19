@@ -4,7 +4,7 @@ export type GroundTab = 'MCGA' | 'MCGB' | 'MCGC';
 
 export type PaymentStatus = 'Unpaid' | 'Partially Paid' | 'Fully Paid';
 
-export type BookingRecordStatus = 'Confirmed' | 'In-Play' | 'Completed' | 'Cancelled';
+export type BookingRecordStatus = 'Confirmed' | 'In-Play' | 'Completed' | 'Cancelled' | 'Held';
 
 export type DayPart = 'Morning' | 'Afternoon' | 'Evening';
 
