@@ -58,8 +58,8 @@ jobs:
     timeout-minutes: 10
     env:
       ENVIRONMENT: test
-      DATABASE_URL: sqlite+aiosqlite:///:memory:
-      TEST_DATABASE_URL: sqlite+aiosqlite:///:memory:
+      DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+      TEST_DATABASE_URL: "sqlite+aiosqlite:///:memory:"
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
