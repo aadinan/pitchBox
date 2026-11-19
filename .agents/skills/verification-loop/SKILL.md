@@ -123,3 +123,10 @@ Run: /verify
 
 This skill complements PostToolUse hooks but provides deeper verification.
 Hooks catch issues immediately; this skill provides comprehensive review.
+
+## Troubleshooting
+
+| Error Signature | Root Cause | Verified Workaround |
+| :--- | :--- | :--- |
+| `EPERM: operation not permitted, open 'C:\...\package.json'` in vitest | Node/Vitest resolves upwards to parent directory outside workspace sandbox | Run test command unsandboxed (`BypassSandbox: true`): `npm --prefix frontend test -- --run` |
+| `missing glyph square □` on Pillow day timeline card | Standard TrueType fonts missing emojis | Sanitize text strings with clean ASCII replacements before drawing with PIL |
