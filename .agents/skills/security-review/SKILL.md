@@ -489,6 +489,14 @@ Before ANY production deployment:
 - [Supabase Security](https://supabase.com/docs/guides/auth)
 - [Web Security Academy](https://portswigger.net/web-security)
 
+## Troubleshooting & Verification Patterns
+
+| Vulnerability / Edge Case | Root Cause | Verified Mitigation / Fix |
+| :--- | :--- | :--- |
+| **User Enumeration via Timing** | Immediate 401 on missing user skips Argon2 hash verification, exposing valid numbers by latency. | Execute `verify_password` against a precomputed dummy hash (`_DUMMY_ARGON2_HASH`) when account is not found to enforce constant-time response. |
+| **Event Loop Starvation by Argon2** | Synchronous CPU-bound Argon2id running in `async def` blocks FastAPI's event loop. | Offload CPU-heavy Argon2 verification to worker threadpool via `await run_in_threadpool(verify_password, pwd, hash)`. |
+| **Normalized Empty Identifier Bypass** | Normalizing non-digit strings (`"---"`) produces `""`, which can match uninitialized empty fields. | Validate that cleaned mobile contains at least 7-10 digits (`len(cleaned) >= 7`); reject empty normalized strings immediately with 401. |
+
 ---
 
 **Remember**: Security is not optional. One vulnerability can compromise the entire platform. When in doubt, err on the side of caution.
