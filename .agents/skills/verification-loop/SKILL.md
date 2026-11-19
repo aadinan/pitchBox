@@ -130,3 +130,6 @@ Hooks catch issues immediately; this skill provides comprehensive review.
 | :--- | :--- | :--- |
 | `EPERM: operation not permitted, open 'C:\...\package.json'` in vitest | Node/Vitest resolves upwards to parent directory outside workspace sandbox | Run test command unsandboxed (`BypassSandbox: true`): `npm --prefix frontend test -- --run` |
 | `missing glyph square □` on Pillow day timeline card | Standard TrueType fonts missing emojis | Sanitize text strings with clean ASCII replacements before drawing with PIL |
+| `error TS2304: Cannot find name 'global'` | Vite/DOM test files trying to mock Node.js `global.fetch` | Use standard `globalThis.fetch` or `vi.stubGlobal('fetch', ...)` |
+| `ERROR: No matching distribution found for zxingcpp` | C++ binary dependency lacks wheels on standard slim Linux CI runner | Wrap in `try...except ImportError: zxingcpp = None` and provide fallback assertions |
+| `mapping values are not allowed here on line ...` | Unquoted SQLite in-memory URL ending with colon `sqlite+aiosqlite:///:memory:` | Enclose database URLs in double quotes in GitHub Actions YAML |
