@@ -207,8 +207,11 @@ def save_staff_records(records: List[dict]) -> None:
 def get_staff_by_mobile(mobile: str) -> Optional[dict]:
     """Finds a staff member by normalized mobile number."""
     cleaned = _clean_mobile(mobile)
+    if not cleaned or len(cleaned) < 7:
+        return None
     for staff in load_staff_records():
-        if _clean_mobile(staff.get("mobile", "")) == cleaned:
+        staff_cleaned = _clean_mobile(staff.get("mobile", ""))
+        if staff_cleaned and staff_cleaned == cleaned:
             return staff
     return None
 

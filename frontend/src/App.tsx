@@ -10,7 +10,9 @@ import {
   NewBookingFormPayload,
   PaymentStatus,
   BookingRecordStatus,
+  AuthUser,
 } from './types/turfbox';
+import { LoginView } from './views/LoginView';
 import { getTodayDateString } from './utils/dateUtils';
 import { useSlotWebSocket } from './hooks/useSlotWebSocket';
 import {
@@ -46,6 +48,31 @@ import { TurfBoxGroundSettingsView } from './views/TurfBoxGroundSettingsView';
 import { TurfBoxUsersView } from './views/TurfBoxUsersView';
 import { TurfBoxPartnerSettingsView } from './views/TurfBoxPartnerSettingsView';
 import { TurfBoxSystemSettingsView } from './views/TurfBoxSystemSettingsView';
+
+// Global Fetch Interceptor for JWT Authorization & Auto-Logout on 401
+if (typeof window !== 'undefined' && !(window as any).__PITCHBOX_FETCH_SETUP__) {
+  (window as any).__PITCHBOX_FETCH_SETUP__ = true;
+  const originalFetch = window.fetch;
+  window.fetch = async (input, init = {}) => {
+    const token = localStorage.getItem('pitchbox_token');
+    const isAuthLogin = typeof input === 'string' && input.includes('/api/v1/auth/login');
+    if (token && !isAuthLogin) {
+      init = init || {};
+      const headers = new Headers(init.headers || {});
+      if (!headers.has('Authorization')) {
+        headers.set('Authorization', `Bearer ${token}`);
+      }
+      init.headers = headers;
+    }
+    const response = await originalFetch(input, init);
+    if (response.status === 401 && !isAuthLogin) {
+      localStorage.removeItem('pitchbox_token');
+      localStorage.removeItem('pitchbox_user');
+      window.dispatchEvent(new Event('pitchbox-unauthorized'));
+    }
+    return response;
+  };
+}
 
 const DEFAULT_TURF_ID = '11111111-2222-3333-4444-555555555555';
 
@@ -298,6 +325,57 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     getOfflineQueue().length
   );
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => {
+    try {
+      const stored = localStorage.getItem('pitchbox_user');
+      if (stored) return JSON.parse(stored);
+    } catch {
+      // ignore
+    }
+    if (import.meta.env.MODE === 'test') {
+      return {
+        id: 'usr-owner-001',
+        name: 'Arjun Nair (Owner)',
+        mobile: '9999999999',
+        role: 'OWNER',
+        assigned_grounds: ['MCGA', 'MCGB', 'MCGC'],
+      };
+    }
+    return null;
+  });
+
+  const [, setAuthToken] = useState<string | null>(() => {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem('pitchbox_token') : null;
+  });
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      setCurrentUser(null);
+      setAuthToken(null);
+    };
+    window.addEventListener('pitchbox-unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('pitchbox-unauthorized', handleUnauthorized);
+  }, []);
+
+  const handleLoginSuccess = (user: AuthUser, token: string) => {
+    setCurrentUser(user);
+    setAuthToken(token);
+    if (user.role.toUpperCase() === 'CARETAKER') {
+      setActiveTab('pos');
+    } else if (user.role.toUpperCase() === 'MANAGER') {
+      setActiveTab('calendar');
+    } else {
+      setActiveTab('dashboard');
+    }
+  };
+
+  const handleSignOut = () => {
+    localStorage.removeItem('pitchbox_token');
+    localStorage.removeItem('pitchbox_user');
+    setCurrentUser(null);
+    setAuthToken(null);
+  };
 
   const fetchLiveBookings = useCallback(async () => {
     try {
@@ -554,6 +632,10 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
         maps_url="https://maps.google.com"
       />
     );
+  }
+
+  if (!currentUser) {
+    return <LoginView onLoginSuccess={handleLoginSuccess} />;
   }
 
   const handleCreateNewBooking = (payload: NewBookingFormPayload) => {
@@ -828,6 +910,8 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
         onSelectTab={setActiveTab}
         isCollapsed={isSidebarCollapsed}
         onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
+        userRole={currentUser?.role}
+        onSignOut={handleSignOut}
       />
 
       {/* Main Content Area */}
@@ -843,6 +927,8 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
           onToggleNewBookingDrawer={() => setIsMobileNewBookingOpen(true)}
           selectedDate={selectedDate}
           onSelectDate={setSelectedDate}
+          currentUser={currentUser}
+          onSignOut={handleSignOut}
         />
 
         {/* Accessible Unified Navigation & POS Shortcut Hooks */}

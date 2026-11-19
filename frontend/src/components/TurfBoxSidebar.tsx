@@ -32,6 +32,8 @@ interface TurfBoxSidebarProps {
   onSelectTab: (tab: NavigationTab) => void;
   isCollapsed: boolean;
   onToggleCollapse: () => void;
+  userRole?: string;
+  onSignOut?: () => void;
 }
 
 interface NavItemConfig {
@@ -46,6 +48,8 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
   onSelectTab,
   isCollapsed,
   onToggleCollapse,
+  userRole,
+  onSignOut,
 }) => {
   const overviewItems: NavItemConfig[] = [
     {
@@ -179,6 +183,25 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
     },
   ];
 
+  const role = (userRole || 'OWNER').toUpperCase();
+  const isOwner = role === 'OWNER' || role === 'SUPER_ADMIN' || role === 'SUPER ADMIN' || role === 'ADMIN';
+  const isManager = role === 'MANAGER';
+  const isCaretaker = role === 'CARETAKER';
+
+  const visibleOverview = overviewItems.filter((item) => {
+    if (isCaretaker) return item.id === 'calendar' || item.id === 'bookings' || item.id === 'pos';
+    return true;
+  });
+
+  const visibleFinance = financeItems.filter((item) => {
+    if (isCaretaker) return item.id === 'offline_payment' || item.id === 'handover';
+    if (isManager) return item.id !== 'partner_profit';
+    return true;
+  });
+
+  const visibleGrowth = isCaretaker ? [] : growthItems;
+  const visibleSettings = isOwner ? settingsItems : [];
+
   const renderSection = (title: string, items: NavItemConfig[]) => (
     <div className="mb-4">
       {!isCollapsed && (
@@ -261,10 +284,10 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
 
         {/* Navigation Links */}
         <nav className="p-3" aria-label="Sidebar Navigation">
-          {renderSection('OVERVIEW', overviewItems)}
-          {renderSection('FINANCE & REGISTER', financeItems)}
-          {renderSection('GROWTH & WHATSAPP AI', growthItems)}
-          {renderSection('SETTINGS & ADMIN', settingsItems)}
+          {visibleOverview.length > 0 && renderSection('OVERVIEW', visibleOverview)}
+          {visibleFinance.length > 0 && renderSection('FINANCE & REGISTER', visibleFinance)}
+          {visibleGrowth.length > 0 && renderSection('GROWTH & WHATSAPP AI', visibleGrowth)}
+          {visibleSettings.length > 0 && renderSection('SETTINGS & ADMIN', visibleSettings)}
         </nav>
       </div>
 
@@ -273,13 +296,15 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
         <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-800/80 border border-slate-700/60">
           <div className="flex items-center gap-2.5 overflow-hidden">
             <div className="w-7 h-7 rounded-lg bg-teal-600 text-white font-extrabold text-xs flex items-center justify-center shrink-0">
-              AD
+              {role.slice(0, 2)}
             </div>
             {!isCollapsed && (
               <div className="leading-tight truncate">
-                <div className="text-xs font-extrabold text-white">admin</div>
+                <div className="text-xs font-extrabold text-white truncate">
+                  {role}
+                </div>
                 <div className="text-[10px] font-mono uppercase text-emerald-400">
-                  ADMIN • TURFBOX
+                  {isOwner ? 'OWNER ACCESS' : `${role} ACCESS`}
                 </div>
               </div>
             )}
@@ -288,7 +313,9 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
             <button
               type="button"
               aria-label="Logout"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 transition-colors"
+              data-testid="sidebar-logout-btn"
+              onClick={onSignOut}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
             </button>

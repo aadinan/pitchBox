@@ -7,6 +7,7 @@ Provides:
 import logging
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from backend.app.core.config import settings
@@ -15,12 +16,16 @@ from backend.app.services.auth_service import (
     get_current_user,
     get_staff_by_mobile,
     verify_password,
+    hash_password,
     create_access_token,
 )
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["Authentication & RBAC"])
+
+# Constant dummy hash to eliminate timing side-channel on non-existent account lookups
+_DUMMY_ARGON2_HASH = hash_password("dummy_password_timing_mitigation_1234567890")
 
 
 # ==========================================
@@ -47,13 +52,12 @@ class TokenResponse(BaseModel):
 async def login(payload: LoginRequest):
     """Authenticates staff member and issues a signed JWT access token."""
     staff = get_staff_by_mobile(payload.mobile)
-    if not staff:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid mobile number or password",
-        )
+    target_hash = staff.get("hashed_password", _DUMMY_ARGON2_HASH) if staff else _DUMMY_ARGON2_HASH
 
-    if not verify_password(payload.password, staff.get("hashed_password", "")):
+    # Offload CPU-intensive Argon2 verification to worker threadpool so event loop remains unblocked
+    is_password_valid = await run_in_threadpool(verify_password, payload.password, target_hash)
+
+    if not staff or not is_password_valid:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid mobile number or password",

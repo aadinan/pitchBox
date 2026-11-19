@@ -260,7 +260,7 @@ async def test_rbac_caretaker_allowed_routes(test_client: AsyncClient):
         "ground_id": "MCGA",
         "amount": 500.0,
         "payment_mode": "CASH",
-        "payment_category": "BALANCE_SETTLEMENT",
+        "payment_category": "BALANCE",
         "collected_by": "Ramesh Kumar (Caretaker)",
     }
     r_pay = await client.post("/api/v1/payments/offline", json=offline_payload, headers={"Authorization": f"Bearer {ct_token}"})

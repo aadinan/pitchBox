@@ -131,3 +131,14 @@ export interface CalendarSlotCell {
   booking_ref?: string;
   customer_name?: string;
 }
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  mobile: string;
+  role: 'OWNER' | 'MANAGER' | 'CARETAKER' | string;
+  assigned_grounds?: string[];
+  permissions?: Record<string, boolean>;
+  status?: string;
+  last_active?: string;
+}

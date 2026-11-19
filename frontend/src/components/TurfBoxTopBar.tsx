@@ -12,8 +12,9 @@ import {
   CheckCheck,
   Settings,
   Users,
+  LogOut,
 } from 'lucide-react';
-import { NavigationTab } from '../types/turfbox';
+import { NavigationTab, AuthUser } from '../types/turfbox';
 import { getTodayDateString, formatDisplayDate } from '../utils/dateUtils';
 
 interface NotificationItem {
@@ -76,6 +77,8 @@ interface TurfBoxTopBarProps {
   onToggleNewBookingDrawer: () => void;
   selectedDate?: string;
   onSelectDate?: (date: string) => void;
+  currentUser?: AuthUser | null;
+  onSignOut?: () => void;
 }
 
 export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
@@ -89,6 +92,8 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
   onToggleNewBookingDrawer,
   selectedDate,
   onSelectDate,
+  currentUser,
+  onSignOut,
 }) => {
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
@@ -360,7 +365,9 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
               className="hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-800 transition-colors"
             >
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span className="capitalize">{currentRole}</span>
+              <span className="capitalize">
+                {currentUser ? (currentUser.name.split(' ')[0] + ' (' + currentUser.role + ')') : currentRole}
+              </span>
               <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
             </button>
 
@@ -375,14 +382,14 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
                       Current Operator
                     </span>
                     <span className="px-1.5 py-0.2 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
-                      Online
+                      {currentUser?.role || 'Online'}
                     </span>
                   </div>
                   <p className="text-xs font-extrabold text-slate-900">
-                    GreenPlay Sports Arena
+                    {currentUser ? currentUser.name : 'GreenPlay Sports Arena'}
                   </p>
                   <p className="text-[11px] font-mono text-slate-500">
-                    ID: admin@greenplay.in
+                    {currentUser ? `Phone: ${currentUser.mobile}` : 'ID: admin@greenplay.in'}
                   </p>
                 </div>
 
@@ -408,7 +415,7 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
                           setIsUserMenuOpen(false);
                         }}
                         className={`w-full flex items-center justify-between p-2 rounded-xl text-left transition ${
-                          currentRole === opt.role
+                          (currentUser?.role.toLowerCase() === opt.role || currentRole === opt.role)
                             ? 'bg-teal-50 border border-teal-200 text-teal-900 font-extrabold'
                             : 'hover:bg-slate-50 text-slate-700 font-bold'
                         }`}
@@ -417,7 +424,7 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
                           <p className="text-xs">{opt.label}</p>
                           <p className="text-[10px] font-normal text-slate-500">{opt.desc}</p>
                         </div>
-                        {currentRole === opt.role && (
+                        {(currentUser?.role.toLowerCase() === opt.role || currentRole === opt.role) && (
                           <Check className="w-3.5 h-3.5 text-teal-600" />
                         )}
                       </button>
@@ -448,6 +455,20 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
                     <Settings className="w-3.5 h-3.5 text-slate-400" />
                     <span>System Settings</span>
                   </button>
+                  {onSignOut && (
+                    <button
+                      type="button"
+                      data-testid="topbar-signout-btn"
+                      onClick={() => {
+                        setIsUserMenuOpen(false);
+                        onSignOut();
+                      }}
+                      className="w-full flex items-center gap-2 p-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 hover:text-rose-700 text-left transition cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5 text-rose-500" />
+                      <span>Sign Out</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
