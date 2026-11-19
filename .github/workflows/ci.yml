@@ -75,10 +75,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pytest pytest-asyncio httpx aiosqlite pyjwt "pwdlib[argon2]" python-multipart qrcode prometheus-client
+          pip install -e .
 
       - name: Execute Pytest Suite
         run: |
-          pytest backend/tests -v --tb=short
+          pytest backend/tests -v --tb=short --rootdir=.
 
   frontend-tests-and-build:
     name: Stage 3 — Frontend PWA Tests & Production Build
