@@ -242,6 +242,17 @@ async def get_schedule_grid_image(
 
     cache_key = f"{turf_id}:{pitch_id}:{start_date.isoformat()}"
 
+    # 6. Render PIL Grid
+    buffer, elapsed_ms = PILScheduleGridRenderer.render_7day_grid(
+        turf_name=turf.name,
+        pitch_name=pitch_name,
+        start_date=start_date,
+        slot_status_matrix=slot_matrix,
+        standard_rate=float(turf.hourly_rate_standard),
+        prime_rate=float(turf.hourly_rate_prime),
+        cache_key=cache_key,
+    )
+
     return Response(
         content=buffer.getvalue(),
         media_type="image/png",

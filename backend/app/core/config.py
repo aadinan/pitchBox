@@ -25,6 +25,18 @@ class Settings(BaseSettings):
         description="Application secret key",
     )
 
+    # JWT Authentication & RBAC Configuration
+    JWT_SECRET: str = Field(
+        default="pitchbox_super_secret_jwt_key_at_least_32_bytes_long_123456",
+        validation_alias=AliasChoices("JWT_SECRET", "AUTH_JWT_SECRET"),
+        description="Cryptographic secret key for signing JWT tokens",
+    )
+    JWT_ALGORITHM: str = Field(default="HS256", description="JWT signing algorithm")
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(
+        default=480,
+        description="Access token expiration in minutes (8-hour shift session)",
+    )
+
     # Database Configuration
     # Canonical PostgreSQL 16 on local Unix domain socket (/var/run/postgresql)
     DATABASE_URL: str = Field(

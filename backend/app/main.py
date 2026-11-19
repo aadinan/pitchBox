@@ -15,6 +15,7 @@ from backend.app.api.v1.payments import router as payments_router
 from backend.app.api.v1.caretaker import router as caretaker_router, slots_router
 from backend.app.api.v1.schedule import router as schedule_router
 from backend.app.api.v1.admin import router as admin_router
+from backend.app.api.v1.auth import router as auth_router
 
 # Configure structured JSON logging with PII redaction
 root_logger = logging.getLogger()
@@ -60,6 +61,7 @@ app.include_router(caretaker_router, prefix="/api/v1", tags=["Caretaker CRM"])
 app.include_router(slots_router, prefix="/api/v1", tags=["Slots & Availability"])
 app.include_router(schedule_router, prefix="/api/v1", tags=["Schedule Grid"])
 app.include_router(admin_router, prefix="/api/v1", tags=["Admin Operations"])
+app.include_router(auth_router, prefix="/api/v1", tags=["Authentication & RBAC"])
 
 # Prometheus Telemetry Endpoint
 app.add_api_route("/metrics", metrics_endpoint, methods=["GET"], tags=["Observability"])

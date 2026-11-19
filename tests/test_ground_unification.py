@@ -19,8 +19,19 @@ from backend.app.services.whatsapp_deck import WhatsAppDeckBuilder, GROUND_CATAL
 
 @pytest.mark.asyncio
 async def test_admin_ground_management_syncs_whatsapp_and_slots():
+    from backend.app.services.auth_service import create_access_token
+    token = create_access_token({
+        "sub": "usr-owner-001",
+        "mobile": "9999999999",
+        "role": "OWNER",
+        "name": "Arjun Nair (Owner)",
+    })
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as client:
         # 1. Verify active grounds from Admin API
         resp = await client.get("/api/v1/admin/grounds")
         assert resp.status_code == 200

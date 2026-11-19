@@ -27,6 +27,7 @@ from backend.app.crud.booking import (
 )
 from backend.app.services.websocket_manager import ws_manager
 from backend.app.services.upi_qr import build_upi_payload, generate_upi_qr_png
+from backend.app.services.auth_service import require_roles
 
 logger = logging.getLogger(__name__)
 
@@ -437,7 +438,10 @@ async def list_payment_records(
 
 
 @router.post("/offline", status_code=status.HTTP_201_CREATED)
-async def create_offline_payment(payload: OfflinePaymentCreateRequest):
+async def create_offline_payment(
+    payload: OfflinePaymentCreateRequest,
+    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+):
     """Logs a counter/walk-in payment (`payment_add.php`) and places it in the approval queue."""
     now = datetime.now(timezone.utc)
     new_record: Dict[str, Any] = {
@@ -461,7 +465,11 @@ async def create_offline_payment(payload: OfflinePaymentCreateRequest):
 
 
 @router.patch("/records/{payment_id}/approval")
-async def update_payment_approval(payment_id: str, payload: PaymentApprovalUpdateRequest):
+async def update_payment_approval(
+    payment_id: str,
+    payload: PaymentApprovalUpdateRequest,
+    _user = Depends(require_roles("OWNER", "MANAGER")),
+):
     """1-click Approve or Reject action for `payments.php`."""
     for record in _PAYMENT_RECORDS_STORE:
         if record["payment_id"] == payment_id:
@@ -470,6 +478,34 @@ async def update_payment_approval(payment_id: str, payload: PaymentApprovalUpdat
                 record["notes"] = f"{record.get('notes', '')} | {payload.reviewer_note}".strip(" |")
             return {"status": "updated", "record": record}
     raise HTTPException(status_code=404, detail=f"Payment record {payment_id} not found")
+
+
+@router.post("/payments/{payment_id}/approve")
+async def approve_payment_alias(
+    payment_id: str,
+    payload: Optional[dict] = None,
+    _user = Depends(require_roles("OWNER", "MANAGER")),
+):
+    """Direct URL approve endpoint for payments."""
+    req = PaymentApprovalUpdateRequest(
+        approval_status="APPROVED",
+        reviewer_note=payload.get("notes") if payload else "Approved by manager",
+    )
+    return await update_payment_approval(payment_id=payment_id, payload=req, _user=_user)
+
+
+@router.post("/payments/{payment_id}/reject")
+async def reject_payment_alias(
+    payment_id: str,
+    payload: Optional[dict] = None,
+    _user = Depends(require_roles("OWNER", "MANAGER")),
+):
+    """Direct URL reject endpoint for payments."""
+    req = PaymentApprovalUpdateRequest(
+        approval_status="REJECTED",
+        reviewer_note=payload.get("notes") if payload else "Rejected by manager",
+    )
+    return await update_payment_approval(payment_id=payment_id, payload=req, _user=_user)
 
 
 @router.get("/daily-register")

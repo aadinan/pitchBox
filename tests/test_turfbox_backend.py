@@ -33,6 +33,7 @@ async def db_session():
 @pytest.fixture
 async def client(db_session: AsyncSession, tmp_path, monkeypatch):
     import backend.app.api.v1.admin as admin_module
+    from backend.app.services.auth_service import create_access_token
 
     monkeypatch.setattr(admin_module, "DATA_DIR", tmp_path)
 
@@ -40,8 +41,18 @@ async def client(db_session: AsyncSession, tmp_path, monkeypatch):
         yield db_session
 
     app.dependency_overrides[get_db] = override_get_db
+    token = create_access_token({
+        "sub": "usr-owner-001",
+        "mobile": "9999999999",
+        "role": "OWNER",
+        "name": "Arjun Nair (Owner)",
+    })
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as ac:
         yield ac
     app.dependency_overrides.clear()
 

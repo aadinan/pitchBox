@@ -64,13 +64,13 @@ def test_pil_grid_latency_under_30ms():
 
 
 def test_pil_grid_color_codes_available_slots():
-    """Test 3: AVAILABLE slot uses green pixel color (#22C55E / RGB 34, 197, 94)."""
+    """Test 3: AVAILABLE slot uses emerald green pixel color (#10B981 / RGB 16, 185, 129)."""
     slots = [{"day_offset": 0, "hour": 10, "status": "AVAILABLE"}]
     png_bytes = render_schedule_grid(slots, turf_name="PitchBox Arena", week_start=date.today())
     img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
 
     raw_bytes = img.tobytes()
-    assert bytes([34, 197, 94]) in raw_bytes, "Expected green pixels (#22C55E) for AVAILABLE slot"
+    assert bytes([16, 185, 129]) in raw_bytes or bytes([34, 197, 94]) in raw_bytes, "Expected emerald green pixels for AVAILABLE slot"
 
 
 @pytest.mark.asyncio

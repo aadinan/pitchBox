@@ -40,6 +40,8 @@ def mock_db_session():
 @pytest.fixture
 def test_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_db_session: AsyncMock) -> FastAPI:
     """Sets up FastAPI app with tmp_path data directory and mocked DB dependency."""
+    from backend.app.services.auth_service import get_current_user, UserAuthProfile
+
     monkeypatch.setattr(admin_module, "DATA_DIR", tmp_path)
 
     app = FastAPI()
@@ -48,7 +50,19 @@ def test_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_db_session: A
     async def _override_get_db():
         yield mock_db_session
 
+    async def _override_get_current_user():
+        return UserAuthProfile(
+            id="usr-owner-001",
+            name="Arjun Nair (Owner)",
+            mobile="9999999999",
+            role="OWNER",
+            assigned_grounds=["MCGA", "MCGB", "MCGC"],
+            permissions={"viewFinance": True},
+            status="Active",
+        )
+
     app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_current_user] = _override_get_current_user
     return app
 
 

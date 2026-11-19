@@ -6,6 +6,7 @@ Embeds VPA, merchant payee name, calculated amount (₹100/hr advance), unique t
 import io
 import uuid
 from dataclasses import dataclass
+from typing import Optional
 import qrcode
 from PIL import Image
 

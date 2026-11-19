@@ -33,12 +33,23 @@ async def db_session():
 async def client(db_session):
     """Yields an AsyncClient bound to the test database session."""
     from httpx import AsyncClient, ASGITransport
+    from backend.app.services.auth_service import create_access_token
 
     async def override_get_db():
         yield db_session
 
     app.dependency_overrides[get_db] = override_get_db
+    token = create_access_token({
+        "sub": "usr-owner-001",
+        "mobile": "9999999999",
+        "role": "OWNER",
+        "name": "Arjun Nair (Owner)",
+    })
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as c:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as c:
         yield c
     app.dependency_overrides.clear()

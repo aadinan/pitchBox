@@ -121,10 +121,12 @@ Before concluding any implementation milestone:
 You have shell access to the stateless `gemini-api` binary. Retire `scripts/ask_argon.py` and delegate heavy generation, multimodal checks, and deep audits directly via `gemini-api` using task-based model selection:
 
 1. **Model Routing Rules:**
-   - **Deep Concurrency / Security / Ledger Audits:** `--model gemini-4-carbon`
-   - **Full-Stack Feature Code (FastAPI + React + Tests):** `--model gemini-4-argon`
-   - **UI Tweaks, PIL Image & `.ogg` Audio Inspection:** `--model gemini-3.8-flash`
-   - **Docs, Configs & Boilerplate:** `--model gemini-3.6-flash`
+   - **Default Full-Stack Coding & Tests:** `--model gemini-4-neon`
+   - **Critical Security, Concurrency & Ledger Audits:** `--model gemini-4-carbon`
+   - **Large Multi-File Backend Architecture:** `--model gemini-4-argon`
+   - **Rapid UI / CSS Tweaks:** `--model gemini-4-hydrogen`
+   - **Multimodal Image (`pil_grid`) & Audio (`.ogg`) Checks:** `--model gemini-flash-latest`
+   - **Docs, Configs & Boilerplate:** `--model gemini-3.5-flash-lite`
 2. **CLI Execution Rules:**
    - Inspect `--usage` or `<command> --schema` before building `--body` JSON payloads.
    - Preview unfamiliar or heavy calls offline first with `--dry-run --output-format json`.

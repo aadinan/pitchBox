@@ -26,6 +26,13 @@ from backend.app.models.voucher import CreditVoucher
 from backend.app.services.websocket_manager import ws_manager
 from backend.app.services.ground_registry import ground_registry, GroundConfig
 from backend.app.api.v1.caretaker import _BOOKING_EXT_METADATA, coerce_uuid
+from backend.app.services.auth_service import (
+    require_roles,
+    list_staff_public,
+    upsert_staff_user,
+    delete_staff_user,
+    StaffUserPublic,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -701,6 +708,7 @@ async def get_cash_handover_overview(
 @router.post("/cash-handovers", response_model=CashHandoverOverviewResponse, status_code=status.HTTP_201_CREATED)
 async def create_cash_handover_request(
     payload: HandoverRequestCreate,
+    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Creates a new cash handover request from a caretaker/staff member to an owner/partner."""
     holdings = _read_staff_holdings(payload.turf_id)
@@ -745,6 +753,7 @@ async def create_cash_handover_request(
 async def act_on_cash_handover(
     handover_id: str,
     payload: HandoverActionRequest,
+    _user = Depends(require_roles("OWNER")),
 ):
     """Atomically approves or rejects a pending cash handover and updates staff/owner holding balances."""
     holdings = _read_staff_holdings(payload.turf_id)
@@ -862,6 +871,7 @@ async def close_caretaker_shift(
 async def bulk_block_slots(
     payload: BulkBlockRequest,
     session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Blocks multiple available slots across a date/time window for maintenance, rain, or tournaments."""
     if payload.end_time <= payload.start_time:
@@ -911,6 +921,7 @@ async def list_turf_vouchers(
     turf_id: uuid.UUID = Query(..., description="Turf UUID"),
     phone: Optional[str] = Query(None, description="Optional customer phone filter"),
     session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Queries single-venue store credit vouchers (90-day Golden Match Passes & 30-day Tier-1 credits)."""
     stmt = select(CreditVoucher).where(CreditVoucher.turf_id == turf_id)
@@ -985,6 +996,7 @@ async def trigger_flash_fill(
 @router.post("/expenses", response_model=ExpenseResponse, status_code=status.HTTP_201_CREATED)
 async def log_turf_expense(
     payload: ExpenseCreate,
+    _user = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Logs a turf operating expense to data/expenses_{turf_id}.json."""
     expense_id = f"EXP_{uuid.uuid4().hex[:8].upper()}"
@@ -1013,6 +1025,7 @@ async def log_turf_expense(
 async def update_expense_approval_status(
     expense_id: str,
     payload: ExpenseStatusUpdate,
+    _user = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Updates the approval status (APPROVED / REJECTED) of an operating expense."""
     records = _read_expenses(payload.turf_id)
@@ -1036,6 +1049,7 @@ async def get_turf_expenses(
     start_date: Optional[date] = Query(None, description="Optional start date inclusive"),
     end_date: Optional[date] = Query(None, description="Optional end date inclusive"),
     category: Optional[str] = Query(None, description="Optional expense category filter"),
+    _user = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Lists turf operating expenses with optional date range and category filters."""
     raw_expenses = _read_expenses(turf_id)
@@ -1070,6 +1084,7 @@ async def get_partner_profit_split(
     month: int = Query(..., ge=1, le=12, description="Target month (1-12)"),
     year: int = Query(..., ge=2000, le=2100, description="Target year"),
     session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER")),
 ):
     """Computes monthly gross revenue, approved expenses, capped PitchBox fee, and partner profit splits."""
     escrow_stmt = select(EscrowLedger).where(EscrowLedger.turf_id == turf_id)
@@ -1344,6 +1359,7 @@ class GroundUpdateRequest(BaseModel):
 @router.get("/grounds", response_model=List[GroundResponse])
 async def list_admin_grounds(
     active_only: bool = Query(default=False, description="Filter only active grounds"),
+    _user = Depends(require_roles("OWNER")),
 ):
     """Returns list of ground configurations from the shared ground registry."""
     grounds = ground_registry.get_active_grounds() if active_only else ground_registry.get_all_grounds()
@@ -1353,6 +1369,7 @@ async def list_admin_grounds(
 @router.post("/grounds", response_model=GroundResponse, status_code=status.HTTP_201_CREATED)
 async def create_admin_ground(
     payload: GroundCreateRequest,
+    _user = Depends(require_roles("OWNER")),
 ):
     """Creates a new ground configuration in the shared ground registry."""
     data = payload.model_dump(exclude_unset=True)
@@ -1366,6 +1383,7 @@ async def create_admin_ground(
 async def update_admin_ground(
     ground_id: str,
     payload: GroundUpdateRequest,
+    _user = Depends(require_roles("OWNER")),
 ):
     """Updates an existing ground configuration in the shared ground registry."""
     updates = payload.model_dump(exclude_unset=True)
@@ -1379,9 +1397,148 @@ async def update_admin_ground(
 @router.delete("/grounds/{ground_id}")
 async def delete_admin_ground(
     ground_id: str,
+    _user = Depends(require_roles("OWNER")),
 ):
     """Deactivates a ground in the shared ground registry."""
     success = ground_registry.delete_ground(ground_id)
     if not success:
         raise HTTPException(status_code=404, detail=f"Ground '{ground_id}' not found")
     return {"status": "success", "message": f"Ground '{ground_id}' deactivated", "id": ground_id}
+
+
+# ==========================================
+# Staff & User Management Endpoints (OWNER Only)
+# ==========================================
+
+@router.get("/users", response_model=List[StaffUserPublic])
+async def list_users(
+    _user = Depends(require_roles("OWNER")),
+):
+    """Lists all staff accounts (OWNER only)."""
+    return list_staff_public()
+
+
+@router.post("/users", response_model=StaffUserPublic, status_code=status.HTTP_201_CREATED)
+async def create_or_update_user(
+    payload: dict,
+    _user = Depends(require_roles("OWNER")),
+):
+    """Creates or updates a staff user account (OWNER only)."""
+    record = upsert_staff_user(payload)
+    return StaffUserPublic(
+        id=record["id"],
+        name=record["name"],
+        mobile=record["mobile"],
+        role=record["role"],
+        assigned_grounds=record.get("assigned_grounds", []),
+        permissions=record.get("permissions", {}),
+        status=record.get("status", "Active"),
+        last_active=record.get("last_active", "Just now"),
+    )
+
+
+@router.delete("/users/{user_id}")
+async def remove_user(
+    user_id: str,
+    _user = Depends(require_roles("OWNER")),
+):
+    """Deletes a staff user account (OWNER only)."""
+    success = delete_staff_user(user_id)
+    if not success:
+        raise HTTPException(status_code=404, detail=f"User '{user_id}' not found")
+    return {"status": "success", "message": f"User '{user_id}' removed"}
+
+
+# ==========================================
+# Partners & System Settings Endpoints (OWNER Only)
+# ==========================================
+
+@router.get("/partners")
+async def list_partners(_user = Depends(require_roles("OWNER"))):
+    """Returns partner configurations (OWNER only)."""
+    settings_file = DATA_DIR / "partners.json"
+    if settings_file.exists():
+        try:
+            return json.loads(settings_file.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return [
+        {"id": "p-1", "name": "Arjun Nair", "equity_pct": 50.0, "status": "Active"},
+        {"id": "p-2", "name": "Deepak Verma", "equity_pct": 50.0, "status": "Active"},
+    ]
+
+
+@router.post("/partners")
+async def update_partners(payload: List[dict], _user = Depends(require_roles("OWNER"))):
+    """Updates partner configurations (OWNER only)."""
+    settings_file = DATA_DIR / "partners.json"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return {"status": "success", "partners": payload}
+
+
+@router.get("/settings")
+async def get_system_settings(_user = Depends(require_roles("OWNER"))):
+    """Returns facility system settings (OWNER only)."""
+    settings_file = DATA_DIR / "facility_settings.json"
+    if settings_file.exists():
+        try:
+            return json.loads(settings_file.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {
+        "turf_name": "GreenPlay Sports Arena",
+        "primary_phone": "+91 89210 75089",
+        "upi_id": "8921075089@upi",
+        "currency": "INR",
+        "auto_hold_duration_minutes": 5,
+        "operating_hours": "06:00 - 02:00",
+        "whatsapp_bot_enabled": True,
+    }
+
+
+@router.post("/settings")
+async def update_system_settings(payload: dict, _user = Depends(require_roles("OWNER"))):
+    """Updates facility system settings (OWNER only)."""
+    settings_file = DATA_DIR / "facility_settings.json"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return {"status": "success", "settings": payload}
+
+
+# ==========================================
+# Handover Endpoint Aliases
+# ==========================================
+
+@router.post("/handovers", status_code=status.HTTP_201_CREATED)
+async def post_handover_alias(
+    payload: HandoverRequestCreate,
+    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+):
+    """Submits a cash handover request (OWNER, MANAGER, CARETAKER)."""
+    return await create_cash_handover_request(payload)
+
+
+@router.post("/handovers/{handover_id}/approve")
+async def approve_handover_alias(
+    handover_id: str,
+    payload: Optional[dict] = None,
+    _user = Depends(require_roles("OWNER")),
+):
+    """Approves a pending cash handover (OWNER only)."""
+    turf_id = coerce_uuid(payload.get("turf_id")) if payload and "turf_id" in payload else uuid.UUID("11111111-2222-3333-4444-555555555555")
+    action_payload = HandoverActionRequest(turf_id=turf_id, action="APPROVE")
+    return await act_on_cash_handover(handover_id=handover_id, payload=action_payload)
+
+
+@router.post("/handovers/{handover_id}/reject")
+async def reject_handover_alias(
+    handover_id: str,
+    payload: Optional[dict] = None,
+    _user = Depends(require_roles("OWNER")),
+):
+    """Rejects a pending cash handover (OWNER only)."""
+    turf_id = coerce_uuid(payload.get("turf_id")) if payload and "turf_id" in payload else uuid.UUID("11111111-2222-3333-4444-555555555555")
+    action_payload = HandoverActionRequest(turf_id=turf_id, action="REJECT")
+    return await act_on_cash_handover(handover_id=handover_id, payload=action_payload)
+

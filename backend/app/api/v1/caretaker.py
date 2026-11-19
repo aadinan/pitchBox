@@ -25,6 +25,7 @@ from backend.app.crud.booking import (
 )
 from backend.app.services.websocket_manager import ws_manager
 from backend.app.services.ground_registry import ground_registry
+from backend.app.services.auth_service import require_roles
 
 logger = logging.getLogger(__name__)
 
@@ -630,6 +631,7 @@ async def get_caretaker_slots(
 async def create_crm_booking(
     payload: CreateBookingRequest,
     session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Creates a new turf booking from the TurfBox CRM modal with automatic duration, discount, and balance calculation."""
     if payload.end_time <= payload.start_time:
@@ -750,6 +752,7 @@ async def list_crm_bookings(
     status: Optional[str] = Query(default=None, description="Filter by booking status"),
     search: Optional[str] = Query(default=None, description="Search by customer name, phone, or booking_ref"),
     session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Returns detailed bookings list for the TurfBox Booking List table view."""
     stmt = (
@@ -981,6 +984,7 @@ async def list_crm_bookings(
 async def cancel_crm_booking(
     booking_id: str,
     session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Executes tiered cancellation (Golden Pass >4h, Tier-1 1-4h, Forfeiture <1h) and frees slot."""
     b_uuid = coerce_uuid(booking_id)
@@ -1042,6 +1046,7 @@ async def cancel_crm_booking(
 async def delete_crm_booking(
     booking_id: str,
     session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Deletes/voids a CRM booking and restores the underlying slot to AVAILABLE."""
     b_uuid = coerce_uuid(booking_id)
@@ -1083,6 +1088,7 @@ async def pay_crm_booking(
     booking_id: str,
     payload: PayBookingRequest,
     session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Settles the due balance for a specific booking from the Booking Detail / List modal."""
     b_uuid = coerce_uuid(booking_id)
@@ -1184,6 +1190,7 @@ async def live_availability_ping(
 async def checkin_match(
     payload: CheckinRequest,
     session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Caretaker taps [⚽ On Ground] at T0."""
     try:
@@ -1207,10 +1214,23 @@ async def checkin_match(
         raise HTTPException(status_code=409, detail=str(e))
 
 
+@router.post("/bookings/{booking_id}/checkin")
+async def checkin_booking_alias(
+    booking_id: str,
+    session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+):
+    """Direct URL checkin endpoint for a booking ID."""
+    b_uuid = coerce_uuid(booking_id)
+    payload = CheckinRequest(booking_id=b_uuid)
+    return await checkin_match(payload=payload, session=session, _user=_user)
+
+
 @router.post("/settle")
 async def settle_match(
     payload: SettleRequest,
     session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Caretaker confirms post-match balance collection."""
     try:
@@ -1242,6 +1262,7 @@ async def settle_match(
 async def drain_offline_settlements(
     batch: OfflineSettlementBatch,
     session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Drains buffered balance payments from IndexedDB if 4G dropped at the whistle."""
     reconciled_count = 0

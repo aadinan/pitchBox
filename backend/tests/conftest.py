@@ -82,17 +82,28 @@ async def sample_facility(db_session: AsyncSession):
 
 @pytest_asyncio.fixture(scope="function")
 async def async_client(db_session: AsyncSession):
-    """Yields an AsyncClient bound to backend.app.main with db_session override."""
+    """Yields an AsyncClient bound to backend.app.main with db_session override and default Owner authorization."""
     from httpx import AsyncClient, ASGITransport
     from backend.app.main import app
     from backend.app.core.database import get_db
+    from backend.app.services.auth_service import create_access_token
 
     async def override_get_db():
         yield db_session
 
     app.dependency_overrides[get_db] = override_get_db
+    token = create_access_token({
+        "sub": "usr-owner-001",
+        "mobile": "9999999999",
+        "role": "OWNER",
+        "name": "Arjun Nair (Owner)",
+    })
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as ac:
         yield ac
     app.dependency_overrides.clear()
 
