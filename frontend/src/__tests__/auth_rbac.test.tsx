@@ -34,7 +34,7 @@ describe('PitchBox Full-Stack Authentication & RBAC Suite', () => {
       role: 'OWNER',
     };
 
-    global.fetch = vi.fn().mockResolvedValue({
+    globalThis.fetch = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
         access_token: 'mock.jwt.token',
@@ -48,7 +48,7 @@ describe('PitchBox Full-Stack Authentication & RBAC Suite', () => {
     fireEvent.click(screen.getByText('Arjun Nair'));
 
     await waitFor(() => {
-      expect(global.fetch).toHaveBeenCalledWith('/api/v1/auth/login', expect.objectContaining({
+      expect(globalThis.fetch).toHaveBeenCalledWith('/api/v1/auth/login', expect.objectContaining({
         method: 'POST',
       }));
       expect(onLoginSuccess).toHaveBeenCalledWith(mockUser, 'mock.jwt.token');

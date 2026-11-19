@@ -16,5 +16,4 @@ pyjwt>=2.9.0
 pwdlib[argon2]>=0.2.0
 python-multipart>=0.0.9
 qrcode>=7.4.2
-zxingcpp>=2.2.0
 prometheus-client>=0.20.0
