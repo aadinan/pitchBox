@@ -641,6 +641,7 @@ def get_genai_client():
 | Ground catalog & tariff drift across UI and WhatsApp | Fragmented ground arrays across admin, CRM, and bot decks | Centralize in a shared `GroundRegistry` service with synchronous dynamic catalog lookups |
 | `NOT NULL constraint failed: payments.booking_id` on late webhook voucher creation | Late payments without an active booking record cannot persist when `booking_id` is non-nullable | Make `payments.booking_id` nullable (`nullable=True, ondelete="SET NULL"`), enabling unattached payment transaction auditing (`transaction_id=txn_ref`) for idempotent gateway deduplication |
 | `decimal.InvalidOperation [<class 'decimal.ConversionSyntax'>]` during mock DB tests | `Decimal(str(val))` fails when an unconfigured attribute on a `MagicMock` row returns a mock object | In Decimal quantizer helpers (`_q2`), check `isinstance(val, (int, float, Decimal))` and wrap `Decimal(str(val))` in try/except returning `Decimal("0.00")` on mock conversion failure |
+| `zoneinfo._common.ZoneInfoNotFoundError: 'No time zone found with key Asia/Kolkata'` on Windows | Windows Python lacks native IANA tz database unless `tzdata` package is installed | Use resilient fallback: `try: from zoneinfo import ZoneInfo; IST = ZoneInfo("Asia/Kolkata"); except Exception: from datetime import timezone, timedelta; IST = timezone(timedelta(hours=5, minutes=30), name="IST")` |
 
 ---
 
