@@ -4,6 +4,7 @@ Strictly enforces Meta API payload limits:
 - Interactive List: max 10 rows per section, 24-char title cap, 72-char desc cap.
 - Interactive Button: max 3 buttons.
 """
+import io
 import logging
 from typing import List, Dict, Any, Optional
 import httpx
@@ -20,6 +21,28 @@ class WhatsAppClient:
         self.token = token
         self.phone_number_id = phone_number_id
         self._base_url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+
+    async def download_media(self, media_id: str) -> io.BytesIO:
+        """Fetches media URL from Meta Graph API and downloads the binary payload into in-memory io.BytesIO."""
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            meta_url = f"https://graph.facebook.com/v21.0/{media_id}"
+            resp = await client.get(
+                meta_url,
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+            resp.raise_for_status()
+            media_url = resp.json().get("url")
+            if not media_url:
+                raise ValueError(f"No download URL returned for media_id {media_id}")
+
+            media_resp = await client.get(
+                media_url,
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+            media_resp.raise_for_status()
+            buf = io.BytesIO(media_resp.content)
+            buf.seek(0)
+            return buf
 
     async def send_message(self, payload: dict) -> dict:
         """Sends a WhatsApp message payload via Meta Cloud API."""

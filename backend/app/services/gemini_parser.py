@@ -8,6 +8,7 @@ Works seamlessly with:
 2. High-precision deterministic multilingual rule/regex extractor (<2ms latency) for
    instantaneous execution and 100% offline/test reliability.
 """
+import asyncio
 import re
 import json
 import logging
@@ -458,8 +459,9 @@ class OmniStepParser:
                 "start_time (HH:MM 24hr or null), duration_minutes (int or null), "
                 "intent_type (BOOKING_UPDATE, FAQ_QUERY, CANCEL_HOLD)."
             )
-            model_name = getattr(settings, "GEMINI_MODEL", "models/gemini-3.8-flash")
-            response = self.client.models.generate_content(
+            model_name = getattr(settings, "GEMINI_MODEL", "gemini-flash-latest")
+            response = await asyncio.to_thread(
+                self.client.models.generate_content,
                 model=model_name,
                 contents=prompt,
                 config=types.GenerateContentConfig(

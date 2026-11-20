@@ -1,4 +1,4 @@
-﻿"""PitchBox WhatsApp 6-Step Interactive Deck Builder & Session State Machine.
+"""PitchBox WhatsApp 6-Step Interactive Deck Builder & Session State Machine.
 
 Implements:
 1. Omni-Step Session Schema (`BookingSessionState`)
@@ -103,6 +103,8 @@ class BookingSessionState(BaseModel):
     hold_expires_at: Optional[datetime] = None
     booking_ref: Optional[str] = None
     venue_name: str = "GreenPlay Arena"
+    pending_txn_ref: Optional[str] = None
+    pending_paid_full: bool = False
 
     def recalculate_pricing(self) -> None:
         """Calculates Total Ground Fee, Linear ₹100/hr Advance, and Balance Due."""
@@ -197,7 +199,7 @@ class LinkedInventoryManager:
     """
 
     def __init__(self) -> None:
-        # key: (date_str, hour_str_HH:MM, physical_unit) -> dict(status, owner_phone, expires_at, lock_id)
+        # key: (effective_date_str, hour_str_HH:MM, physical_unit) -> dict(status, owner_phone, expires_at, lock_id)
         self._locks: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
 
     def _purge_expired(self) -> None:
@@ -208,6 +210,27 @@ class LinkedInventoryManager:
         ]
         for k in expired_keys:
             del self._locks[k]
+
+    @staticmethod
+    def _expand_dated_hours(date_str: str, start_time_24: str, duration_minutes: int) -> List[Tuple[str, str]]:
+        """Expands start_time and duration into (effective_date_str, hour_str_HH:00) tuples with date rollover.
+        For example, starting at 23:00 for 120m on '2026-12-04' yields:
+        [('2026-12-04', '23:00'), ('2026-12-05', '00:00')]
+        """
+        try:
+            base_dt = datetime.strptime(date_str.strip(), "%Y-%m-%d").date()
+        except Exception:
+            base_dt = dt_date.today()
+        h, m = map(int, start_time_24.split(":"))
+        num_hours = max(1, math.ceil(duration_minutes / 60.0))
+        dated_buckets: List[Tuple[str, str]] = []
+        for i in range(num_hours):
+            total_h = h + i
+            day_offset = total_h // 24
+            eff_h = total_h % 24
+            eff_date = (base_dt + timedelta(days=day_offset)).isoformat()
+            dated_buckets.append((eff_date, f"{eff_h:02d}:00"))
+        return dated_buckets
 
     @staticmethod
     def _expand_hours(start_time_24: str, duration_minutes: int) -> List[str]:
@@ -234,10 +257,10 @@ class LinkedInventoryManager:
         if not ground:
             return False
         units = ground["physical_units"]
-        hours = self._expand_hours(start_time_24, duration_minutes)
-        for hr in hours:
+        dated_buckets = self._expand_dated_hours(date_str, start_time_24, duration_minutes)
+        for eff_date, hr in dated_buckets:
             for unit in units:
-                lock = self._locks.get((date_str, hr, unit))
+                lock = self._locks.get((eff_date, hr, unit))
                 if lock:
                     if exclude_phone and lock.get("owner_phone") == exclude_phone and lock.get("status") == "HELD":
                         continue
@@ -263,14 +286,14 @@ class LinkedInventoryManager:
 
         ground = GROUND_CATALOG[ground_id]
         units = ground["physical_units"]
-        hours = self._expand_hours(start_time_24, duration_minutes)
+        dated_buckets = self._expand_dated_hours(date_str, start_time_24, duration_minutes)
         expires_at = datetime.now(timezone.utc) + timedelta(minutes=hold_minutes)
         held_ids: List[str] = []
 
-        for hr in hours:
+        for eff_date, hr in dated_buckets:
             for unit in units:
-                lock_id = f"{date_str}_{hr}_{unit}"
-                self._locks[(date_str, hr, unit)] = {
+                lock_id = f"{eff_date}_{hr}_{unit}"
+                self._locks[(eff_date, hr, unit)] = {
                     "status": "HELD",
                     "owner_phone": customer_phone,
                     "expires_at": expires_at,
@@ -309,16 +332,30 @@ class LinkedInventoryManager:
         duration_minutes: int,
         physical_unit: str,
         status: str = "BOOKED",
+        booking_ref: Optional[str] = None,
     ) -> None:
         """Registers a slot lock from PostgreSQL turf_slots or CRM so it is respected by WhatsApp."""
-        hours = self._expand_hours(start_time_24, duration_minutes)
-        for hr in hours:
-            self._locks[(date_str, hr, physical_unit)] = {
+        dated_buckets = self._expand_dated_hours(date_str, start_time_24, duration_minutes)
+        for eff_date, hr in dated_buckets:
+            self._locks[(eff_date, hr, physical_unit)] = {
                 "status": status,
                 "owner_phone": "CRM_OR_DB",
                 "expires_at": None,
-                "lock_id": f"EXT_{date_str}_{hr}_{physical_unit}",
+                "lock_id": f"EXT_{eff_date}_{hr}_{physical_unit}",
+                "booking_ref": booking_ref,
             }
+
+    def release_lock_by_ref(self, booking_ref: str) -> int:
+        """Releases all locks matching the given booking_ref."""
+        if not booking_ref:
+            return 0
+        to_delete = [
+            k for k, v in self._locks.items()
+            if v.get("booking_ref") == booking_ref
+        ]
+        for k in to_delete:
+            del self._locks[k]
+        return len(to_delete)
 
     def list_available_slots(
         self,

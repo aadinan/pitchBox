@@ -6,6 +6,7 @@ Enforces strict ≤20s / ≤200KB ceiling. Zero disk writes.
 import io
 import json
 import logging
+from datetime import datetime, timezone
 from typing import Optional
 from pydantic import BaseModel, Field
 import httpx
@@ -95,7 +96,7 @@ class GeminiAudioParser:
             return ParsedBookingIntent(
                 sport="football",
                 pitch_type="7s",
-                date="2026-10-15",
+                date=datetime.now(timezone.utc).date().isoformat(),
                 start_time="20:00",
                 duration_minutes=60,
                 confidence_score=0.95,

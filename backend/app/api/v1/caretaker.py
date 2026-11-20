@@ -8,6 +8,11 @@ import logging
 from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Any, Optional, Dict, Tuple
 from datetime import datetime, timezone, timedelta
+try:
+    from zoneinfo import ZoneInfo
+    IST = ZoneInfo("Asia/Kolkata")
+except Exception:
+    IST = timezone(timedelta(hours=5, minutes=30), name="IST")
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -531,7 +536,8 @@ async def _fetch_slots_payload(
     for s in db_slots:
         s_gid = getattr(s, "ground_id", None) or ground_id or "MCGA"
         norm_code = ground_registry.normalize_code(s_gid)
-        key = (norm_code, s.start_time.strftime("%Y-%m-%d %H:%M"))
+        st_ist = s.start_time.astimezone(IST) if getattr(s.start_time, "tzinfo", None) else s.start_time
+        key = (norm_code, st_ist.strftime("%Y-%m-%d %H:%M"))
         db_slot_map[key] = s
 
     # 2. Determine target grounds & date
@@ -584,10 +590,10 @@ async def _fetch_slots_payload(
 
                 # Check WhatsApp inventory hold/book
                 if inv and s_info["status"] == "AVAILABLE":
-                    date_str = cur_date.isoformat()
+                    eff_date_str = slot_st.date().isoformat()
                     hr_str = slot_st.strftime("%H:%M")
                     for unit in (g.linked_ground_codes or [g.code]):
-                        lock = inv._locks.get((date_str, hr_str, unit))
+                        lock = inv._locks.get((eff_date_str, hr_str, unit))
                         if lock:
                             if lock.get("status") == "HELD" and lock.get("expires_at") and lock["expires_at"] > now_utc:
                                 s_info["status"] = "HELD"
@@ -852,6 +858,19 @@ async def create_crm_booking(
     payment_status = _compute_payment_status(float(advance_dec), due_balance)
     slot_label = _format_slot_label(payload.start_time, payload.end_time)
     logical_date = payload.start_time.date().isoformat()
+
+    inv = _get_whatsapp_inventory()
+    if inv:
+        duration_mins = int(duration_hours_dec * 60)
+        for u in unit_pitch_codes:
+            inv.register_external_lock(
+                date_str=logical_date,
+                start_time_24=payload.start_time.strftime("%H:%M"),
+                duration_minutes=duration_mins,
+                physical_unit=u,
+                status="BOOKED",
+                booking_ref=booking_ref,
+            )
 
     _BOOKING_EXT_METADATA[str(booking_id)] = {
         "turf_id": str(payload.turf_id),
@@ -1155,6 +1174,11 @@ async def cancel_crm_booking(
         booking = b_res.scalar_one_or_none()
         turf_id_str = str(booking.turf_id) if booking else ""
 
+        if booking and booking.booking_ref:
+            inv = _get_whatsapp_inventory()
+            if inv:
+                inv.release_lock_by_ref(booking.booking_ref)
+
         meta = _BOOKING_EXT_METADATA.setdefault(str(b_uuid), {})
         meta["status"] = "Cancelled"
 
@@ -1225,6 +1249,11 @@ async def delete_crm_booking(
 
         booking.checkin_status = "CANCELLED"
         await session.commit()
+
+        if booking.booking_ref:
+            inv = _get_whatsapp_inventory()
+            if inv:
+                inv.release_lock_by_ref(booking.booking_ref)
 
     _BOOKING_EXT_METADATA.pop(str(b_uuid), None)
     _BOOKING_EXT_METADATA.pop(booking_id, None)

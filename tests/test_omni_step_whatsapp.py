@@ -89,9 +89,19 @@ async def test_pure_button_driven_funnel(clean_engine):
     assert session.balance_due == 700.0
     assert len(session.held_slot_ids) == 1
 
-    # 6. Settle advance payment
+    # 6. Settle advance payment (PB-CRIT-02: button click provides UPI link; settlement confirms)
     pay_id = f"pay_adv_{session.ground_id}_{session.date}_{session.start_time}"
-    await engine.handle_interactive_action(phone, pay_id, client, reference_date=ref_today)
+    pay_res = await engine.handle_interactive_action(phone, pay_id, client, reference_date=ref_today)
+    assert len(pay_res) == 1
+    assert pay_res[0]["type"] == "payment_prompt"
+    assert session.pending_txn_ref is not None
+    # Slot remains held until payment webhook verifies settlement
+    assert session.current_step == FunnelStep.PREVIEW_HELD.value
+
+    # Payment webhook settlement realizes the hold and transitions to PAID
+    await engine.confirm_payment_and_dispatch_pass(
+        phone, txn_ref=session.pending_txn_ref, paid_full=False, client=client
+    )
     assert session.current_step == FunnelStep.PAID.value
 
 

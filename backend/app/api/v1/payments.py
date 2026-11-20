@@ -266,9 +266,6 @@ async def payment_gateway_webhook(
             amount_paid = to_money(data.get("amount", Decimal("100.00")))
             raw_txn_ref = data.get("txn_ref") or data.get("transaction_id")
 
-        if not slot_id_str:
-            return {"status": "ignored", "reason": "No slot_id in notes"}
-
         txn_ref = str(raw_txn_ref).strip() if raw_txn_ref is not None else ""
         if not txn_ref or txn_ref.lower() in _INVALID_TXN_REFS:
             raise HTTPException(
@@ -286,6 +283,49 @@ async def payment_gateway_webhook(
                 "txn_ref": txn_ref,
                 "message": "Transaction already processed",
             }
+
+        # Check if this txn_ref belongs to an active WhatsApp session awaiting settlement
+        try:
+            from backend.app.api.v1.whatsapp import BOOKING_ENGINE
+            for phone, sess in list(BOOKING_ENGINE.sessions.items()):
+                if getattr(sess, "pending_txn_ref", None) == txn_ref:
+                    # Validate payment amount is sufficient
+                    req_amt = sess.total_amount if (is_full or getattr(sess, "pending_paid_full", False)) else sess.advance_amount
+                    if float(amount_paid) < float(req_amt) - 0.01:
+                        logger.warning("Underpaid WhatsApp payment webhook: %s < %s for txn %s", amount_paid, req_amt, txn_ref)
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Underpayment: paid {amount_paid}, required {req_amt}",
+                        )
+                    base_url = settings.BASE_URL.rstrip("/")
+                    await BOOKING_ENGINE.confirm_payment_and_dispatch_pass(
+                        sender=phone,
+                        txn_ref=txn_ref,
+                        paid_full=is_full or getattr(sess, "pending_paid_full", False),
+                        base_url=base_url,
+                    )
+                    new_pmt = Payment(
+                        id=uuid.uuid4(),
+                        booking_id=None,
+                        amount=amount_paid,
+                        payment_type="ADVANCE" if not (is_full or getattr(sess, "pending_paid_full", False)) else "FULL",
+                        status="SUCCESS",
+                        gateway="UPI_WEBHOOK",
+                        transaction_id=txn_ref,
+                    )
+                    session.add(new_pmt)
+                    await session.commit()
+                    return {
+                        "status": "confirmed",
+                        "channel": "WHATSAPP",
+                        "booking_ref": sess.booking_ref,
+                        "txn_ref": txn_ref,
+                    }
+        except Exception as e:
+            logger.warning("Error checking WhatsApp session for payment webhook: %s", e)
+
+        if not slot_id_str:
+            return {"status": "ignored", "reason": "No slot_id in notes"}
 
         slot_id = uuid.UUID(slot_id_str)
 

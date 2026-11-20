@@ -21,7 +21,7 @@ async def run_monday_audit():
         now = datetime.now(timezone.utc)
 
         # 1. Fetch all venues
-        stmt = select(Turf).where(Turf.is_active == True)
+        stmt = select(Turf)
         result = await session.execute(stmt)
         turfs = result.scalars().all()
 
