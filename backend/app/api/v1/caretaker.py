@@ -5,6 +5,7 @@ Enforces online live availability checks, anti-leakage Dual-Pill Drawer, and che
 import uuid
 import random
 import logging
+from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Any, Optional, Dict, Tuple
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
@@ -43,6 +44,11 @@ slots_router = APIRouter(prefix="/slots", tags=["Slots & Availability"])
 
 # In-memory metadata store for extended TurfBox fields (ground_id, pitch_type, notes, discount)
 _BOOKING_EXT_METADATA: Dict[str, Dict[str, Any]] = {}
+
+
+def _quantize_money(val: Any) -> Decimal:
+    """Quantizes currency values to 2 decimal places using ROUND_HALF_UP."""
+    return Decimal(str(val or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def coerce_uuid(val: Any) -> uuid.UUID:
@@ -283,18 +289,22 @@ async def record_whatsapp_booking_to_store(
 
         booking_ref = getattr(session_state, "booking_ref", None)
         if not booking_ref:
-            booking_ref = f"#WA{random.randint(1000, 9999)}"
+            booking_ref = f"#PB-{uuid.uuid4().hex[:6].upper()}"
             session_state.booking_ref = booking_ref
 
-        total_amount = float(getattr(session_state, "total_amount", 0.0) or (num_hours * 800.0))
+        total_dec = _quantize_money(getattr(session_state, "total_amount", 0.0) or (num_hours * 800.0))
         if paid_full:
-            advance_paid = total_amount
-            due_balance = 0.0
+            advance_dec = total_dec
+            due_dec = Decimal("0.00")
             payment_status = "Fully Paid"
         else:
-            advance_paid = float(getattr(session_state, "advance_amount", 0.0) or (num_hours * 100.0))
-            due_balance = max(0.0, total_amount - advance_paid)
-            payment_status = "Partially Paid" if advance_paid > 0 else "Unpaid"
+            advance_dec = _quantize_money(getattr(session_state, "advance_amount", 0.0) or (num_hours * 100.0))
+            due_dec = max(Decimal("0.00"), _quantize_money(total_dec - advance_dec))
+            payment_status = "Partially Paid" if advance_dec > Decimal("0.00") else "Unpaid"
+
+        total_amount = float(total_dec)
+        advance_paid = float(advance_dec)
+        due_balance = float(due_dec)
 
         cust_phone = getattr(session_state, "customer_phone", "") or ""
         cust_name = getattr(session_state, "customer_name", None) or f"WhatsApp Squad ({cust_phone[-4:] if len(cust_phone) >= 4 else 'WA'})"
@@ -366,7 +376,7 @@ async def record_whatsapp_booking_to_store(
             slot = res.scalars().first()
             if slot:
                 slot.status = slot_status
-                slot.price = total_amount
+                slot.price = total_dec
                 slot.updated_at = datetime.now(timezone.utc)
             else:
                 slot = Slot(
@@ -376,12 +386,13 @@ async def record_whatsapp_booking_to_store(
                     start_time=start_dt,
                     end_time=end_dt,
                     status=slot_status,
-                    price=total_amount,
+                    price=total_dec,
                 )
                 db_session.add(slot)
                 await db_session.flush()
 
             # 2. Intermediate hourly slots for multi-hour booking
+            hourly_price_dec = _quantize_money(total_dec / Decimal(str(num_hours)))
             for i in range(1, num_hours):
                 sub_st = start_dt + timedelta(hours=i)
                 sub_et = sub_st + timedelta(hours=1)
@@ -403,7 +414,7 @@ async def record_whatsapp_booking_to_store(
                         start_time=sub_st,
                         end_time=sub_et,
                         status=slot_status,
-                        price=total_amount / num_hours,
+                        price=hourly_price_dec,
                     )
                     db_session.add(sub_slot)
 
@@ -414,8 +425,8 @@ async def record_whatsapp_booking_to_store(
             if db_booking:
                 nonlocal booking_id
                 booking_id = db_booking.id
-                db_booking.advance_paid = advance_paid
-                db_booking.balance_due = due_balance
+                db_booking.advance_paid = advance_dec
+                db_booking.balance_due = due_dec
                 db_booking.checkin_status = CheckinStatus.PENDING.value if status_str == "Confirmed" else "HELD"
             else:
                 db_booking = Booking(
@@ -426,8 +437,8 @@ async def record_whatsapp_booking_to_store(
                     slot_id=slot.id,
                     customer_phone=cust_phone,
                     customer_name=cust_name,
-                    advance_paid=advance_paid,
-                    balance_due=due_balance,
+                    advance_paid=advance_dec,
+                    balance_due=due_dec,
                     payment_mode="UPI_FULL" if paid_full else "UPI_ADVANCE",
                     checkin_status=CheckinStatus.PENDING.value if status_str == "Confirmed" else "HELD",
                 )
@@ -595,7 +606,8 @@ async def _fetch_slots_payload(
                 for b_id, meta in _BOOKING_EXT_METADATA.items():
                     if meta.get("status") in ("Cancelled", "Deleted"):
                         continue
-                    if _normalize_ground_code(meta.get("ground_id")) != g.code:
+                    meta_ground_code = _normalize_ground_code(meta.get("ground_id"))
+                    if meta_ground_code != g.code and not (meta_ground_code == "FULL_7S" and g.code in ("MCGA", "MCGB")):
                         continue
 
                     b_st = meta.get("start_time")
@@ -710,7 +722,8 @@ async def create_crm_booking(
     session: AsyncSession = Depends(get_db),
     current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
-    """Creates a new turf booking from the TurfBox CRM modal with automatic duration, discount, and balance calculation."""
+    """Creates a new turf booking from the TurfBox CRM modal with automatic duration, discount,
+    multi-unit conflict checking, and balance calculation."""
     if payload.end_time <= payload.start_time:
         raise HTTPException(status_code=400, detail="end_time must be after start_time")
 
@@ -730,69 +743,113 @@ async def create_crm_booking(
                 detail="Caretakers are not permitted to override hourly pricing.",
             )
 
-    effective_price_per_hour = float(payload.price_per_hour) if payload.price_per_hour is not None else canonical_rate
-
-    duration_hours = max(
-        0.5,
-        round((payload.end_time - payload.start_time).total_seconds() / 3600.0, 2),
+    effective_price_per_hour = Decimal(str(payload.price_per_hour if payload.price_per_hour is not None else canonical_rate))
+    duration_seconds = Decimal(str((payload.end_time - payload.start_time).total_seconds()))
+    duration_hours_dec = max(
+        Decimal("0.5"),
+        (duration_seconds / Decimal("3600")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
     )
-    total_amount = max(0.0, round((effective_price_per_hour * duration_hours) - payload.discount, 2))
-    due_balance = max(0.0, round(total_amount - payload.advance_paid, 2))
+    discount_dec = _quantize_money(payload.discount)
+    advance_dec = _quantize_money(payload.advance_paid)
+    total_dec = max(Decimal("0.00"), _quantize_money((effective_price_per_hour * duration_hours_dec) - discount_dec))
+    due_dec = max(Decimal("0.00"), _quantize_money(total_dec - advance_dec))
+
+    total_amount = float(total_dec)
+    due_balance = float(due_dec)
 
     ground_name = _resolve_ground_name(ground_code)
     pitch_type = _resolve_pitch_type(ground_code, payload.pitch_type)
-    pitch_uuid = coerce_uuid(f"{payload.turf_id}-{ground_code}")
 
-    # Find or create corresponding Slot
-    slot_stmt = select(Slot).where(
-        Slot.turf_id == payload.turf_id,
-        Slot.start_time == payload.start_time,
-    )
-    slot_res = await session.execute(slot_stmt)
-    slot = slot_res.scalars().first()
+    # Atomic Multi-Unit CRM Booking expansion (PB-CRIT-03)
+    unit_pitch_codes = sorted(["MCGA", "MCGB"]) if ground_code == "FULL_7S" else [ground_code]
+    unit_pitch_uuids = [coerce_uuid(f"{payload.turf_id}-{u}") for u in unit_pitch_codes]
 
-    if slot:
-        slot.status = SlotStatus.BOOKED.value
-        slot.price = total_amount
-        slot.updated_at = datetime.now(timezone.utc)
-        pitch_uuid = slot.pitch_id
-    else:
-        slot = Slot(
-            id=uuid.uuid4(),
-            turf_id=payload.turf_id,
-            pitch_id=pitch_uuid,
-            start_time=payload.start_time,
-            end_time=payload.end_time,
-            status=SlotStatus.BOOKED.value,
-            price=total_amount,
+    # Query overlapping slots across all unit pitches with FOR UPDATE row locks
+    overlap_stmt = (
+        select(Slot)
+        .where(
+            Slot.turf_id == payload.turf_id,
+            Slot.pitch_id.in_(unit_pitch_uuids),
+            Slot.start_time < payload.end_time,
+            Slot.end_time > payload.start_time,
         )
-        session.add(slot)
-        await session.flush()
+        .order_by(Slot.pitch_id, Slot.start_time)
+        .with_for_update()
+    )
+    overlap_res = await session.execute(overlap_stmt)
+    overlapping_slots = list(overlap_res.scalars().all())
 
-    booking_ref = f"#{random.randint(100, 999)}"
-    # Ensure uniqueness of booking_ref
-    ref_check = await session.execute(select(Booking).where(Booking.booking_ref == booking_ref))
-    if ref_check.scalar_one_or_none() is not None:
-        booking_ref = f"#{random.randint(1000, 9999)}"
+    for s in overlapping_slots:
+        if s.status in (
+            SlotStatus.HELD.value,
+            SlotStatus.BOOKED.value,
+            SlotStatus.IN_PLAY.value,
+            "HELD",
+            "BOOKED",
+            "IN_PLAY",
+            "BLOCKED",
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Slot conflict: ground {s.pitch_id} is already {s.status}",
+            )
+
+    # Lock or create slots for each unit pitch
+    primary_slot: Optional[Slot] = None
+    primary_pitch_uuid = unit_pitch_uuids[0]
+    now_utc = datetime.now(timezone.utc)
+    unit_price_dec = _quantize_money(total_dec / Decimal(str(len(unit_pitch_uuids))))
+
+    for u_uuid in unit_pitch_uuids:
+        existing_unit_slots = [s for s in overlapping_slots if s.pitch_id == u_uuid]
+        if existing_unit_slots:
+            for s in existing_unit_slots:
+                s.status = SlotStatus.BOOKED.value
+                s.price = unit_price_dec
+                s.updated_at = now_utc
+                if primary_slot is None:
+                    primary_slot = s
+        else:
+            new_slot = Slot(
+                id=uuid.uuid4(),
+                turf_id=payload.turf_id,
+                pitch_id=u_uuid,
+                start_time=payload.start_time,
+                end_time=payload.end_time,
+                status=SlotStatus.BOOKED.value,
+                price=unit_price_dec,
+            )
+            session.add(new_slot)
+            await session.flush()
+            if primary_slot is None:
+                primary_slot = new_slot
+
+    # Generate collision-safe reference (#PB-<6-char-hex>)
+    booking_ref = f"#PB-{uuid.uuid4().hex[:6].upper()}"
+    for _ in range(5):
+        ref_check = await session.execute(select(Booking).where(Booking.booking_ref == booking_ref))
+        if ref_check.scalar_one_or_none() is None:
+            break
+        booking_ref = f"#PB-{uuid.uuid4().hex[:6].upper()}"
 
     booking_id = uuid.uuid4()
     new_booking = Booking(
         id=booking_id,
         booking_ref=booking_ref,
         turf_id=payload.turf_id,
-        pitch_id=pitch_uuid,
-        slot_id=slot.id,
+        pitch_id=primary_pitch_uuid,
+        slot_id=primary_slot.id,
         customer_phone=payload.customer_phone,
         customer_name=payload.customer_name,
-        advance_paid=payload.advance_paid,
-        balance_due=due_balance,
+        advance_paid=advance_dec,
+        balance_due=due_dec,
         payment_mode=payload.payment_mode,
         checkin_status=CheckinStatus.PENDING.value,
     )
     session.add(new_booking)
     await session.commit()
 
-    payment_status = _compute_payment_status(payload.advance_paid, due_balance)
+    payment_status = _compute_payment_status(float(advance_dec), due_balance)
     slot_label = _format_slot_label(payload.start_time, payload.end_time)
     logical_date = payload.start_time.date().isoformat()
 
@@ -802,7 +859,7 @@ async def create_crm_booking(
         "ground_name": ground_name,
         "pitch_type": pitch_type,
         "total_amount": total_amount,
-        "discount": payload.discount,
+        "discount": float(discount_dec),
         "notes": payload.notes,
         "start_time": payload.start_time,
         "end_time": payload.end_time,
@@ -822,11 +879,12 @@ async def create_crm_booking(
         ground_name=ground_name,
         pitch_type=pitch_type,
         total_amount=total_amount,
-        advance_paid=round(float(payload.advance_paid), 2),
+        advance_paid=float(advance_dec),
         due_balance=due_balance,
         payment_status=payment_status,
         status="Confirmed",
         notes=payload.notes,
+        duration_hours=float(duration_hours_dec),
     )
 
     await ws_manager.broadcast_event(
@@ -890,7 +948,7 @@ async def list_crm_bookings(
         # Infer ground code from metadata or deterministic pitch_id
         b_ground = meta.get("ground_id")
         if not b_ground:
-            effective_tid = turf_id or uuid.UUID("11111111-1111-1111-1111-111111111111")
+            effective_tid = turf_id or b.turf_id or uuid.UUID("11111111-1111-1111-1111-111111111111")
             if b.pitch_id == coerce_uuid(f"{effective_tid}-MCGB"):
                 b_ground = "MCGB"
             elif b.pitch_id == coerce_uuid(f"{effective_tid}-MCGC"):
@@ -905,9 +963,13 @@ async def list_crm_bookings(
         if date and b_date != date:
             continue
 
-        adv = round(float(b.advance_paid or 0.0), 2)
-        due = round(float(b.balance_due or 0.0), 2)
-        tot = round(float(meta.get("total_amount", adv + due)), 2)
+        adv_dec = _quantize_money(b.advance_paid or 0)
+        due_dec = _quantize_money(b.balance_due or 0)
+        tot_dec = _quantize_money(meta.get("total_amount", adv_dec + due_dec))
+
+        adv = float(adv_dec)
+        due = float(due_dec)
+        tot = float(tot_dec)
 
         if b.checkin_status == "CANCELLED" or meta.get("status") == "Cancelled":
             b_status = "Cancelled"
@@ -1003,9 +1065,9 @@ async def list_crm_bookings(
             if search_q not in haystack:
                 continue
 
-        adv = float(meta.get("advance_paid", 0.0))
-        due = float(meta.get("due_balance", 0.0))
-        tot = float(meta.get("total_amount", adv + due))
+        adv = float(_quantize_money(meta.get("advance_paid", 0.0)))
+        due = float(_quantize_money(meta.get("due_balance", 0.0)))
+        tot = float(_quantize_money(meta.get("total_amount", adv + due)))
         pay_status = meta.get("payment_status") or _compute_payment_status(adv, due)
         ground_name = meta.get("ground_name") or _resolve_ground_name(b_ground)
         pitch_type = meta.get("pitch_type") or _resolve_pitch_type(b_ground)
@@ -1099,9 +1161,9 @@ async def cancel_crm_booking(
         tier = str(result.get("tier", "1"))
         voucher_id = result.get("voucher_id")
         voucher_code = f"VCH-{str(voucher_id)[:8].upper()}" if voucher_id else None
-        voucher_amt = float(result.get("voucher_amount", 0.0))
-        owner_credited = float(result.get("owner_credited", 0.0))
-        platform_retained = float(result.get("platform_retained", 0.0))
+        voucher_amt = float(_quantize_money(result.get("voucher_amount", 0.0)))
+        owner_credited = float(_quantize_money(result.get("owner_credited", 0.0)))
+        platform_retained = float(_quantize_money(result.get("platform_retained", 0.0)))
 
         response_payload = CancelBookingResponse(
             status="cancelled",
@@ -1123,20 +1185,18 @@ async def cancel_crm_booking(
         return response_payload
 
     except SlotStateError as exc:
-        if "not found" in str(exc).lower():
-            meta = _BOOKING_EXT_METADATA.setdefault(booking_id, {})
-            meta["status"] = "Cancelled"
-            return CancelBookingResponse(
-                status="cancelled",
-                booking_id=booking_id,
-                tier="GOLDEN_PASS",
-                voucher_code="VCH-DEMO90D",
-                voucher_amount=200.0,
-                owner_credited=0.0,
-                platform_retained=0.0,
-                message="Demo booking cancelled with 100% Golden Match Pass.",
+        err_msg = str(exc).lower()
+        if "not found" in err_msg:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Booking {booking_id} not found",
             )
-        raise HTTPException(status_code=409, detail=str(exc))
+        if "already" in err_msg:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            )
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
 @router.delete("/bookings/{booking_id}")
@@ -1189,6 +1249,7 @@ async def pay_crm_booking(
 ):
     """Settles the due balance for a specific booking from the Booking Detail / List modal."""
     b_uuid = coerce_uuid(booking_id)
+    settled_dec = _quantize_money(payload.settled_amount)
 
     pre_stmt = select(Booking).where(Booking.id == b_uuid)
     pre_res = await session.execute(pre_stmt)
@@ -1198,8 +1259,8 @@ async def pay_crm_booking(
         if inferred_ground:
             assert_ground_access(current_user, inferred_ground)
         if (current_user.role or "").upper() == "CARETAKER":
-            required_due = float(existing_booking.balance_due or 0.0)
-            if float(payload.settled_amount) + 1e-6 < required_due:
+            required_due = _quantize_money(existing_booking.balance_due or 0)
+            if settled_dec < required_due:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=f"Caretakers cannot settle below balance_due (₹{required_due:.2f}).",
@@ -1210,7 +1271,7 @@ async def pay_crm_booking(
             session=session,
             booking_id=b_uuid,
             payment_mode=payload.payment_mode,
-            settled_amount=payload.settled_amount,
+            settled_amount=settled_dec,
         )
         inferred_ground = _infer_booking_ground_code(booking) or "MCGA"
         payment_rec = record_settlement_payment(
@@ -1218,7 +1279,7 @@ async def pay_crm_booking(
             customer_name=booking.customer_name or "Walk-in Squad",
             customer_phone=booking.customer_phone or "",
             ground_id=inferred_ground,
-            amount=payload.settled_amount,
+            amount=float(settled_dec),
             payment_mode=payload.payment_mode,
             collected_by_user=current_user,
             notes="CRM booking balance settlement",
@@ -1226,6 +1287,8 @@ async def pay_crm_booking(
         meta = _BOOKING_EXT_METADATA.setdefault(str(b_uuid), {})
         meta["status"] = "Completed"
         meta["due_balance"] = 0.0
+        meta["settled_amount"] = float(settled_dec)
+        meta["settlement_mode"] = payload.payment_mode
         meta["payment_status"] = "Fully Paid"
 
         await ws_manager.broadcast_event(
@@ -1236,7 +1299,7 @@ async def pay_crm_booking(
                 "booking_ref": booking.booking_ref,
                 "status": "COMPLETED",
                 "payment_mode": payload.payment_mode,
-                "settled_amount": payload.settled_amount,
+                "settled_amount": float(settled_dec),
                 "payment_id": payment_rec["payment_id"],
             },
         )
@@ -1245,6 +1308,8 @@ async def pay_crm_booking(
             "booking_id": str(booking.id),
             "booking_ref": booking.booking_ref,
             "due_balance": 0.0,
+            "settled_amount": float(settled_dec),
+            "settlement_mode": payload.payment_mode,
             "payment_status": "Fully Paid",
             "payment_id": payment_rec["payment_id"],
             "approval_status": payment_rec["approval_status"],
@@ -1254,12 +1319,16 @@ async def pay_crm_booking(
             meta = _BOOKING_EXT_METADATA.setdefault(booking_id, {})
             meta["status"] = "Completed"
             meta["due_balance"] = 0.0
+            meta["settled_amount"] = float(settled_dec)
+            meta["settlement_mode"] = payload.payment_mode
             meta["payment_status"] = "Fully Paid"
             return {
                 "status": "completed",
                 "booking_id": booking_id,
                 "booking_ref": "#DEMO",
                 "due_balance": 0.0,
+                "settled_amount": float(settled_dec),
+                "settlement_mode": payload.payment_mode,
                 "payment_status": "Fully Paid",
             }
         raise HTTPException(status_code=409, detail=str(exc))
@@ -1369,6 +1438,7 @@ async def settle_match(
     current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Caretaker confirms post-match balance collection."""
+    settled_dec = _quantize_money(payload.settled_amount)
     pre_stmt = select(Booking).where(Booking.id == payload.booking_id)
     pre_res = await session.execute(pre_stmt)
     existing_booking = pre_res.scalar_one_or_none()
@@ -1377,8 +1447,8 @@ async def settle_match(
         if inferred_ground:
             assert_ground_access(current_user, inferred_ground)
         if (current_user.role or "").upper() == "CARETAKER":
-            required_due = float(existing_booking.balance_due or 0.0)
-            if float(payload.settled_amount) + 1e-6 < required_due:
+            required_due = _quantize_money(existing_booking.balance_due or 0)
+            if settled_dec < required_due:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=f"Caretakers cannot settle below balance_due (₹{required_due:.2f}).",
@@ -1389,7 +1459,7 @@ async def settle_match(
             session=session,
             booking_id=payload.booking_id,
             payment_mode=payload.payment_mode,
-            settled_amount=payload.settled_amount,
+            settled_amount=settled_dec,
         )
         inferred_ground = _infer_booking_ground_code(booking) or "MCGA"
         payment_rec = record_settlement_payment(
@@ -1397,11 +1467,17 @@ async def settle_match(
             customer_name=booking.customer_name or "Walk-in Squad",
             customer_phone=booking.customer_phone or "",
             ground_id=inferred_ground,
-            amount=payload.settled_amount,
+            amount=float(settled_dec),
             payment_mode=payload.payment_mode,
             collected_by_user=current_user,
             notes="Post-match balance settlement",
         )
+        meta = _BOOKING_EXT_METADATA.setdefault(str(booking.id), {})
+        meta["status"] = "Completed"
+        meta["due_balance"] = 0.0
+        meta["settled_amount"] = float(settled_dec)
+        meta["settlement_mode"] = payload.payment_mode
+        meta["payment_status"] = "Fully Paid"
 
         await ws_manager.broadcast_event(
             turf_id=str(booking.turf_id),
@@ -1410,12 +1486,16 @@ async def settle_match(
                 "booking_id": str(booking.id),
                 "booking_ref": booking.booking_ref,
                 "status": "COMPLETED",
+                "settled_amount": float(settled_dec),
+                "settlement_mode": payload.payment_mode,
                 "payment_id": payment_rec["payment_id"],
             },
         )
         return {
             "status": "completed",
             "booking_ref": booking.booking_ref,
+            "settled_amount": float(settled_dec),
+            "settlement_mode": payload.payment_mode,
             "payment_id": payment_rec["payment_id"],
             "approval_status": payment_rec["approval_status"],
         }
@@ -1436,6 +1516,7 @@ async def drain_offline_settlements(
     reconciled_count = 0
     for item in batch.settlements:
         try:
+            settled_dec = _quantize_money(item.settled_amount)
             stmt = select(Booking).where(Booking.id == item.booking_id)
             result = await session.execute(stmt)
             booking = result.scalar_one_or_none()
@@ -1444,8 +1525,8 @@ async def drain_offline_settlements(
                 if inferred_ground:
                     assert_ground_access(current_user, inferred_ground)
                 if (current_user.role or "").upper() == "CARETAKER":
-                    required_due = float(booking.balance_due or 0.0)
-                    if float(item.settled_amount) + 1e-6 < required_due:
+                    required_due = _quantize_money(booking.balance_due or 0)
+                    if settled_dec < required_due:
                         raise HTTPException(
                             status_code=status.HTTP_403_FORBIDDEN,
                             detail=f"Caretakers cannot settle below balance_due (₹{required_due:.2f}).",
@@ -1454,14 +1535,21 @@ async def drain_offline_settlements(
                     session=session,
                     booking_id=item.booking_id,
                     payment_mode=item.payment_mode,
-                    settled_amount=item.settled_amount,
+                    settled_amount=settled_dec,
                 )
+                meta = _BOOKING_EXT_METADATA.setdefault(str(settled_booking.id), {})
+                meta["status"] = "Completed"
+                meta["due_balance"] = 0.0
+                meta["settled_amount"] = float(settled_dec)
+                meta["settlement_mode"] = item.payment_mode
+                meta["payment_status"] = "Fully Paid"
+
                 record_settlement_payment(
                     booking_ref=settled_booking.booking_ref,
                     customer_name=settled_booking.customer_name or "Walk-in Squad",
                     customer_phone=settled_booking.customer_phone or "",
                     ground_id=inferred_ground or "MCGA",
-                    amount=item.settled_amount,
+                    amount=float(settled_dec),
                     payment_mode=item.payment_mode,
                     collected_by_user=current_user,
                     txn_ref=item.swipe_token,

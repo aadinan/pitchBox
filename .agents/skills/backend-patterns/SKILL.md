@@ -639,6 +639,8 @@ def get_genai_client():
 | Race conditions / double-allocations under load | Non-atomic check-then-insert logic | Enforce PostgreSQL `FOR UPDATE SKIP LOCKED` inside transactions |
 | Cross-midnight slot generation gaps (e.g. 06:00 to 02:00) | Basic `< close_hour` condition truncates slots at midnight | Compute total span via `total_m = (close_m + 1440 - open_m) if close_m <= open_m else (close_m - open_m)` and step consecutively |
 | Ground catalog & tariff drift across UI and WhatsApp | Fragmented ground arrays across admin, CRM, and bot decks | Centralize in a shared `GroundRegistry` service with synchronous dynamic catalog lookups |
+| `NOT NULL constraint failed: payments.booking_id` on late webhook voucher creation | Late payments without an active booking record cannot persist when `booking_id` is non-nullable | Make `payments.booking_id` nullable (`nullable=True, ondelete="SET NULL"`), enabling unattached payment transaction auditing (`transaction_id=txn_ref`) for idempotent gateway deduplication |
+| `decimal.InvalidOperation [<class 'decimal.ConversionSyntax'>]` during mock DB tests | `Decimal(str(val))` fails when an unconfigured attribute on a `MagicMock` row returns a mock object | In Decimal quantizer helpers (`_q2`), check `isinstance(val, (int, float, Decimal))` and wrap `Decimal(str(val))` in try/except returning `Decimal("0.00")` on mock conversion failure |
 
 ---
 

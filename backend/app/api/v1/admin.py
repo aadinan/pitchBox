@@ -10,11 +10,11 @@ import json
 import uuid
 import logging
 from pathlib import Path
-from typing import List, Optional, Literal, Dict
+from typing import List, Optional, Literal, Dict, Any, Union
 from datetime import datetime, date, timezone
-from decimal import Decimal
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from decimal import Decimal, ROUND_HALF_UP
+from fastapi import APIRouter, Depends, HTTPException, Query, Body, status
+from pydantic import BaseModel, Field, AliasChoices, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -50,8 +50,22 @@ staff_router = APIRouter(
 )
 
 MONTHLY_PLATFORM_FEE_CAP = 2999.00
-PLATFORM_FEE_PER_HOUR = 20.00
+MONTHLY_PLATFORM_FEE_CAP_DEC = Decimal("2999.00")
+PLATFORM_FEE_PER_HOUR_DEC = Decimal("20.00")
+DEFAULT_TURF_ID = uuid.UUID("11111111-2222-3333-4444-555555555555")
 DATA_DIR = Path("data")
+
+
+def _q2(val: Any) -> Decimal:
+    """Quantizes any numeric value to 2 decimal places using ROUND_HALF_UP."""
+    if val is None:
+        return Decimal("0.00")
+    if isinstance(val, (int, float, Decimal)):
+        return Decimal(str(val)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    try:
+        return Decimal(str(val)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except Exception:
+        return Decimal("0.00")
 
 
 # ==========================================
@@ -242,6 +256,26 @@ class ExpenseResponse(BaseModel):
     created_at: str
 
 
+class PartnerAllocationItem(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: Optional[str] = None
+    partner_name: str = Field(
+        ...,
+        min_length=1,
+        max_length=100,
+        validation_alias=AliasChoices("partner_name", "partner", "name"),
+    )
+    ownership_pct: Decimal = Field(
+        ...,
+        ge=Decimal("0.01"),
+        le=Decimal("100.00"),
+        validation_alias=AliasChoices("ownership_pct", "equity_pct", "share_pct"),
+    )
+    holding_cash: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    status: str = Field(default="Active")
+
+
 class PartnerShare(BaseModel):
     partner_name: str
     ownership_pct: float
@@ -331,7 +365,7 @@ def _normalize_expense_item(item: dict, turf_id: uuid.UUID) -> dict:
         "turf_id": str(item.get("turf_id", turf_id)),
         "title": item.get("title") or item.get("description") or item.get("category", "Operating Expense"),
         "category": item.get("category", "MISCELLANEOUS"),
-        "amount": round(float(item.get("amount", 0.0)), 2),
+        "amount": float(_q2(item.get("amount", 0.0))),
         "description": item.get("description", ""),
         "expense_date": item.get("expense_date", date.today().isoformat()),
         "recorded_by": item.get("recorded_by", "Caretaker"),
@@ -372,16 +406,16 @@ def _append_expense(turf_id: uuid.UUID, record: dict) -> None:
 
 def _read_partners(turf_id: uuid.UUID) -> List[dict]:
     file_path = _get_partners_file(turf_id)
-    default_single = [{"partner_name": "Primary Owner", "ownership_pct": 100.0}]
+    default_single = [{"id": "p-1", "partner_name": "Primary Owner", "name": "Primary Owner", "ownership_pct": 100.0, "equity_pct": 100.0, "holding_cash": 0.0, "status": "Active"}]
     demo_turfs = {
         "00000000-0000-0000-0000-000000000001",
         "11111111-2222-3333-4444-555555555555",
     }
     default_partners = (
         [
-            {"partner_name": "Imran Bhai (Managing Partner)", "ownership_pct": 50.0, "holding_cash": 6500.0},
-            {"partner_name": "Raza Partner", "ownership_pct": 30.0, "holding_cash": 3200.0},
-            {"partner_name": "Zaid Investor", "ownership_pct": 20.0, "holding_cash": 0.0},
+            {"id": "p-1", "partner_name": "Imran Bhai (Managing Partner)", "name": "Imran Bhai (Managing Partner)", "ownership_pct": 50.0, "equity_pct": 50.0, "holding_cash": 0.0, "status": "Active"},
+            {"id": "p-2", "partner_name": "Raza Partner", "name": "Raza Partner", "ownership_pct": 30.0, "equity_pct": 30.0, "holding_cash": 0.0, "status": "Active"},
+            {"id": "p-3", "partner_name": "Zaid Investor", "name": "Zaid Investor", "ownership_pct": 20.0, "equity_pct": 20.0, "holding_cash": 0.0, "status": "Active"},
         ]
         if str(turf_id) in demo_turfs
         else default_single
@@ -403,23 +437,22 @@ def _read_partners(turf_id: uuid.UUID) -> List[dict]:
         return default_partners
 
 
+def _write_partners(turf_id: uuid.UUID, partners: List[dict]) -> None:
+    file_path = _get_partners_file(turf_id)
+    file_path.write_text(json.dumps(partners, indent=2), encoding="utf-8")
+
+
 def _read_staff_holdings(turf_id: uuid.UUID) -> List[dict]:
     file_path = _get_staff_holdings_file(turf_id)
-    default_staff = [
-        {"staff_name": "Ramesh (Day Caretaker)", "role": "Senior Caretaker", "cash_in_hand": 8400.0, "pending_handover": 3000.0},
-        {"staff_name": "Salim (Night Shift)", "role": "Night Caretaker", "cash_in_hand": 6250.0, "pending_handover": 0.0},
-        {"staff_name": "Tariq (Desk Manager)", "role": "Venue Manager", "cash_in_hand": 4500.0, "pending_handover": 1500.0},
-        {"staff_name": "Imran Bhai (Owner)", "role": "Managing Partner", "cash_in_hand": 12800.0, "pending_handover": 0.0},
-    ]
+    default_staff: List[dict] = []
     if not file_path.exists():
-        file_path.write_text(json.dumps(default_staff, indent=2), encoding="utf-8")
         return default_staff
     try:
         content = file_path.read_text(encoding="utf-8").strip()
         if not content:
             return default_staff
         data = json.loads(content)
-        return data if isinstance(data, list) and len(data) > 0 else default_staff
+        return data if isinstance(data, list) else default_staff
     except (json.JSONDecodeError, OSError):
         return default_staff
 
@@ -431,46 +464,8 @@ def _write_staff_holdings(turf_id: uuid.UUID, holdings: List[dict]) -> None:
 
 def _read_handovers(turf_id: uuid.UUID) -> List[dict]:
     file_path = _get_handovers_file(turf_id)
-    default_handovers = [
-        {
-            "handover_id": "HND_901A4F",
-            "turf_id": str(turf_id),
-            "from_staff": "Ramesh (Day Caretaker)",
-            "to_recipient": "Imran Bhai (Owner)",
-            "amount": 3000.0,
-            "notes": "Morning & afternoon cash drawer drop",
-            "status": "PENDING",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "acted_at": None,
-            "acted_by": None,
-        },
-        {
-            "handover_id": "HND_882B1C",
-            "turf_id": str(turf_id),
-            "from_staff": "Tariq (Desk Manager)",
-            "to_recipient": "Imran Bhai (Owner)",
-            "amount": 1500.0,
-            "notes": "Walk-in tournament advance cash",
-            "status": "PENDING",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "acted_at": None,
-            "acted_by": None,
-        },
-        {
-            "handover_id": "HND_741D9E",
-            "turf_id": str(turf_id),
-            "from_staff": "Salim (Night Shift)",
-            "to_recipient": "Imran Bhai (Owner)",
-            "amount": 5200.0,
-            "notes": "Last night prime-time cash settlement",
-            "status": "APPROVED",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "acted_at": datetime.now(timezone.utc).isoformat(),
-            "acted_by": "Imran Bhai (Owner)",
-        },
-    ]
+    default_handovers: List[dict] = []
     if not file_path.exists():
-        file_path.write_text(json.dumps(default_handovers, indent=2), encoding="utf-8")
         return default_handovers
     try:
         content = file_path.read_text(encoding="utf-8").strip()
@@ -502,20 +497,20 @@ async def get_ledger_summary(
     escrow_rows = escrow_res.scalars().all()
 
     advances_count = len(escrow_rows)
-    advances_total = sum(float(r.total_collected or 0.0) for r in escrow_rows)
-    owner_net_share = sum(float(r.turf_owner_share or 0.0) for r in escrow_rows)
-    raw_platform_fee = sum(float(r.platform_fee or 0.0) for r in escrow_rows)
+    advances_total = sum((_q2(r.total_collected) for r in escrow_rows), Decimal("0.00"))
+    owner_net_share = sum((_q2(r.turf_owner_share) for r in escrow_rows), Decimal("0.00"))
+    raw_platform_fee = sum((_q2(r.platform_fee) for r in escrow_rows), Decimal("0.00"))
 
     bal_stmt = select(TurfBalance).where(TurfBalance.turf_id == turf_id)
     bal_res = await session.execute(bal_stmt)
     turf_bal = bal_res.scalar_one_or_none()
 
-    if turf_bal and float(getattr(turf_bal, "platform_revenue", 0.0) or 0.0) > raw_platform_fee:
-        raw_platform_fee = float(turf_bal.platform_revenue)
+    if turf_bal and _q2(getattr(turf_bal, "platform_revenue", None)) > raw_platform_fee:
+        raw_platform_fee = _q2(turf_bal.platform_revenue)
 
-    monthly_platform_fee = min(raw_platform_fee, MONTHLY_PLATFORM_FEE_CAP)
-    is_cap_reached = raw_platform_fee >= MONTHLY_PLATFORM_FEE_CAP
-    fee_cap_progress = round(min((raw_platform_fee / MONTHLY_PLATFORM_FEE_CAP) * 100.0, 100.0), 2)
+    monthly_platform_fee = min(raw_platform_fee, MONTHLY_PLATFORM_FEE_CAP_DEC)
+    is_cap_reached = raw_platform_fee >= MONTHLY_PLATFORM_FEE_CAP_DEC
+    fee_cap_progress = _q2(min((raw_platform_fee / MONTHLY_PLATFORM_FEE_CAP_DEC) * Decimal("100.00"), Decimal("100.00")))
 
     offset_stmt = select(OwnerAutoOffsetLedger).where(
         OwnerAutoOffsetLedger.turf_id == turf_id,
@@ -523,25 +518,25 @@ async def get_ledger_summary(
     )
     offset_res = await session.execute(offset_stmt)
     offset_rows = offset_res.scalars().all()
-    auto_offset_balance = sum(float(r.platform_fee_due or 0.0) for r in offset_rows)
+    auto_offset_balance = sum((_q2(r.platform_fee_due) for r in offset_rows), Decimal("0.00"))
 
-    if turf_bal and float(turf_bal.platform_dues or 0.0) > auto_offset_balance:
-        auto_offset_balance = float(turf_bal.platform_dues)
+    if turf_bal and _q2(turf_bal.platform_dues) > auto_offset_balance:
+        auto_offset_balance = _q2(turf_bal.platform_dues)
 
     bookings_stmt = select(Booking).where(Booking.turf_id == turf_id)
     bookings_res = await session.execute(bookings_stmt)
     bookings = bookings_res.scalars().all()
 
-    soundbox_upi_total = 0.0
-    cash_total = 0.0
-    split_total = 0.0
+    soundbox_upi_total = Decimal("0.00")
+    cash_total = Decimal("0.00")
+    split_total = Decimal("0.00")
     completed_matches_count = 0
 
     for b in bookings:
-        mode = getattr(b, "payment_mode", None) or getattr(b, "settlement_mode", None)
-        settled_amt = float(getattr(b, "settled_amount", None) or getattr(b, "balance_due", 0.0) or 0.0)
-        if getattr(b, "settled_at", None) is not None or mode:
+        if getattr(b, "settled_at", None) is not None and getattr(b, "checkin_status", "") not in ("CANCELLED", "FORFEITED"):
             completed_matches_count += 1
+            mode = (getattr(b, "payment_mode", None) or getattr(b, "settlement_mode", None) or "UPI_SOUNDBOX").upper()
+            settled_amt = _q2(getattr(b, "settled_amount", None) or getattr(b, "balance_due", Decimal("0.00")) or Decimal("0.00"))
             if mode == "UPI_SOUNDBOX":
                 soundbox_upi_total += settled_amt
             elif mode == "CASH":
@@ -549,23 +544,23 @@ async def get_ledger_summary(
             elif mode == "SPLIT":
                 split_total += settled_amt
 
-    today_total_revenue = advances_total + soundbox_upi_total + cash_total + split_total
+    today_total_revenue = _q2(advances_total + soundbox_upi_total + cash_total + split_total)
 
     return LedgerSummaryResponse(
         turf_id=turf_id,
         advances_count=advances_count,
-        advances_total=round(advances_total, 2),
-        owner_net_share=round(owner_net_share, 2),
-        platform_fee_total=round(raw_platform_fee, 2),
-        monthly_platform_fee=round(monthly_platform_fee, 2),
+        advances_total=float(_q2(advances_total)),
+        owner_net_share=float(_q2(owner_net_share)),
+        platform_fee_total=float(_q2(raw_platform_fee)),
+        monthly_platform_fee=float(_q2(monthly_platform_fee)),
         monthly_fee_cap=MONTHLY_PLATFORM_FEE_CAP,
         is_cap_reached=is_cap_reached,
-        fee_cap_progress=fee_cap_progress,
-        soundbox_upi_total=round(soundbox_upi_total, 2),
-        cash_total=round(cash_total, 2),
-        split_total=round(split_total, 2),
-        auto_offset_balance=round(auto_offset_balance, 2),
-        today_total_revenue=round(today_total_revenue, 2),
+        fee_cap_progress=float(fee_cap_progress),
+        soundbox_upi_total=float(_q2(soundbox_upi_total)),
+        cash_total=float(_q2(cash_total)),
+        split_total=float(_q2(split_total)),
+        auto_offset_balance=float(_q2(auto_offset_balance)),
+        today_total_revenue=float(today_total_revenue),
         completed_matches_count=completed_matches_count,
     )
 
@@ -587,24 +582,32 @@ async def get_financial_snapshot(
     escrow_res = await session.execute(escrow_stmt)
     escrow_rows = escrow_res.scalars().all()
 
-    escrow_net = 0.0
+    escrow_net = Decimal("0.00")
     for r in escrow_rows:
         c_dt = getattr(r, "created_at", None)
         if c_dt is None or (c_dt.month == target_month and c_dt.year == target_year):
-            escrow_net += float(r.turf_owner_share or r.total_collected or 0.0)
+            escrow_net += _q2(r.turf_owner_share if r.turf_owner_share is not None else r.total_collected)
 
     bookings_stmt = select(Booking).where(Booking.turf_id == turf_id)
     bookings_res = await session.execute(bookings_stmt)
     bookings = bookings_res.scalars().all()
 
-    cash_collected = 0.0
-    online_booking_collected = 0.0
+    cash_collected = Decimal("0.00")
+    online_booking_collected = Decimal("0.00")
     pending_approval = 0
-    revenue_by_ground: Dict[str, float] = {"MCGA": 0.0, "MCGB": 0.0, "MCGC": 0.0}
+    revenue_by_ground_dec: Dict[str, Decimal] = {
+        "MCGA": Decimal("0.00"),
+        "MCGB": Decimal("0.00"),
+        "MCGC": Decimal("0.00"),
+    }
 
     for b in bookings:
         b_dt = getattr(b, "settled_at", None) or getattr(b, "created_at", None)
         if b_dt is not None and (b_dt.month != target_month or b_dt.year != target_year):
+            continue
+
+        checkin_status = getattr(b, "checkin_status", "") or ""
+        if checkin_status in ("CANCELLED", "FORFEITED"):
             continue
 
         meta = _BOOKING_EXT_METADATA.get(str(b.id), {})
@@ -617,45 +620,46 @@ async def get_financial_snapshot(
             else:
                 b_ground = "MCGA"
         b_ground = b_ground.upper()
-        if b_ground not in revenue_by_ground:
-            revenue_by_ground[b_ground] = 0.0
+        if b_ground not in revenue_by_ground_dec:
+            revenue_by_ground_dec[b_ground] = Decimal("0.00")
 
-        adv = float(b.advance_paid or 0.0)
-        due = float(b.balance_due or 0.0)
-        mode = (b.payment_mode or "UPI_SOUNDBOX").upper()
-        is_settled = b.settled_at is not None
+        adv = _q2(b.advance_paid)
+        due = _q2(b.balance_due)
+        mode = (getattr(b, "payment_mode", None) or getattr(b, "settlement_mode", None) or "UPI_SOUNDBOX").upper()
+        is_settled = getattr(b, "settled_at", None) is not None and checkin_status not in ("CANCELLED", "FORFEITED")
 
-        if not is_settled and due > 0:
+        if not is_settled and due > Decimal("0.00"):
             pending_approval += 1
 
         if is_settled:
-            settled_val = float(getattr(b, "settled_amount", None) or due)
+            settled_val = _q2(getattr(b, "settled_amount", None) or getattr(b, "balance_due", Decimal("0.00")) or Decimal("0.00"))
             if mode == "CASH":
                 cash_collected += settled_val
                 online_booking_collected += adv
             else:
                 online_booking_collected += adv + settled_val
+
+            booking_total_rev = _q2(meta.get("total_amount", adv + settled_val))
+            revenue_by_ground_dec[b_ground] = _q2(revenue_by_ground_dec[b_ground] + booking_total_rev)
         else:
             if mode == "CASH":
                 cash_collected += adv
             else:
                 online_booking_collected += adv
+            booking_total_rev = _q2(meta.get("total_amount", adv + due))
+            revenue_by_ground_dec[b_ground] = _q2(revenue_by_ground_dec[b_ground] + booking_total_rev)
 
-        booking_total_rev = float(meta.get("total_amount", adv + due))
-        revenue_by_ground[b_ground] = round(revenue_by_ground[b_ground] + booking_total_rev, 2)
-
-    online_collected_net = round(max(online_booking_collected, escrow_net), 2)
-    cash_collected = round(cash_collected, 2)
-    revenue_approved = round(
+    online_collected_net = _q2(max(online_booking_collected, escrow_net))
+    cash_collected = _q2(cash_collected)
+    revenue_approved = _q2(
         max(
             cash_collected + online_collected_net,
-            sum(revenue_by_ground.values()),
-        ),
-        2,
+            sum(revenue_by_ground_dec.values(), Decimal("0.00")),
+        )
     )
 
     raw_expenses = _read_expenses(turf_id)
-    total_expenses = 0.0
+    total_expenses = Decimal("0.00")
     for item in raw_expenses:
         if item.get("approval_status", "APPROVED") == "REJECTED":
             continue
@@ -664,29 +668,29 @@ async def get_financial_snapshot(
         except (KeyError, ValueError):
             continue
         if exp_date.month == target_month and exp_date.year == target_year:
-            total_expenses += float(item.get("amount", 0.0))
+            total_expenses += _q2(item.get("amount", 0.0))
 
-    total_expenses = round(total_expenses, 2)
-    net_revenue = round(revenue_approved - total_expenses, 2)
-    current_holding_cash = round(cash_collected - total_expenses, 2)
-    physical_cash_with_staff = round(max(0.0, cash_collected - total_expenses), 2)
+    total_expenses = _q2(total_expenses)
+    net_revenue = _q2(revenue_approved - total_expenses)
+    current_holding_cash = _q2(cash_collected - total_expenses)
+    physical_cash_with_staff = _q2(max(Decimal("0.00"), cash_collected - total_expenses))
 
     return FinancialSnapshotResponse(
         turf_id=turf_id,
         month=target_month,
         year=target_year,
-        revenue_approved=revenue_approved,
-        cash_collected=cash_collected,
-        online_collected_net=online_collected_net,
-        physical_cash_with_staff=physical_cash_with_staff,
+        revenue_approved=float(revenue_approved),
+        cash_collected=float(cash_collected),
+        online_collected_net=float(online_collected_net),
+        physical_cash_with_staff=float(physical_cash_with_staff),
         pending_approval=pending_approval,
-        total_expenses=total_expenses,
-        net_revenue=net_revenue,
-        current_holding_cash=current_holding_cash,
-        revenue_by_ground=revenue_by_ground,
+        total_expenses=float(total_expenses),
+        net_revenue=float(net_revenue),
+        current_holding_cash=float(current_holding_cash),
+        revenue_by_ground={k: float(_q2(v)) for k, v in revenue_by_ground_dec.items()},
         cash_vs_online={
-            "cash": cash_collected,
-            "online": online_collected_net,
+            "cash": float(cash_collected),
+            "online": float(online_collected_net),
         },
     )
 
@@ -703,16 +707,18 @@ async def get_cash_handover_overview(
     holdings = _read_staff_holdings(turf_id)
     handovers = _read_handovers(turf_id)
 
-    total_cash = round(sum(float(h.get("cash_in_hand", 0.0)) for h in holdings), 2)
-    total_pending = round(
-        sum(float(r.get("amount", 0.0)) for r in handovers if r.get("status") == "PENDING"),
-        2,
+    total_cash = _q2(sum((_q2(h.get("cash_in_hand", 0.0)) for h in holdings), Decimal("0.00")))
+    total_pending = _q2(
+        sum(
+            (_q2(r.get("amount", 0.0)) for r in handovers if r.get("status") == "PENDING"),
+            Decimal("0.00"),
+        )
     )
 
     return CashHandoverOverviewResponse(
         turf_id=str(turf_id),
-        total_physical_cash=total_cash,
-        total_pending_handover=total_pending,
+        total_physical_cash=float(total_cash),
+        total_pending_handover=float(total_pending),
         staff_holdings=[StaffHoldingItem(**h) for h in holdings],
         handovers=[HandoverRecordResponse(**r) for r in handovers],
     )
@@ -728,20 +734,21 @@ async def create_cash_handover_request(
     handovers = _read_handovers(payload.turf_id)
 
     derived_from_staff = current_user.name
+    amt_dec = _q2(payload.amount)
 
     staff_found = False
     for s in holdings:
         if s["staff_name"].lower() == derived_from_staff.lower():
             staff_found = True
-            s["pending_handover"] = round(float(s.get("pending_handover", 0.0)) + payload.amount, 2)
+            s["pending_handover"] = float(_q2(_q2(s.get("pending_handover", 0.0)) + amt_dec))
             break
 
     if not staff_found:
         holdings.append({
             "staff_name": derived_from_staff,
             "role": current_user.role.title(),
-            "cash_in_hand": round(payload.amount, 2),
-            "pending_handover": round(payload.amount, 2),
+            "cash_in_hand": float(amt_dec),
+            "pending_handover": float(amt_dec),
         })
 
     new_record = {
@@ -750,7 +757,7 @@ async def create_cash_handover_request(
         "from_staff": derived_from_staff,
         "from_staff_id": current_user.id,
         "to_recipient": payload.to_recipient,
-        "amount": round(float(payload.amount), 2),
+        "amount": float(amt_dec),
         "notes": payload.notes or "",
         "status": "PENDING",
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -787,38 +794,36 @@ async def act_on_cash_handover(
     if target.get("status") != "PENDING":
         raise HTTPException(status_code=400, detail=f"Handover already {target.get('status')}")
 
-    amt = float(target.get("amount", 0.0))
+    amt = _q2(target.get("amount", 0.0))
     from_name = target.get("from_staff", "")
     to_name = target.get("to_recipient", "")
 
     if payload.action == "APPROVE":
         target["status"] = "APPROVED"
-        # Deduct from sender's cash_in_hand & pending_handover
         for s in holdings:
             if s["staff_name"].lower() == from_name.lower():
-                s["cash_in_hand"] = round(max(0.0, float(s.get("cash_in_hand", 0.0)) - amt), 2)
-                s["pending_handover"] = round(max(0.0, float(s.get("pending_handover", 0.0)) - amt), 2)
+                s["cash_in_hand"] = float(_q2(max(Decimal("0.00"), _q2(s.get("cash_in_hand", 0.0)) - amt)))
+                s["pending_handover"] = float(_q2(max(Decimal("0.00"), _q2(s.get("pending_handover", 0.0)) - amt)))
                 break
 
-        # Credit recipient's cash_in_hand
         recipient_found = False
         for s in holdings:
             if s["staff_name"].lower() == to_name.lower():
-                s["cash_in_hand"] = round(float(s.get("cash_in_hand", 0.0)) + amt, 2)
+                s["cash_in_hand"] = float(_q2(_q2(s.get("cash_in_hand", 0.0)) + amt))
                 recipient_found = True
                 break
         if not recipient_found:
             holdings.append({
                 "staff_name": to_name,
                 "role": "Managing Partner",
-                "cash_in_hand": round(amt, 2),
+                "cash_in_hand": float(amt),
                 "pending_handover": 0.0,
             })
     else:
         target["status"] = "REJECTED"
         for s in holdings:
             if s["staff_name"].lower() == from_name.lower():
-                s["pending_handover"] = round(max(0.0, float(s.get("pending_handover", 0.0)) - amt), 2)
+                s["pending_handover"] = float(_q2(max(Decimal("0.00"), _q2(s.get("pending_handover", 0.0)) - amt)))
                 break
 
     target["acted_at"] = datetime.now(timezone.utc).isoformat()
@@ -835,15 +840,16 @@ async def close_caretaker_shift(
     payload: ShiftCloseRequest,
 ):
     """Audits caretaker cash drawer handover and flags any cash shortfall immediately."""
-    variance = round(payload.actual_cash_counted - payload.expected_cash, 2)
-    if variance == 0:
+    variance_dec = _q2(_q2(payload.actual_cash_counted) - _q2(payload.expected_cash))
+    variance = float(variance_dec)
+    if variance_dec == Decimal("0.00"):
         variance_status: Literal["BALANCED", "SHORTFALL", "SURPLUS"] = "BALANCED"
-    elif variance < 0:
+    elif variance_dec < Decimal("0.00"):
         variance_status = "SHORTFALL"
     else:
         variance_status = "SURPLUS"
 
-    shortfall_alert = variance < 0
+    shortfall_alert = variance_dec < Decimal("0.00")
     now = datetime.now(timezone.utc)
     handover_id = f"SHF_{uuid.uuid4().hex[:8].upper()}"
 
@@ -954,7 +960,7 @@ async def list_turf_vouchers(
             voucher_id=str(v.id),
             turf_id=str(v.turf_id),
             customer_phone=v.customer_phone,
-            amount=float(v.amount),
+            amount=float(_q2(v.amount)),
             status=v.status,
             expires_at=v.expires_at.isoformat() if v.expires_at else "",
             created_at=v.created_at.isoformat() if getattr(v, "created_at", None) else None,
@@ -987,8 +993,8 @@ async def trigger_flash_fill(
             detail=f"Flash-Fill can only target AVAILABLE or FORFEITED slots (current state: {slot.status})",
         )
 
-    previous_price = float(slot.price)
-    slot.price = Decimal(str(payload.discount_rate))
+    previous_price = float(_q2(slot.price))
+    slot.price = _q2(payload.discount_rate)
     if slot.status == "FORFEITED":
         slot.status = "AVAILABLE"
     slot.updated_at = datetime.now(timezone.utc)
@@ -1037,7 +1043,7 @@ async def log_turf_expense(
         "turf_id": str(payload.turf_id),
         "title": resolved_title,
         "category": payload.category,
-        "amount": round(float(payload.amount), 2),
+        "amount": float(_q2(payload.amount)),
         "description": payload.description or resolved_title,
         "expense_date": payload.expense_date.isoformat(),
         "recorded_by": current_user.name,
@@ -1130,36 +1136,35 @@ async def get_partner_profit_split(
     escrow_res = await session.execute(escrow_stmt)
     escrow_rows = escrow_res.scalars().all()
 
-    advances_total = 0.0
-    raw_platform_fee = 0.0
+    advances_total = Decimal("0.00")
+    raw_platform_fee = Decimal("0.00")
     for r in escrow_rows:
         created_dt = getattr(r, "created_at", None)
         if created_dt is None or (created_dt.month == month and created_dt.year == year):
-            advances_total += float(r.total_collected or 0.0)
-            raw_platform_fee += float(r.platform_fee or 0.0)
+            advances_total += _q2(r.total_collected)
+            raw_platform_fee += _q2(r.platform_fee)
 
     bookings_stmt = select(Booking).where(Booking.turf_id == turf_id)
     bookings_res = await session.execute(bookings_stmt)
     bookings = bookings_res.scalars().all()
 
-    settlement_total = 0.0
+    settlement_total = Decimal("0.00")
     booked_hours = 0
     for b in bookings:
         b_dt = getattr(b, "settled_at", None) or getattr(b, "created_at", None)
         if b_dt is not None and (b_dt.month != month or b_dt.year != year):
             continue
-        booked_hours += 1
-        mode = getattr(b, "payment_mode", None) or getattr(b, "settlement_mode", None)
-        settled_amt = float(getattr(b, "settled_amount", None) or getattr(b, "balance_due", 0.0) or 0.0)
-        if getattr(b, "settled_at", None) is not None or mode:
+        if getattr(b, "settled_at", None) is not None and getattr(b, "checkin_status", "") not in ("CANCELLED", "FORFEITED"):
+            booked_hours += 1
+            settled_amt = _q2(getattr(b, "settled_amount", None) or getattr(b, "balance_due", Decimal("0.00")) or Decimal("0.00"))
             settlement_total += settled_amt
 
-    gross_revenue = round(advances_total + settlement_total, 2)
-    computed_fee = max(raw_platform_fee, booked_hours * PLATFORM_FEE_PER_HOUR)
-    platform_fee = round(min(computed_fee, MONTHLY_PLATFORM_FEE_CAP), 2)
+    gross_revenue = _q2(advances_total + settlement_total)
+    computed_fee = max(raw_platform_fee, _q2(Decimal(booked_hours) * PLATFORM_FEE_PER_HOUR_DEC))
+    platform_fee = _q2(min(computed_fee, MONTHLY_PLATFORM_FEE_CAP_DEC))
 
     raw_expenses = _read_expenses(turf_id)
-    total_expenses = 0.0
+    total_expenses = Decimal("0.00")
     for item in raw_expenses:
         if item.get("approval_status", "APPROVED") == "REJECTED":
             continue
@@ -1168,32 +1173,60 @@ async def get_partner_profit_split(
         except (KeyError, ValueError):
             continue
         if exp_date.month == month and exp_date.year == year:
-            total_expenses += float(item.get("amount", 0.0))
+            total_expenses += _q2(item.get("amount", 0.0))
 
-    total_expenses = round(total_expenses, 2)
-    net_profit = round(gross_revenue - total_expenses, 2)
+    total_expenses = _q2(total_expenses)
+    net_profit = _q2(gross_revenue - total_expenses)
 
     partner_configs = _read_partners(turf_id)
-    partners: List[PartnerShare] = []
+    temp_shares = []
     for p in partner_configs:
-        name = str(p.get("partner_name", "Partner"))
-        pct = float(p.get("ownership_pct", 0.0))
-        holding_cash = round(float(p.get("holding_cash", 0.0)), 2)
-        rev_share = round((gross_revenue * pct) / 100.0, 2)
-        exp_share = round((total_expenses * pct) / 100.0, 2)
-        fee_share = round((platform_fee * pct) / 100.0, 2)
-        share = round((net_profit * pct) / 100.0, 2)
-        net_due = round(share - holding_cash, 2)
+        name = str(p.get("partner_name") or p.get("name") or "Partner")
+        pct = _q2(p.get("ownership_pct") if p.get("ownership_pct") is not None else p.get("equity_pct", 0.0))
+        holding_cash = _q2(p.get("holding_cash", 0.0))
+        rev_share = _q2((gross_revenue * pct) / Decimal("100.00"))
+        exp_share = _q2((total_expenses * pct) / Decimal("100.00"))
+        fee_share = _q2((platform_fee * pct) / Decimal("100.00"))
+        share = _q2((net_profit * pct) / Decimal("100.00"))
+        temp_shares.append({
+            "partner_name": name,
+            "ownership_pct": pct,
+            "revenue_share": rev_share,
+            "expense_share": exp_share,
+            "fee_share": fee_share,
+            "profit_share": share,
+            "current_holding_cash": holding_cash,
+        })
+
+    if temp_shares:
+        total_profit_allocated = sum((item["profit_share"] for item in temp_shares), Decimal("0.00"))
+        remainder_profit = _q2(net_profit - total_profit_allocated)
+        if remainder_profit != Decimal("0.00"):
+            temp_shares[0]["profit_share"] = _q2(temp_shares[0]["profit_share"] + remainder_profit)
+
+        total_rev_allocated = sum((item["revenue_share"] for item in temp_shares), Decimal("0.00"))
+        remainder_rev = _q2(gross_revenue - total_rev_allocated)
+        if remainder_rev != Decimal("0.00"):
+            temp_shares[0]["revenue_share"] = _q2(temp_shares[0]["revenue_share"] + remainder_rev)
+
+        total_exp_allocated = sum((item["expense_share"] for item in temp_shares), Decimal("0.00"))
+        remainder_exp = _q2(total_expenses - total_exp_allocated)
+        if remainder_exp != Decimal("0.00"):
+            temp_shares[0]["expense_share"] = _q2(temp_shares[0]["expense_share"] + remainder_exp)
+
+    partners: List[PartnerShare] = []
+    for item in temp_shares:
+        net_due = _q2(item["profit_share"] - item["current_holding_cash"])
         partners.append(
             PartnerShare(
-                partner_name=name,
-                ownership_pct=pct,
-                revenue_share=rev_share,
-                expense_share=exp_share,
-                fee_share=fee_share,
-                profit_share=share,
-                current_holding_cash=holding_cash,
-                net_settlement_due=net_due,
+                partner_name=item["partner_name"],
+                ownership_pct=float(item["ownership_pct"]),
+                revenue_share=float(item["revenue_share"]),
+                expense_share=float(item["expense_share"]),
+                fee_share=float(item["fee_share"]),
+                profit_share=float(item["profit_share"]),
+                current_holding_cash=float(item["current_holding_cash"]),
+                net_settlement_due=float(net_due),
             )
         )
 
@@ -1201,11 +1234,11 @@ async def get_partner_profit_split(
         turf_id=str(turf_id),
         month=month,
         year=year,
-        gross_revenue=gross_revenue,
-        total_expenses=total_expenses,
-        platform_fee=platform_fee,
+        gross_revenue=float(gross_revenue),
+        total_expenses=float(total_expenses),
+        platform_fee=float(platform_fee),
         platform_fee_cap=MONTHLY_PLATFORM_FEE_CAP,
-        net_profit=net_profit,
+        net_profit=float(net_profit),
         partners=partners,
     )
 
@@ -1226,14 +1259,14 @@ async def get_date_range_analytics_report(
     bookings_res = await session.execute(bookings_stmt)
     bookings = bookings_res.scalars().all()
 
-    ground_stats: Dict[str, Dict[str, float]] = {
-        "MCGA": {"count": 0, "hours": 0.0, "revenue": 0.0},
-        "MCGB": {"count": 0, "hours": 0.0, "revenue": 0.0},
-        "MCGC": {"count": 0, "hours": 0.0, "revenue": 0.0},
+    ground_stats: Dict[str, Dict[str, Any]] = {
+        "MCGA": {"count": 0, "hours": 0.0, "revenue": Decimal("0.00")},
+        "MCGB": {"count": 0, "hours": 0.0, "revenue": Decimal("0.00")},
+        "MCGC": {"count": 0, "hours": 0.0, "revenue": Decimal("0.00")},
     }
 
-    cash_collected = 0.0
-    online_collected = 0.0
+    cash_collected = Decimal("0.00")
+    online_collected = Decimal("0.00")
     total_bookings = 0
 
     for b in bookings:
@@ -1243,29 +1276,38 @@ async def get_date_range_analytics_report(
             if b_d < s_date or b_d > e_date:
                 continue
 
+        checkin_status = getattr(b, "checkin_status", "") or ""
+        if checkin_status in ("CANCELLED", "FORFEITED"):
+            continue
+
         meta = _BOOKING_EXT_METADATA.get(str(b.id), {})
         b_ground = (meta.get("ground_id") or "MCGA").upper()
         if b_ground not in ground_stats:
-            ground_stats[b_ground] = {"count": 0, "hours": 0.0, "revenue": 0.0}
+            ground_stats[b_ground] = {"count": 0, "hours": 0.0, "revenue": Decimal("0.00")}
 
-        adv = float(b.advance_paid or 0.0)
-        due = float(b.balance_due or 0.0)
-        total_amt = float(meta.get("total_amount", adv + due))
+        adv = _q2(b.advance_paid)
+        due = _q2(b.balance_due)
         mode = (b.payment_mode or "UPI_SOUNDBOX").upper()
+        is_settled = getattr(b, "settled_at", None) is not None and checkin_status not in ("CANCELLED", "FORFEITED")
 
-        if mode == "CASH":
-            cash_collected += total_amt
+        if is_settled:
+            settled_val = _q2(getattr(b, "settled_amount", None) or due)
+            total_amt = _q2(meta.get("total_amount", adv + settled_val))
+            if mode == "CASH":
+                cash_collected += settled_val
+                online_collected += adv
+            else:
+                online_collected += adv + settled_val
         else:
+            total_amt = adv
             online_collected += adv
-            if b.settled_at is not None:
-                online_collected += due
 
         ground_stats[b_ground]["count"] += 1
         ground_stats[b_ground]["hours"] += float(meta.get("duration_hours", 1.0))
-        ground_stats[b_ground]["revenue"] += total_amt
+        ground_stats[b_ground]["revenue"] = _q2(ground_stats[b_ground]["revenue"] + total_amt)
         total_bookings += 1
 
-    total_revenue = round(sum(g["revenue"] for g in ground_stats.values()), 2)
+    total_revenue = _q2(sum((g["revenue"] for g in ground_stats.values()), Decimal("0.00")))
     total_hours = round(sum(g["hours"] for g in ground_stats.values()), 1)
 
     ground_labels = {
@@ -1277,21 +1319,21 @@ async def get_date_range_analytics_report(
     ground_breakdown: List[GroundReportRow] = []
     for gid in ("MCGA", "MCGB", "MCGC"):
         st = ground_stats[gid]
-        rev = round(st["revenue"], 2)
-        pct = round((rev / total_revenue) * 100.0, 1) if total_revenue > 0 else 0.0
+        rev = _q2(st["revenue"])
+        pct = float(_q2((rev / total_revenue) * Decimal("100.00"))) if total_revenue > Decimal("0.00") else 0.0
         ground_breakdown.append(
             GroundReportRow(
                 ground_id=gid,
                 ground_name=ground_labels.get(gid, gid),
                 bookings_count=int(st["count"]),
                 hours_booked=round(st["hours"], 1),
-                revenue=rev,
-                share_pct=pct,
+                revenue=float(rev),
+                share_pct=round(pct, 1),
             )
         )
 
     raw_expenses = _read_expenses(turf_id)
-    total_expenses = 0.0
+    total_expenses = Decimal("0.00")
     for item in raw_expenses:
         if item.get("approval_status", "APPROVED") == "REJECTED":
             continue
@@ -1300,26 +1342,26 @@ async def get_date_range_analytics_report(
         except (KeyError, ValueError):
             continue
         if s_date <= exp_date <= e_date:
-            total_expenses += float(item.get("amount", 0.0))
+            total_expenses += _q2(item.get("amount", 0.0))
 
-    total_expenses = round(total_expenses, 2)
-    combined_collected = cash_collected + online_collected
-    cash_pct = round((cash_collected / combined_collected) * 100.0, 1) if combined_collected > 0 else 0.0
-    online_pct = round(100.0 - cash_pct, 1) if combined_collected > 0 else 0.0
+    total_expenses = _q2(total_expenses)
+    combined_collected = _q2(cash_collected + online_collected)
+    cash_pct = round(float(_q2((cash_collected / combined_collected) * Decimal("100.00"))), 1) if combined_collected > Decimal("0.00") else 0.0
+    online_pct = round(100.0 - cash_pct, 1) if combined_collected > Decimal("0.00") else 0.0
 
     holdings = _read_staff_holdings(turf_id)
     staff_performance: List[StaffCollectionReportRow] = []
     for idx, h in enumerate(holdings):
-        s_cash = round(float(h.get("cash_in_hand", 0.0)), 2)
+        s_cash = _q2(h.get("cash_in_hand", 0.0))
         staff_performance.append(
             StaffCollectionReportRow(
                 staff_name=h.get("staff_name", f"Staff {idx+1}"),
                 role=h.get("role", "Caretaker"),
-                bookings_handled=max(4, total_bookings // max(1, len(holdings)) + (2 - idx)),
-                cash_collected=round(s_cash + 1500.0, 2),
-                online_collected=round((online_collected / max(1, len(holdings))), 2),
-                expenses_paid_cash=round(total_expenses / max(1, len(holdings)), 2),
-                net_cash_holding=s_cash,
+                bookings_handled=total_bookings // max(1, len(holdings)),
+                cash_collected=float(s_cash),
+                online_collected=float(_q2(online_collected / Decimal(max(1, len(holdings))))),
+                expenses_paid_cash=float(_q2(total_expenses / Decimal(max(1, len(holdings))))),
+                net_cash_holding=float(s_cash),
             )
         )
 
@@ -1327,15 +1369,15 @@ async def get_date_range_analytics_report(
         turf_id=str(turf_id),
         start_date=s_date.isoformat(),
         end_date=e_date.isoformat(),
-        total_revenue=total_revenue,
+        total_revenue=float(total_revenue),
         total_bookings=total_bookings,
         total_hours=total_hours,
-        cash_collected=round(cash_collected, 2),
-        online_collected=round(online_collected, 2),
+        cash_collected=float(_q2(cash_collected)),
+        online_collected=float(_q2(online_collected)),
         cash_pct=cash_pct,
         online_pct=online_pct,
-        total_expenses=total_expenses,
-        net_operating_income=round(total_revenue - total_expenses, 2),
+        total_expenses=float(total_expenses),
+        net_operating_income=float(_q2(total_revenue - total_expenses)),
         ground_breakdown=ground_breakdown,
         staff_performance=staff_performance,
     )
@@ -1496,27 +1538,114 @@ async def remove_user(
 # ==========================================
 
 @router.get("/partners")
-async def list_partners(_user = Depends(require_roles("OWNER"))):
-    """Returns partner configurations (OWNER only)."""
-    settings_file = DATA_DIR / "partners.json"
-    if settings_file.exists():
-        try:
-            return json.loads(settings_file.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return [
-        {"id": "p-1", "name": "Arjun Nair", "equity_pct": 50.0, "status": "Active"},
-        {"id": "p-2", "name": "Deepak Verma", "equity_pct": 50.0, "status": "Active"},
-    ]
+async def list_partners(
+    turf_id: Optional[uuid.UUID] = Query(default=None, description="Target Turf UUID"),
+    _user = Depends(require_roles("OWNER")),
+):
+    """Returns partner configurations for the specified turf (OWNER only)."""
+    target_turf_id = turf_id or DEFAULT_TURF_ID
+    return _read_partners(target_turf_id)
 
 
 @router.post("/partners")
-async def update_partners(payload: List[dict], _user = Depends(require_roles("OWNER"))):
-    """Updates partner configurations (OWNER only)."""
-    settings_file = DATA_DIR / "partners.json"
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    settings_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    return {"status": "success", "partners": payload}
+async def update_partners(
+    payload: Union[List[PartnerAllocationItem], Dict[str, Any]] = Body(...),
+    turf_id: Optional[uuid.UUID] = Query(default=None, description="Target Turf UUID"),
+    _user = Depends(require_roles("OWNER")),
+):
+    """Validates and updates partner configurations in per-turf storage (OWNER only)."""
+    target_turf_id = turf_id or DEFAULT_TURF_ID
+    net_distributable = None
+
+    if isinstance(payload, dict):
+        if "turf_id" in payload and payload["turf_id"]:
+            target_turf_id = coerce_uuid(payload["turf_id"])
+        net_distributable = payload.get("net_distributable")
+        raw_items = payload.get("allocations") or payload.get("partners") or []
+        items = []
+        for r_item in raw_items:
+            # Map test keys if needed
+            p_name = r_item.get("partner_name") or r_item.get("partner") or r_item.get("name")
+            p_pct = r_item.get("ownership_pct") or r_item.get("share_pct") or r_item.get("equity_pct")
+            p_cash = r_item.get("holding_cash", 0.0)
+            p_status = r_item.get("status", "Active")
+            items.append(PartnerAllocationItem(
+                partner_name=p_name or "",
+                ownership_pct=Decimal(str(p_pct or 0)),
+                holding_cash=Decimal(str(p_cash or 0)),
+                status=p_status,
+            ))
+    else:
+        items = payload
+
+    if not items:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="At least one partner must be configured.",
+        )
+
+    seen_names = set()
+    total_pct = Decimal("0.00")
+    normalized_partners: List[dict] = []
+
+    for idx, item in enumerate(items):
+        clean_name = item.partner_name.strip()
+        if not clean_name:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Partner name cannot be blank.",
+            )
+        lower_name = clean_name.lower()
+        if lower_name in seen_names:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Duplicate partner name detected: '{clean_name}'",
+            )
+        seen_names.add(lower_name)
+
+        pct = _q2(item.ownership_pct)
+        if pct <= Decimal("0.00"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Partner '{clean_name}' ownership percentage must be positive.",
+            )
+        total_pct = _q2(total_pct + pct)
+        holding_cash = _q2(item.holding_cash)
+
+        normalized_partners.append({
+            "id": item.id or f"p-{idx + 1}",
+            "partner_name": clean_name,
+            "name": clean_name,
+            "ownership_pct": float(pct),
+            "equity_pct": float(pct),
+            "holding_cash": float(holding_cash),
+            "status": item.status or "Active",
+        })
+
+    if total_pct != Decimal("100.00"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Total ownership percentage must sum to 100%, got {total_pct}%",
+        )
+
+    _write_partners(target_turf_id, normalized_partners)
+
+    allocations_out = [
+        {
+            "partner": p["partner_name"],
+            "share_pct": p["ownership_pct"],
+            "payout": round(float(net_distributable) * p["ownership_pct"] / 100.0, 2) if net_distributable is not None else 0.0,
+            "status": p.get("status", "Active"),
+        }
+        for p in normalized_partners
+    ]
+
+    return {
+        "status": "success",
+        "turf_id": str(target_turf_id),
+        "partners": normalized_partners,
+        "allocations": allocations_out,
+    }
 
 
 @router.get("/settings")
@@ -1568,7 +1697,7 @@ async def approve_handover_alias(
     current_user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
     """Approves a pending cash handover (OWNER only)."""
-    turf_id = coerce_uuid(payload.get("turf_id")) if payload and "turf_id" in payload else uuid.UUID("11111111-2222-3333-4444-555555555555")
+    turf_id = coerce_uuid(payload.get("turf_id")) if payload and "turf_id" in payload else DEFAULT_TURF_ID
     action_payload = HandoverActionRequest(turf_id=turf_id, action="APPROVE", acted_by=current_user.name)
     return await act_on_cash_handover(handover_id=handover_id, payload=action_payload, _user=current_user)
 
@@ -1580,7 +1709,6 @@ async def reject_handover_alias(
     current_user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
     """Rejects a pending cash handover (OWNER only)."""
-    turf_id = coerce_uuid(payload.get("turf_id")) if payload and "turf_id" in payload else uuid.UUID("11111111-2222-3333-4444-555555555555")
+    turf_id = coerce_uuid(payload.get("turf_id")) if payload and "turf_id" in payload else DEFAULT_TURF_ID
     action_payload = HandoverActionRequest(turf_id=turf_id, action="REJECT", acted_by=current_user.name)
     return await act_on_cash_handover(handover_id=handover_id, payload=action_payload, _user=current_user)
-

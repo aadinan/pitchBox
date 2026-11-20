@@ -302,6 +302,24 @@ class LinkedInventoryManager:
                 confirmed.append(v["lock_id"])
         return confirmed
 
+    def register_external_lock(
+        self,
+        date_str: str,
+        start_time_24: str,
+        duration_minutes: int,
+        physical_unit: str,
+        status: str = "BOOKED",
+    ) -> None:
+        """Registers a slot lock from PostgreSQL turf_slots or CRM so it is respected by WhatsApp."""
+        hours = self._expand_hours(start_time_24, duration_minutes)
+        for hr in hours:
+            self._locks[(date_str, hr, physical_unit)] = {
+                "status": status,
+                "owner_phone": "CRM_OR_DB",
+                "expires_at": None,
+                "lock_id": f"EXT_{date_str}_{hr}_{physical_unit}",
+            }
+
     def list_available_slots(
         self,
         ground_id: str,

@@ -8,8 +8,9 @@ and Master Daily Register (`daily_book.php`).
 import uuid
 import base64
 import logging
-from typing import Optional, Literal, List, Dict, Any
-from datetime import datetime, timezone, timedelta, date
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Optional, Literal, List, Dict, Any, Union
+from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,12 +19,16 @@ from sqlalchemy import select
 from backend.app.core.config import settings
 from backend.app.core.security import verify_payment_signature
 from backend.app.core.database import get_db
+from backend.app.models.base import SlotStatus, PaymentStatus, PaymentMode
 from backend.app.models.slot import Slot
+from backend.app.models.payment import Payment
 from backend.app.models.ledger import TurfBalance
 from backend.app.crud.booking import (
     confirm_booking,
     handle_late_webhook,
     SlotStateError,
+    to_money,
+    ZERO,
 )
 from backend.app.services.websocket_manager import ws_manager
 from backend.app.services.upi_qr import build_upi_payload, generate_upi_qr_png
@@ -53,115 +58,14 @@ staff_router = APIRouter(
 )
 
 # ============================================================================
-# IN-MEMORY OPERATIONAL STORE FOR PAYMENTS & DAILY REGISTER RECONCILIATION
+# CLEAN OPERATIONAL STORE FOR PAYMENTS & DAILY REGISTER RECONCILIATION
 # ============================================================================
 _TODAY_STR = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
-_PAYMENT_RECORDS_STORE: List[Dict[str, Any]] = [
-    {
-        "payment_id": "PAY-901",
-        "booking_ref": "TB-8421",
-        "customer_name": "Arjun Mehta",
-        "customer_phone": "+919820112233",
-        "ground_id": "MCGA",
-        "amount": 200.0,
-        "payment_mode": "UPI_ADVANCE",
-        "payment_category": "ADVANCE",
-        "collected_by": "System Webhook",
-        "approval_status": "APPROVED",
-        "txn_ref": "UTR412988012",
-        "notes": "2 hrs linear advance (@ ₹100/hr)",
-        "date": _TODAY_STR,
-        "created_at": f"{_TODAY_STR}T08:15:00Z",
-    },
-    {
-        "payment_id": "PAY-902",
-        "booking_ref": "TB-8421",
-        "customer_name": "Arjun Mehta",
-        "customer_phone": "+919820112233",
-        "ground_id": "MCGA",
-        "amount": 2200.0,
-        "payment_mode": "CASH",
-        "payment_category": "BALANCE",
-        "collected_by": "Ramesh (Caretaker)",
-        "approval_status": "PENDING_APPROVAL",
-        "txn_ref": "CSH-8421",
-        "notes": "Counter settlement before match start",
-        "date": _TODAY_STR,
-        "created_at": f"{_TODAY_STR}T09:50:00Z",
-    },
-    {
-        "payment_id": "PAY-903",
-        "booking_ref": "TB-8422",
-        "customer_name": "Vikramaditya Joshi",
-        "customer_phone": "+919820445566",
-        "ground_id": "MCGB",
-        "amount": 1600.0,
-        "payment_mode": "UPI_SOUNDBOX",
-        "payment_category": "FULL",
-        "collected_by": "Ramesh (Caretaker)",
-        "approval_status": "APPROVED",
-        "txn_ref": "SBOX-77419",
-        "notes": "Paytm Soundbox verified audio confirmation",
-        "date": _TODAY_STR,
-        "created_at": f"{_TODAY_STR}T11:20:00Z",
-    },
-    {
-        "payment_id": "PAY-904",
-        "booking_ref": "TB-8425",
-        "customer_name": "Karan Singhania",
-        "customer_phone": "+919811223344",
-        "ground_id": "MCGC",
-        "amount": 1400.0,
-        "payment_mode": "CASH",
-        "payment_category": "WALK_IN",
-        "collected_by": "Suresh (Night Shift)",
-        "approval_status": "PENDING_APPROVAL",
-        "txn_ref": "CSH-8425",
-        "notes": "Walk-in coaching slot collection",
-        "date": _TODAY_STR,
-        "created_at": f"{_TODAY_STR}T14:05:00Z",
-    },
-]
+_PAYMENT_RECORDS_STORE: List[Dict[str, Any]] = []
+_DAILY_REGISTER_OUTFLOWS: List[Dict[str, Any]] = []
 
-_DAILY_REGISTER_OUTFLOWS: List[Dict[str, Any]] = [
-    {
-        "entry_id": "OUT-301",
-        "ground_id": "MCGA",
-        "entry_type": "DEBIT",
-        "category": "Turf Maintenance",
-        "description": "Heavy roller diesel & silica sand top-up",
-        "payment_mode": "CASH",
-        "staff_name": "Ramesh (Caretaker)",
-        "amount": 450.0,
-        "date": _TODAY_STR,
-        "timestamp": "11:45 AM",
-    },
-    {
-        "entry_id": "OUT-302",
-        "ground_id": "MCGB",
-        "entry_type": "DEBIT",
-        "category": "Match Consumables",
-        "description": "2x Red Leather Balls + Drinking Water Cans",
-        "payment_mode": "CASH",
-        "staff_name": "Ramesh (Caretaker)",
-        "amount": 350.0,
-        "date": _TODAY_STR,
-        "timestamp": "01:30 PM",
-    },
-    {
-        "entry_id": "OUT-303",
-        "ground_id": "MCGA",
-        "entry_type": "DEBIT",
-        "category": "Owner Cash Handover",
-        "description": "Mid-day safe drop to Managing Partner",
-        "payment_mode": "CASH",
-        "staff_name": "Ramesh (Caretaker)",
-        "amount": 1000.0,
-        "date": _TODAY_STR,
-        "timestamp": "03:00 PM",
-    },
-]
+_INVALID_TXN_REFS = {"", "none", "null", "placeholder", "test", "undefined", "n/a", "na"}
 
 
 class CreateOrderRequest(BaseModel):
@@ -209,7 +113,7 @@ def record_settlement_payment(
     customer_name: str,
     customer_phone: str,
     ground_id: str,
-    amount: float,
+    amount: Union[Decimal, float],
     payment_mode: str,
     collected_by_user: UserAuthProfile,
     txn_ref: Optional[str] = None,
@@ -217,13 +121,14 @@ def record_settlement_payment(
 ) -> Dict[str, Any]:
     """Records a PENDING_APPROVAL payment entry attributed to the authenticated staff member."""
     now = datetime.now(timezone.utc)
+    amt_dec = to_money(amount)
     record: Dict[str, Any] = {
         "payment_id": f"PAY-{900 + len(_PAYMENT_RECORDS_STORE) + 1}",
         "booking_ref": (booking_ref or "").strip().upper(),
         "customer_name": (customer_name or "Walk-in Squad").strip(),
         "customer_phone": (customer_phone or "").strip(),
         "ground_id": (ground_id or "MCGA").strip().upper(),
-        "amount": float(amount),
+        "amount": float(amt_dec),
         "payment_mode": payment_mode,
         "payment_category": "BALANCE",
         "collected_by": collected_by_user.name,
@@ -250,53 +155,60 @@ async def create_payment_order(
     payload: CreateOrderRequest,
     session: AsyncSession = Depends(get_db),
 ):
-    """Generates dynamic UPI linear advance or full upfront payment order."""
-    stmt = select(Slot).where(Slot.id == payload.slot_id)
+    """Generates dynamic UPI linear advance or full upfront payment order and places an atomic hold."""
+    stmt = select(Slot).where(Slot.id == payload.slot_id).with_for_update()
     result = await session.execute(stmt)
     slot = result.scalar_one_or_none()
 
     if not slot:
         raise HTTPException(status_code=404, detail="Slot not found")
 
-    if slot.status not in ("HELD", "AVAILABLE"):
+    if slot.status not in (SlotStatus.HELD.value, SlotStatus.AVAILABLE.value):
         raise HTTPException(status_code=409, detail=f"Slot is not available (current status: {slot.status})")
+
+    now = datetime.now(timezone.utc)
+    if slot.status == SlotStatus.AVAILABLE.value:
+        slot.status = SlotStatus.HELD.value
+        slot.hold_expires_at = now + timedelta(minutes=settings.HOLD_DURATION_MINUTES)
+        slot.updated_at = now
+        await session.commit()
+        await session.refresh(slot)
 
     hours = payload.hours if payload.hours > 1 else (payload.duration_hours or 1)
     is_full = payload.payment_type == "full" or (payload.is_full_payment is True)
 
     if is_full:
-        amount = float(slot.price) * hours
+        amount_dec = to_money(to_money(slot.price) * Decimal(str(hours)))
     else:
-        amount = 100.0 * hours
+        amount_dec = to_money(Decimal("100.00") * Decimal(str(hours)))
 
-    now = datetime.now(timezone.utc)
+    amount_float = float(amount_dec)
     order_id = f"ORD_{str(slot.id)[:8]}_{int(now.timestamp())}"
 
-    # Build UPI QR Payload & in-memory PNG
     upi_payload = build_upi_payload(
         slot_id=str(slot.id),
         hours=hours,
         vpa=settings.UPI_VPA,
         payee_name=settings.UPI_PAYEE_NAME,
-        advance_per_hour=100 if not is_full else int(slot.price),
+        advance_per_hour=100 if not is_full else int(to_money(slot.price)),
     )
     qr_bytes = generate_upi_qr_png(upi_payload)
     b64_qr = base64.b64encode(qr_bytes).decode("ascii")
 
     hold_expiry = slot.hold_expires_at or (now + timedelta(minutes=settings.HOLD_DURATION_MINUTES))
     upi_intent = (
-        f"upi://pay?pa={upi_payload.vpa}&pn={upi_payload.payee_name}&am={amount:.2f}"
+        f"upi://pay?pa={upi_payload.vpa}&pn={upi_payload.payee_name}&am={amount_dec:.2f}"
         f"&tr={upi_payload.txn_ref}&tn={upi_payload.note}"
     )
 
     return CreateOrderResponse(
         order_id=order_id,
-        amount=amount,
+        amount=amount_float,
         upi_qr_png_b64=b64_qr,
         txn_ref=upi_payload.txn_ref,
         expires_at=hold_expiry,
         slot_id=slot.id,
-        amount_rupees=amount,
+        amount_rupees=amount_float,
         upi_intent_string=upi_intent,
         hold_expires_at=hold_expiry,
     )
@@ -311,7 +223,7 @@ async def payment_gateway_webhook(
     session: AsyncSession = Depends(get_db),
 ):
     """Payment Gateway Webhook Callback.
-    Reconciles advance realization, commits booking, and pushes <300ms WebSocket updates.
+    Reconciles advance realization with idempotency, commits booking, and pushes <300ms WebSocket updates.
     """
     raw_body = await request.body()
     signature = (
@@ -323,7 +235,6 @@ async def payment_gateway_webhook(
     )
     secret = settings.PAYMENT_GATEWAY_WEBHOOK_SECRET or settings.PAYMENT_WEBHOOK_SECRET
 
-    # Enforce HMAC signature unconditionally unless ENVIRONMENT == "test"
     if (settings.ENVIRONMENT or "").strip().lower() != "test":
         if not signature:
             logger.warning("Missing payment gateway signature header.")
@@ -344,24 +255,42 @@ async def payment_gateway_webhook(
             slot_id_str = notes.get("slot_id")
             customer_phone = payload.get("contact", "+919876543210")
             amount_paise = payload.get("amount", 10000)
-            amount_paid = float(amount_paise) / 100.0
+            amount_paid = to_money(Decimal(str(amount_paise)) / Decimal("100.00"))
             is_full = str(notes.get("is_full_payment", "false")).lower() == "true" or notes.get("payment_type") == "full"
-            txn_ref = payload.get("id") or f"TXN_{uuid.uuid4().hex[:12].upper()}"
+            raw_txn_ref = payload.get("id")
         else:
             slot_id_str = str(data.get("slot_id", ""))
             customer_phone = data.get("customer_phone", data.get("contact", "+919876543210"))
             payment_type = data.get("payment_type", "advance")
             is_full = payment_type == "full" or data.get("is_full_payment", False)
-            amount_paid = float(data.get("amount", 100.0))
-            txn_ref = data.get("txn_ref") or data.get("transaction_id") or f"TXN_{uuid.uuid4().hex[:12].upper()}"
+            amount_paid = to_money(data.get("amount", Decimal("100.00")))
+            raw_txn_ref = data.get("txn_ref") or data.get("transaction_id")
 
         if not slot_id_str:
             return {"status": "ignored", "reason": "No slot_id in notes"}
 
+        txn_ref = str(raw_txn_ref).strip() if raw_txn_ref is not None else ""
+        if not txn_ref or txn_ref.lower() in _INVALID_TXN_REFS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing or invalid transaction reference",
+            )
+
+        # 1. Idempotency Guard: Check if payment with txn_ref already exists
+        existing_payment_stmt = select(Payment).where(Payment.transaction_id == txn_ref)
+        existing_payment_res = await session.execute(existing_payment_stmt)
+        existing_payment = existing_payment_res.scalar_one_or_none()
+        if existing_payment is not None:
+            return {
+                "status": "already_processed",
+                "txn_ref": txn_ref,
+                "message": "Transaction already processed",
+            }
+
         slot_id = uuid.UUID(slot_id_str)
 
-        # Check slot status
-        stmt = select(Slot).where(Slot.id == slot_id)
+        # 2. Lock slot row atomically
+        stmt = select(Slot).where(Slot.id == slot_id).with_for_update()
         result = await session.execute(stmt)
         slot = result.scalar_one_or_none()
 
@@ -369,11 +298,9 @@ async def payment_gateway_webhook(
             raise HTTPException(status_code=404, detail="Slot not found")
 
         now = datetime.now(timezone.utc)
-        # Golden Match Pass Recovery: If hold expired and slot is occupied or released
+        # Golden Match Pass Recovery: If hold expired or slot is already occupied
         is_late = False
         if slot.status in ("BOOKED", "IN_PLAY", "CANCELLED_CREDITED", "CANCELLED_PARTIAL", "FORFEITED"):
-            is_late = True
-        elif slot.status == "AVAILABLE":
             is_late = True
         elif slot.status == "HELD" and slot.hold_expires_at and slot.hold_expires_at < now:
             is_late = True
@@ -386,15 +313,17 @@ async def payment_gateway_webhook(
                 customer_phone=customer_phone,
                 advance_amount=amount_paid,
                 validity_days=90,
+                transaction_id=txn_ref,
             )
             return {
                 "status": "voucher_issued",
                 "voucher_id": str(voucher.id),
-                "amount": float(voucher.amount),
+                "amount": float(to_money(voucher.amount)),
                 "expires_at": voucher.expires_at.isoformat(),
+                "txn_ref": txn_ref,
             }
 
-        # Normal Flow: Confirm Booking
+        # 3. Normal Flow: Confirm Booking (handles both HELD and AVAILABLE slots)
         booking = await confirm_booking(
             session=session,
             slot_id=slot.id,
@@ -412,7 +341,7 @@ async def payment_gateway_webhook(
                 "slot_id": str(slot.id),
                 "booking_ref": booking.booking_ref,
                 "customer_phone": booking.customer_phone,
-                "balance_due": float(booking.balance_due),
+                "balance_due": float(to_money(booking.balance_due)),
                 "status": "GREEN",
             },
         )
@@ -420,7 +349,7 @@ async def payment_gateway_webhook(
         return {
             "status": "confirmed",
             "booking_ref": booking.booking_ref,
-            "balance_due": float(booking.balance_due),
+            "balance_due": float(to_money(booking.balance_due)),
             "txn_ref": txn_ref,
         }
 
@@ -453,9 +382,9 @@ async def get_turf_balance(
         }
     return {
         "turf_id": str(turf_id),
-        "balance": float(turf_bal.balance),
-        "platform_revenue": float(getattr(turf_bal, "platform_revenue", 0.0) or 0.0),
-        "platform_dues": float(turf_bal.platform_dues),
+        "balance": float(to_money(turf_bal.balance)),
+        "platform_revenue": float(to_money(getattr(turf_bal, "platform_revenue", ZERO) or ZERO)),
+        "platform_dues": float(to_money(turf_bal.platform_dues)),
         "last_settlement_timestamp": turf_bal.last_payout_at.isoformat() if turf_bal.last_payout_at else None,
     }
 
@@ -479,17 +408,24 @@ async def list_payment_records(
     if payment_mode and payment_mode != "ALL":
         records = [r for r in records if r["payment_mode"] == payment_mode]
 
-    approved_total = sum(r["amount"] for r in _PAYMENT_RECORDS_STORE if r["approval_status"] == "APPROVED")
-    pending_total = sum(r["amount"] for r in _PAYMENT_RECORDS_STORE if r["approval_status"] == "PENDING_APPROVAL")
-    expected_slot_revenue = approved_total + pending_total
+    approved_total = sum(
+        (to_money(r["amount"]) for r in _PAYMENT_RECORDS_STORE if r["approval_status"] == "APPROVED"),
+        ZERO,
+    )
+    pending_total = sum(
+        (to_money(r["amount"]) for r in _PAYMENT_RECORDS_STORE if r["approval_status"] == "PENDING_APPROVAL"),
+        ZERO,
+    )
+    expected_slot_revenue = to_money(approved_total + pending_total)
+    variance = to_money(expected_slot_revenue - approved_total)
 
     return {
         "records": records,
         "summary": {
-            "expected_slot_revenue": expected_slot_revenue,
-            "approved_collections": approved_total,
-            "pending_approval_amount": pending_total,
-            "variance": expected_slot_revenue - approved_total,
+            "expected_slot_revenue": float(expected_slot_revenue),
+            "approved_collections": float(approved_total),
+            "pending_approval_amount": float(pending_total),
+            "variance": float(variance),
         },
     }
 
@@ -502,13 +438,14 @@ async def create_offline_payment(
     """Logs a counter/walk-in payment (`payment_add.php`) and places it in the approval queue."""
     assert_ground_access(current_user, payload.ground_id)
     now = datetime.now(timezone.utc)
+    amt_dec = to_money(payload.amount)
     new_record: Dict[str, Any] = {
         "payment_id": f"PAY-{900 + len(_PAYMENT_RECORDS_STORE) + 1}",
         "booking_ref": payload.booking_ref.strip().upper(),
         "customer_name": payload.customer_name.strip(),
         "customer_phone": payload.customer_phone.strip(),
         "ground_id": payload.ground_id,
-        "amount": float(payload.amount),
+        "amount": float(amt_dec),
         "payment_mode": payload.payment_mode,
         "payment_category": payload.payment_category,
         "collected_by": current_user.name,
@@ -584,7 +521,7 @@ async def get_master_daily_register(
 ):
     """Returns the Master Daily Cash Book (`daily_book.php`) with Opening, Credits, Debits, and Closing balance."""
     target_date = register_date or _TODAY_STR
-    opening_balance = 5000.0 if ground_id in (None, "ALL") else 1500.0
+    opening_balance = to_money(Decimal("0.00"))
 
     credits_list: List[Dict[str, Any]] = []
     for rec in _PAYMENT_RECORDS_STORE:
@@ -592,6 +529,7 @@ async def get_master_daily_register(
             continue
         if rec["approval_status"] == "REJECTED":
             continue
+        amt_dec = to_money(rec["amount"])
         credits_list.append({
             "entry_id": rec["payment_id"],
             "ground_id": rec["ground_id"],
@@ -600,7 +538,7 @@ async def get_master_daily_register(
             "description": f"{rec['customer_name']} - {rec['notes']}",
             "payment_mode": rec["payment_mode"],
             "staff_name": rec["collected_by"],
-            "amount": float(rec["amount"]),
+            "amount": float(amt_dec),
             "approval_status": rec["approval_status"],
             "date": rec["date"],
             "timestamp": rec["created_at"][11:16] if "T" in rec["created_at"] else "10:00",
@@ -612,16 +550,16 @@ async def get_master_daily_register(
             continue
         debits_list.append(out)
 
-    total_credits = sum(c["amount"] for c in credits_list)
-    total_debits = sum(d["amount"] for d in debits_list)
-    closing_balance = opening_balance + total_credits - total_debits
+    total_credits = sum((to_money(c["amount"]) for c in credits_list), ZERO)
+    total_debits = sum((to_money(d["amount"]) for d in debits_list), ZERO)
+    closing_balance = to_money(opening_balance + total_credits - total_debits)
 
     return {
         "date": target_date,
         "ground_id": ground_id or "ALL",
-        "opening_balance": opening_balance,
-        "total_credits": total_credits,
-        "total_debits": total_debits,
-        "closing_balance": closing_balance,
+        "opening_balance": float(opening_balance),
+        "total_credits": float(total_credits),
+        "total_debits": float(total_debits),
+        "closing_balance": float(closing_balance),
         "entries": credits_list + debits_list,
     }

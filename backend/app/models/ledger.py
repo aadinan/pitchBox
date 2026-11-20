@@ -1,6 +1,7 @@
 """FinTech and Escrow Ledger Entity Models."""
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Optional, TYPE_CHECKING
 from sqlalchemy import String, Numeric, ForeignKey, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
@@ -19,10 +20,12 @@ class TurfBalance(Base):
     turf_id: Mapped[uuid.UUID] = mapped_column(
         GUID, ForeignKey("turfs.id", ondelete="CASCADE"), unique=True, nullable=False
     )
-    balance: Mapped[float] = mapped_column(Numeric(10, 2), default=0.00)
-    platform_dues: Mapped[float] = mapped_column(Numeric(10, 2), default=0.00)
-    platform_revenue: Mapped[float] = mapped_column(Numeric(10, 2), default=0.00)
-    total_withdrawn: Mapped[float] = mapped_column(Numeric(10, 2), default=0.00)
+    balance: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"))
+    platform_dues: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"))
+    platform_revenue: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("0.00"), server_default="0.00", nullable=False
+    )
+    total_withdrawn: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"))
     last_payout_at: Mapped[Optional[datetime]] = mapped_column(TZDateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TZDateTime, default=lambda: datetime.now(timezone.utc)
@@ -48,9 +51,9 @@ class TurfEscrowLedger(Base):
     booking_id: Mapped[uuid.UUID] = mapped_column(
         GUID, ForeignKey("bookings.id", ondelete="RESTRICT"), nullable=False
     )
-    total_collected: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False)
-    platform_fee: Mapped[float] = mapped_column(Numeric(10, 2), default=20.00)
-    turf_owner_share: Mapped[float] = mapped_column(Numeric(10, 2), default=80.00)
+    total_collected: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    platform_fee: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("20.00"))
+    turf_owner_share: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("80.00"))
     settlement_status: Mapped[str] = mapped_column(
         String(20), default="PENDING_KYC", nullable=False
     )
@@ -83,7 +86,7 @@ class AutoOffsetLedger(Base):
     booking_id: Mapped[uuid.UUID] = mapped_column(
         GUID, ForeignKey("bookings.id", ondelete="RESTRICT"), nullable=False
     )
-    platform_fee_due: Mapped[float] = mapped_column(Numeric(10, 2), default=20.00)
+    platform_fee_due: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("20.00"))
     offset_status: Mapped[str] = mapped_column(
         String(20), default="OUTSTANDING", nullable=False
     )

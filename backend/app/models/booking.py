@@ -1,8 +1,10 @@
 """Booking Entity Model."""
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Optional, List, TYPE_CHECKING
-from sqlalchemy import String, Numeric, ForeignKey
+import sqlalchemy as sa
+from sqlalchemy import String, Numeric, ForeignKey, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
 from backend.app.models.base import Base, GUID, TZDateTime, CheckinStatus
 
@@ -31,14 +33,16 @@ class Booking(Base):
     )
     customer_phone: Mapped[str] = mapped_column(String(20), nullable=False)
     customer_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    advance_paid: Mapped[float] = mapped_column(Numeric(10, 2), default=100.00)
-    balance_due: Mapped[float] = mapped_column(Numeric(10, 2), default=900.00)
+    advance_paid: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("100.00"))
+    balance_due: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("900.00"))
     payment_mode: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     checkin_status: Mapped[str] = mapped_column(
         String(20), default=CheckinStatus.PENDING.value, nullable=False
     )
     checkin_at: Mapped[Optional[datetime]] = mapped_column(TZDateTime, nullable=True)
     settled_at: Mapped[Optional[datetime]] = mapped_column(TZDateTime, nullable=True)
+    settled_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
+    settlement_mode: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TZDateTime, default=lambda: datetime.now(timezone.utc)
     )
@@ -66,4 +70,15 @@ class Booking(Base):
         "AutoOffsetLedger",
         foreign_keys="AutoOffsetLedger.booking_id",
         back_populates="booking",
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_active_booking_per_slot",
+            "slot_id",
+            unique=True,
+            postgresql_where=sa.text(
+                "checkin_status NOT IN ('CANCELLED', 'FORFEITED', 'NO_SHOW')"
+            ),
+        ),
     )

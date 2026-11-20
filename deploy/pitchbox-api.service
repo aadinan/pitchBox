@@ -10,7 +10,7 @@ User=pitchbox
 Group=pitchbox
 WorkingDirectory=/opt/pitchbox
 EnvironmentFile=/opt/pitchbox/.env
-ExecStart=/opt/pitchbox/.venv/bin/uvicorn backend.app.main:app --workers 2 --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips='127.0.0.1'
+ExecStart=/opt/pitchbox/.venv/bin/uvicorn backend.app.main:app --workers 1 --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips='127.0.0.1'
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=3

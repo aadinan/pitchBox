@@ -84,6 +84,45 @@ class OmniStepBookingEngine:
             self.sessions[phone] = BookingSessionState(customer_phone=phone)
         return self.sessions[phone]
 
+    async def _sync_db_slots_to_inventory(self, date_str: Optional[str]) -> None:
+        """Queries PostgreSQL turf_slots so CRM bookings and BLOCKED slots are respected by WhatsApp."""
+        if not date_str:
+            return
+        try:
+            target_d = dt_date.fromisoformat(date_str)
+        except Exception:
+            return
+        try:
+            async with async_session_factory() as session:
+                start_dt = datetime(target_d.year, target_d.month, target_d.day, 0, 0, tzinfo=timezone.utc)
+                end_dt = start_dt + timedelta(days=1)
+                stmt = select(Slot).where(
+                    Slot.turf_id == DEFAULT_TURF_ID,
+                    Slot.start_time >= start_dt,
+                    Slot.start_time < end_dt,
+                    Slot.status.in_(["BOOKED", "HELD", "IN_PLAY", "LATE_OVERDUE", "BLOCKED"]),
+                )
+                res = await session.execute(stmt)
+                db_slots = res.scalars().all()
+                for s in db_slots:
+                    hour_str = s.start_time.strftime("%H:%M")
+                    dur = max(60, int((s.end_time - s.start_time).total_seconds() / 60))
+                    p_str = str(s.pitch_id).upper()
+                    unit = "MCGA"
+                    if "MCGB" in p_str:
+                        unit = "MCGB"
+                    elif "MCGC" in p_str:
+                        unit = "MCGC"
+                    self.inventory.register_external_lock(
+                        date_str=date_str,
+                        start_time_24=hour_str,
+                        duration_minutes=dur,
+                        physical_unit=unit,
+                        status=s.status,
+                    )
+        except Exception as e:
+            logger.warning("WhatsApp DB slots sync notice: %s", e)
+
     async def advance_to_next_missing_step(
         self,
         session: BookingSessionState,
@@ -157,6 +196,7 @@ class OmniStepBookingEngine:
         # STEP 4: Have Ground, Date, Day-Part, but missing exact Start Time
         if target_step == FunnelStep.SLOT_SELECT:
             session.current_step = FunnelStep.SLOT_SELECT.value
+            await self._sync_db_slots_to_inventory(session.date)
             open_slots = self.inventory.list_available_slots(
                 ground_id=session.ground_id,
                 date_str=session.date,
@@ -186,6 +226,7 @@ class OmniStepBookingEngine:
         # STEP 5: Have Ground, Date, and Start Time -> Acquire 5-Min Atomic Linked Hold & Show Preview
         if target_step == FunnelStep.PREVIEW_HELD:
             session.day_part = infer_day_part(session.start_time)
+            await self._sync_db_slots_to_inventory(session.date)
             ok, held_ids, expires_at = self.inventory.acquire_hold(
                 ground_id=session.ground_id,
                 date_str=session.date,

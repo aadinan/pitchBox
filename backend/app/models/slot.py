@@ -1,6 +1,7 @@
 """Slot / TurfSlot Entity Model."""
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Optional, List, TYPE_CHECKING
 from sqlalchemy import String, Numeric, ForeignKey, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
@@ -33,7 +34,7 @@ class Slot(Base):
     )
     locked_by_user_id: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     hold_expires_at: Mapped[Optional[datetime]] = mapped_column(TZDateTime, nullable=True)
-    price: Mapped[float] = mapped_column(Numeric(10, 2), default=1000.00)
+    price: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("1000.00"))
     created_at: Mapped[datetime] = mapped_column(
         TZDateTime, default=lambda: datetime.now(timezone.utc)
     )

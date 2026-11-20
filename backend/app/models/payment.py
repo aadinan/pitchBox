@@ -1,6 +1,7 @@
 """Payment Transaction Entity Model."""
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Optional, TYPE_CHECKING
 from sqlalchemy import String, Numeric, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -15,14 +16,16 @@ class Payment(Base):
     __tablename__ = "payments"
 
     id: Mapped[uuid.UUID] = mapped_column(GUID, primary_key=True, default=uuid.uuid4)
-    booking_id: Mapped[uuid.UUID] = mapped_column(
-        GUID, ForeignKey("bookings.id", ondelete="RESTRICT"), nullable=False
+    booking_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        GUID, ForeignKey("bookings.id", ondelete="SET NULL"), nullable=True
     )
-    amount: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     payment_mode: Mapped[str] = mapped_column(
         String(30), default=PaymentMode.UPI_ADVANCE.value, nullable=False
     )
-    transaction_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    transaction_id: Mapped[Optional[str]] = mapped_column(
+        String(100), unique=True, nullable=True
+    )
     status: Mapped[str] = mapped_column(
         String(20), default=PaymentStatus.COMPLETED.value, nullable=False
     )
