@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { GroundTab } from '../types/turfbox';
 
 export type StaffRole = 'Super Admin' | 'Manager' | 'Caretaker';
@@ -91,12 +91,53 @@ export const TurfBoxUsersView: React.FC = () => {
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [editingStaff, setEditingStaff] = useState<StaffUserRecord | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [password, setPassword] = useState('');
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const fetchUsers = async () => {
+      try {
+        const res = await fetch('/api/v1/admin/users');
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data) && data.length > 0) {
+            const mapped: StaffUserRecord[] = data.map((u: any) => ({
+              id: u.id,
+              name: u.name,
+              phone: u.mobile,
+              role:
+                u.role === 'OWNER'
+                  ? 'Super Admin'
+                  : u.role === 'MANAGER'
+                  ? 'Manager'
+                  : 'Caretaker',
+              assignedGrounds: (u.assigned_grounds || ['MCGA']) as GroundTab[],
+              status: u.status || 'Active',
+              permissions: {
+                checkIn: u.permissions?.checkIn ?? true,
+                settleBalance: u.permissions?.settleBalance ?? (u.role !== 'CARETAKER'),
+                approvePayments: u.permissions?.approvePayments ?? (u.role === 'OWNER' || u.role === 'MANAGER'),
+                viewFinance: u.permissions?.viewFinance ?? (u.role === 'OWNER'),
+              },
+              lastActive: u.last_active || 'Recently',
+            }));
+            setStaffList(mapped);
+          }
+        }
+      } catch {
+        // keep fallback
+      }
+    };
+    fetchUsers();
+  }, []);
 
   const filteredStaff = staffList.filter(
     (s) => roleFilter === 'ALL' || s.role === roleFilter
   );
 
   const handleOpenAdd = () => {
+    setPassword('');
+    setSaveError(null);
     setEditingStaff({
       id: `usr-${Date.now()}`,
       name: '',
@@ -116,6 +157,8 @@ export const TurfBoxUsersView: React.FC = () => {
   };
 
   const handleOpenEdit = (staff: StaffUserRecord) => {
+    setPassword('');
+    setSaveError(null);
     setEditingStaff({
       ...staff,
       assignedGrounds: [...staff.assignedGrounds],
@@ -170,19 +213,76 @@ export const TurfBoxUsersView: React.FC = () => {
     setEditingStaff({ ...editingStaff, assignedGrounds: next });
   };
 
-  const handleToggleStatus = (id: string) => {
+  const handleToggleStatus = async (id: string) => {
+    const target = staffList.find((s) => s.id === id);
+    if (!target) return;
+    const nextStatus = target.status === 'Active' ? 'Suspended' : 'Active';
+    try {
+      const backendRole =
+        target.role === 'Super Admin' ? 'OWNER' : target.role === 'Manager' ? 'MANAGER' : 'CARETAKER';
+      await fetch('/api/v1/admin/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: target.id,
+          name: target.name,
+          mobile: target.phone,
+          role: backendRole,
+          status: nextStatus,
+          assigned_grounds: target.assignedGrounds,
+          permissions: target.permissions,
+        }),
+      });
+    } catch {
+      // optimistic
+    }
     setStaffList((prev) =>
-      prev.map((s) =>
-        s.id === id
-          ? { ...s, status: s.status === 'Active' ? 'Suspended' : 'Active' }
-          : s
-      )
+      prev.map((s) => (s.id === id ? { ...s, status: nextStatus } : s))
     );
   };
 
-  const handleSaveStaff = (e: React.FormEvent) => {
+  const handleSaveStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStaff || !editingStaff.name.trim() || !editingStaff.phone.trim()) return;
+
+    setSaveError(null);
+    const backendRole =
+      editingStaff.role === 'Super Admin'
+        ? 'OWNER'
+        : editingStaff.role === 'Manager'
+        ? 'MANAGER'
+        : 'CARETAKER';
+
+    const payload: any = {
+      id: editingStaff.id && !editingStaff.id.startsWith('usr-') ? editingStaff.id : undefined,
+      name: editingStaff.name.trim(),
+      mobile: editingStaff.phone.trim(),
+      role: backendRole,
+      assigned_grounds: editingStaff.assignedGrounds,
+      permissions: editingStaff.permissions,
+      status: editingStaff.status,
+    };
+    if (password && password.length >= 6) {
+      payload.password = password;
+    }
+
+    try {
+      const res = await fetch('/api/v1/admin/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const saved = await res.json();
+        editingStaff.id = saved.id;
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setSaveError(errData.detail || 'Failed to save staff user');
+        return;
+      }
+    } catch {
+      // optimistic update if offline
+    }
 
     setStaffList((prev) => {
       const exists = prev.some((s) => s.id === editingStaff.id);
@@ -193,6 +293,7 @@ export const TurfBoxUsersView: React.FC = () => {
     });
     setIsModalOpen(false);
     setEditingStaff(null);
+    setPassword('');
   };
 
   return (
@@ -382,6 +483,31 @@ export const TurfBoxUsersView: React.FC = () => {
                     className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
                 </div>
+              </div>
+
+              {saveError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                  {saveError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                  Login Password {!staffList.some((s) => s.id === editingStaff.id) ? '*' : '(Leave blank to keep unchanged)'}
+                </label>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={
+                    staffList.some((s) => s.id === editingStaff.id)
+                      ? '•••••••• (unchanged)'
+                      : 'Enter login password (min 6 chars)'
+                  }
+                  minLength={6}
+                  required={!staffList.some((s) => s.id === editingStaff.id)}
+                  className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

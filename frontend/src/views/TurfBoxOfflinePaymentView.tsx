@@ -69,23 +69,53 @@ export const TurfBoxOfflinePaymentView: React.FC = () => {
   const [notes, setNotes] = useState('');
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
 
-  const handleLogOfflinePayment = (e: React.FormEvent) => {
+  const handleLogOfflinePayment = async (e: React.FormEvent) => {
     e.preventDefault();
     const numericAmount = Number(amount);
     if (!customerName.trim() || Number.isNaN(numericAmount) || numericAmount <= 0) {
       return;
     }
 
+    const cleanRef = bookingRef.trim().toUpperCase() || 'WALK-IN';
+    const cleanPhone = customerPhone.trim() || '+91 98000 00000';
+    const cleanNotes = notes.trim() || 'Counter collection logged';
+
+    let returnedId = `OFF-${400 + entries.length + 1}`;
+    try {
+      const res = await fetch('/api/v1/payments/offline', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          booking_ref: cleanRef,
+          customer_name: customerName.trim(),
+          customer_phone: cleanPhone,
+          ground_id: groundId,
+          amount: numericAmount,
+          payment_mode: paymentMode,
+          payment_category: 'MATCH_FEE',
+          notes: cleanNotes,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.record && data.record.payment_id) {
+          returnedId = data.record.payment_id;
+        }
+      }
+    } catch {
+      // optimistic update
+    }
+
     const newEntry: OfflineCollectionEntry = {
-      payment_id: `OFF-${400 + entries.length + 1}`,
-      booking_ref: bookingRef.trim().toUpperCase() || 'WALK-IN',
+      payment_id: returnedId,
+      booking_ref: cleanRef,
       customer_name: customerName.trim(),
-      customer_phone: customerPhone.trim() || '+91 98000 00000',
+      customer_phone: cleanPhone,
       ground_id: groundId,
       amount: numericAmount,
       payment_mode: paymentMode,
       staff_name: staffName,
-      notes: notes.trim() || 'Counter collection logged',
+      notes: cleanNotes,
       approval_status: 'PENDING_APPROVAL',
       logged_at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };

@@ -4,9 +4,14 @@ Manages application settings loaded from environment variables and .env files,
 enforcing type safety and default connection parameters for PostgreSQL 16
 over local Unix domain socket with test overrides.
 """
+import uuid
 from typing import List, Optional, Any
 from pydantic import Field, AliasChoices, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+DEFAULT_TURF_ID: uuid.UUID = uuid.UUID("11111111-2222-3333-4444-555555555555")
+DEFAULT_TURF_ID_STR: str = "11111111-2222-3333-4444-555555555555"
 
 
 _DEFAULT_JWT_SECRETS = {

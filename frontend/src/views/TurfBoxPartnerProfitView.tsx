@@ -9,8 +9,8 @@ import {
   Calculator,
 } from 'lucide-react';
 import { formatINR } from '../utils/formatters';
+import { DEFAULT_TURF_ID } from '../types/turfbox';
 
-const DEFAULT_TURF_ID = '00000000-0000-0000-0000-000000000001';
 const PLATFORM_FEE_CAP = 2999;
 
 export interface PartnerSplitRow {

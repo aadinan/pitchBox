@@ -13,7 +13,7 @@ import {
   AuthUser,
 } from './types/turfbox';
 import { LoginView } from './views/LoginView';
-import { getTodayDateString } from './utils/dateUtils';
+import { getTodayDateString, toIsoDateTimeRange } from './utils/dateUtils';
 import { useSlotWebSocket } from './hooks/useSlotWebSocket';
 import {
   getOfflineQueue,
@@ -440,11 +440,60 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     }
   }, []);
 
+  const fetchFinancialSnapshot = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/v1/admin/dashboard-snapshot?turf_id=${DEFAULT_TURF_ID}`);
+      if (res.ok) {
+        const data = await res.json();
+        setFinancialSnapshot((prev) => ({
+          revenue_approved: data.revenue_approved ?? prev.revenue_approved,
+          cash_collected: data.cash_collected ?? prev.cash_collected,
+          online_collected_net: data.online_collected_net ?? prev.online_collected_net,
+          online_gross_collection:
+            (data.online_collected_net || 0) + (data.total_expenses || 0) * 0.3,
+          online_expenses: (data.total_expenses || 0) * 0.3,
+          physical_cash_with_staff:
+            data.physical_cash_with_staff ?? prev.physical_cash_with_staff,
+          pending_approval: data.pending_approval ?? prev.pending_approval,
+          total_expenses: data.total_expenses ?? prev.total_expenses,
+          net_revenue: data.net_revenue ?? prev.net_revenue,
+          current_holding_cash: data.current_holding_cash ?? prev.current_holding_cash,
+          revenue_by_ground: data.revenue_by_ground
+            ? Object.entries(data.revenue_by_ground).map(([gid, rev]) => ({
+                ground_id: gid as GroundTab,
+                ground_label:
+                  gid === 'MCGA' ? '7s Football' : gid === 'MCGB' ? '5s Football' : 'Box Cricket',
+                revenue: Number(rev),
+                bookings_count: Math.round(Number(rev) / 1000) || 1,
+              }))
+            : prev.revenue_by_ground,
+          cash_vs_online: {
+            cash_amount: data.cash_vs_online?.cash ?? (data.cash_collected || 0),
+            online_amount: data.cash_vs_online?.online ?? (data.online_collected_net || 0),
+            cash_pct:
+              Math.round(((data.cash_collected || 0) / (data.revenue_approved || 1)) * 100) || 40,
+            online_pct:
+              Math.round(
+                ((data.online_collected_net || 0) / (data.revenue_approved || 1)) * 100
+              ) || 60,
+          },
+          staff_holdings: prev.staff_holdings,
+        }));
+      }
+    } catch {
+      // Keep offline/in-memory fallback
+    }
+  }, []);
+
   useEffect(() => {
     fetchLiveBookings();
-    const interval = setInterval(fetchLiveBookings, 5000);
+    fetchFinancialSnapshot();
+    const interval = setInterval(() => {
+      fetchLiveBookings();
+      fetchFinancialSnapshot();
+    }, 5000);
     return () => clearInterval(interval);
-  }, [fetchLiveBookings]);
+  }, [fetchLiveBookings, fetchFinancialSnapshot]);
 
   useEffect(() => {
     const handleRouteChange = () => {
@@ -466,6 +515,10 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
   } = useSlotWebSocket({
     turfId: DEFAULT_TURF_ID,
     initialSlots: initialSlotsOverride ?? INITIAL_DEMO_SLOTS,
+    onEventReceived: () => {
+      fetchLiveBookings();
+      fetchFinancialSnapshot();
+    },
   });
 
   const syncOfflineQueue = useCallback(async () => {
@@ -638,30 +691,70 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     return <LoginView onLoginSuccess={handleLoginSuccess} />;
   }
 
-  const handleCreateNewBooking = (payload: NewBookingFormPayload) => {
-    const newRecord: BookingRecord = {
-      booking_id: `b-${Date.now()}`,
-      booking_ref: `PB-${Math.floor(100 + Math.random() * 900)}`,
+  const handleCreateNewBooking = async (payload: NewBookingFormPayload) => {
+    const { startIso, endIso } = toIsoDateTimeRange(
+      payload.date,
+      payload.start_time,
+      payload.end_time
+    );
+
+    const body = {
+      turf_id: DEFAULT_TURF_ID,
+      ground_id: payload.ground_id,
       customer_name: payload.customer_name,
       customer_phone: payload.customer_phone,
-      date: payload.date,
-      slot_label: `${payload.start_time} - ${payload.end_time}`,
+      start_time: startIso,
+      end_time: endIso,
+      price_per_hour: payload.hourly_rate,
+      discount: payload.discount,
+      advance_paid: payload.advance_paid,
+      notes: payload.notes,
+      payment_mode: 'UPI_SOUNDBOX',
+    };
+
+    const res = await fetch('/api/v1/crm/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      let errDetail = 'Failed to create booking';
+      try {
+        const errJson = await res.json();
+        errDetail = errJson.detail || errJson.message || errDetail;
+      } catch {
+        // fallback
+      }
+      throw new Error(errDetail);
+    }
+
+    const created = await res.json();
+
+    const newRecord: BookingRecord = {
+      booking_id: created.booking_id || `b-${Date.now()}`,
+      booking_ref: (created.booking_ref || `PB-${Math.floor(100 + Math.random() * 900)}`).replace('#', ''),
+      customer_name: created.customer_name || payload.customer_name,
+      customer_phone: created.customer_phone || payload.customer_phone,
+      date: created.date || payload.date,
+      slot_label: created.slot_label || `${payload.start_time} - ${payload.end_time}`,
       start_time: payload.start_time,
       end_time: payload.end_time,
-      duration_hours: 1,
-      ground_id: payload.ground_id,
+      duration_hours: created.duration_hours || 1,
+      ground_id: (created.ground_id || payload.ground_id) as GroundTab,
       pitch_type:
         payload.ground_id === 'MCGA'
           ? '7s Football'
           : payload.ground_id === 'MCGB'
           ? '5s Football'
           : 'Box Cricket',
-      total_amount: payload.total_amount,
-      advance_paid: payload.advance_paid,
-      due_balance: payload.due_balance,
-      payment_status: payload.due_balance === 0 ? 'Fully Paid' : 'Unpaid',
-      status: 'Confirmed',
+      total_amount: created.total_amount ?? payload.total_amount,
+      advance_paid: created.advance_paid ?? payload.advance_paid,
+      due_balance: created.due_balance ?? payload.due_balance,
+      payment_status: created.payment_status || (payload.due_balance === 0 ? 'Fully Paid' : 'Unpaid'),
+      status: created.status || 'Confirmed',
       notes: payload.notes,
+      source: 'WALK_IN',
     };
 
     setBookingRecords((prev) => [newRecord, ...prev]);
@@ -669,6 +762,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
       `Booking #${newRecord.booking_ref} created for ${newRecord.customer_name} (${newRecord.ground_id}).`
     );
     setIsMobileNewBookingOpen(false);
+    fetchLiveBookings();
   };
 
   const handlePayFromBookingList = (record: BookingRecord) => {
@@ -706,12 +800,30 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     setStatusBanner('Booking permanently deleted and slot restored to Available.');
   };
 
-  const handleAddExpense = (expense: {
+  const handleAddExpense = async (expense: {
     category: string;
     amount: number;
     payment_mode: 'CASH' | 'ONLINE';
     notes: string;
   }) => {
+    try {
+      await fetch('/api/v1/admin/expenses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          turf_id: DEFAULT_TURF_ID,
+          category: expense.category,
+          amount: expense.amount,
+          title: expense.category,
+          description: expense.notes || expense.category,
+          expense_date: new Date().toISOString(),
+          payment_mode: expense.payment_mode,
+        }),
+      });
+      fetchFinancialSnapshot();
+    } catch {
+      // fallback
+    }
     setFinancialSnapshot((prev) => ({
       ...prev,
       total_expenses: prev.total_expenses + expense.amount,

@@ -22,6 +22,7 @@ from backend.app.core.security import verify_payment_signature
 from backend.app.core.database import get_db
 from backend.app.models.base import SlotStatus, PaymentStatus, PaymentMode
 from backend.app.models.slot import Slot
+from backend.app.models.booking import Booking
 from backend.app.models.payment import Payment
 from backend.app.models.ledger import TurfBalance
 from backend.app.crud.booking import (
@@ -434,14 +435,104 @@ async def get_turf_balance(
 # BATCH A ENDPOINTS: PAYMENTS VIEW, OFFLINE PAYMENT & MASTER DAILY REGISTER
 # ============================================================================
 
+async def _fetch_combined_payment_records(session: AsyncSession) -> List[Dict[str, Any]]:
+    """Queries DB Payment rows outer-joined with Booking and merges them with _PAYMENT_RECORDS_STORE."""
+    combined: List[Dict[str, Any]] = list(_PAYMENT_RECORDS_STORE)
+    seen_ids = {r.get("payment_id") for r in combined if r.get("payment_id")}
+    seen_txn_refs = {r.get("txn_ref") for r in combined if r.get("txn_ref")}
+
+    try:
+        stmt = select(Payment, Booking).outerjoin(Booking, Payment.booking_id == Booking.id)
+        if hasattr(Payment, "created_at"):
+            stmt = stmt.order_by(Payment.created_at.desc())
+        result = await session.execute(stmt)
+        rows = result.all()
+
+        for pmt, booking in rows:
+            pmt_id = str(pmt.id)
+            txn_ref = getattr(pmt, "transaction_id", None) or f"DB-{pmt_id[:8].upper()}"
+            if pmt_id in seen_ids or (txn_ref and txn_ref in seen_txn_refs):
+                continue
+
+            raw_status = getattr(pmt, "status", None)
+            status_str = (
+                raw_status.value if hasattr(raw_status, "value") else str(raw_status or "")
+            ).upper()
+            if status_str in ("SUCCESS", "COMPLETED", "CAPTURED", "APPROVED", "SETTLED"):
+                approval_status = "APPROVED"
+            elif status_str in ("FAILED", "REJECTED", "REFUNDED", "CANCELLED"):
+                approval_status = "REJECTED"
+            else:
+                approval_status = "PENDING_APPROVAL"
+
+            raw_mode = getattr(pmt, "payment_mode", None) or getattr(pmt, "mode", None)
+            if raw_mode is not None:
+                payment_mode = raw_mode.value if hasattr(raw_mode, "value") else str(raw_mode)
+            else:
+                gateway_str = str(getattr(pmt, "gateway", "") or "").upper()
+                payment_mode = (
+                    "UPI_ADVANCE"
+                    if (not gateway_str or "UPI" in gateway_str or "RAZORPAY" in gateway_str)
+                    else gateway_str
+                )
+
+            raw_cat = getattr(pmt, "payment_type", None) or "ADVANCE"
+            payment_category = raw_cat.value if hasattr(raw_cat, "value") else str(raw_cat)
+
+            created_dt = getattr(pmt, "created_at", None) or datetime.now(timezone.utc)
+            if isinstance(created_dt, datetime):
+                created_iso = created_dt.isoformat()
+                date_str = created_dt.strftime("%Y-%m-%d")
+            else:
+                created_iso = str(created_dt)
+                date_str = created_iso[:10]
+
+            booking_ref = (
+                getattr(booking, "booking_ref", None)
+                or (f"BK-{str(pmt.booking_id)[:8].upper()}" if getattr(pmt, "booking_id", None) else "ONLINE")
+            )
+            customer_name = getattr(booking, "customer_name", None) or "Online Customer"
+            customer_phone = getattr(booking, "customer_phone", None) or ""
+            ground_id = (getattr(booking, "ground_id", None) or "MCGA").strip().upper()
+            gateway_label = getattr(pmt, "gateway", None) or "Online Gateway"
+
+            combined.append({
+                "payment_id": pmt_id,
+                "booking_ref": str(booking_ref).strip().upper(),
+                "customer_name": str(customer_name).strip(),
+                "customer_phone": str(customer_phone).strip(),
+                "ground_id": ground_id,
+                "amount": float(to_money(getattr(pmt, "amount", ZERO) or ZERO)),
+                "payment_mode": payment_mode,
+                "payment_category": payment_category,
+                "collected_by": getattr(pmt, "collected_by", None) or str(gateway_label),
+                "recorded_by_id": getattr(pmt, "recorded_by_id", None),
+                "approval_status": approval_status,
+                "txn_ref": txn_ref,
+                "notes": getattr(pmt, "notes", None) or f"Gateway: {gateway_label}",
+                "date": date_str,
+                "created_at": created_iso,
+            })
+            seen_ids.add(pmt_id)
+            seen_txn_refs.add(txn_ref)
+    except Exception as exc:
+        logger.warning("Failed to query DB payments for reconciliation: %s", exc)
+
+    combined.sort(key=lambda r: r.get("created_at", ""), reverse=True)
+    return combined
+
+
 @router.get("/records")
+@router.get("/ledger")
 async def list_payment_records(
     ground_id: Optional[str] = Query(default=None),
     approval_status: Optional[str] = Query(default=None),
     payment_mode: Optional[str] = Query(default=None),
+    session: AsyncSession = Depends(get_db),
 ):
     """Returns payment records for `payments.php` along with revenue cross-check metrics."""
-    records = list(_PAYMENT_RECORDS_STORE)
+    all_records = await _fetch_combined_payment_records(session)
+    records = list(all_records)
     if ground_id and ground_id != "ALL":
         records = [r for r in records if r["ground_id"] == ground_id]
     if approval_status and approval_status != "ALL":
@@ -450,11 +541,11 @@ async def list_payment_records(
         records = [r for r in records if r["payment_mode"] == payment_mode]
 
     approved_total = sum(
-        (to_money(r["amount"]) for r in _PAYMENT_RECORDS_STORE if r["approval_status"] == "APPROVED"),
+        (to_money(r["amount"]) for r in all_records if r["approval_status"] == "APPROVED"),
         ZERO,
     )
     pending_total = sum(
-        (to_money(r["amount"]) for r in _PAYMENT_RECORDS_STORE if r["approval_status"] == "PENDING_APPROVAL"),
+        (to_money(r["amount"]) for r in all_records if r["approval_status"] == "PENDING_APPROVAL"),
         ZERO,
     )
     expected_slot_revenue = to_money(approved_total + pending_total)
@@ -527,6 +618,49 @@ async def update_payment_approval(
     raise HTTPException(status_code=404, detail=f"Payment record {payment_id} not found")
 
 
+@router.post("/approve-all")
+@router.post("/payments/approve-all")
+async def approve_all_payments(
+    payload: Optional[dict] = None,
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
+):
+    """Bulk approves all PENDING_APPROVAL records while enforcing maker-checker self-approval rules."""
+    user_role = current_user.role.upper().replace(" ", "_")
+    reviewer_note = (
+        payload.get("notes") or payload.get("reviewer_note")
+        if isinstance(payload, dict)
+        else None
+    )
+
+    approved_ids: List[str] = []
+    skipped_ids: List[str] = []
+
+    for record in _PAYMENT_RECORDS_STORE:
+        if record.get("approval_status") != "PENDING_APPROVAL":
+            continue
+        if (
+            user_role == "MANAGER"
+            and record.get("recorded_by_id")
+            and record.get("recorded_by_id") == current_user.id
+        ):
+            skipped_ids.append(record["payment_id"])
+            continue
+
+        record["approval_status"] = "APPROVED"
+        if reviewer_note:
+            record["notes"] = f"{record.get('notes', '')} | {reviewer_note}".strip(" |")
+        approved_ids.append(record["payment_id"])
+
+    return {
+        "status": "completed",
+        "approved_count": len(approved_ids),
+        "skipped_count": len(skipped_ids),
+        "approved_ids": approved_ids,
+        "skipped_ids": skipped_ids,
+    }
+
+
+@router.post("/{payment_id}/approve")
 @router.post("/payments/{payment_id}/approve")
 async def approve_payment_alias(
     payment_id: str,
@@ -541,6 +675,7 @@ async def approve_payment_alias(
     return await update_payment_approval(payment_id=payment_id, payload=req, current_user=current_user)
 
 
+@router.post("/{payment_id}/reject")
 @router.post("/payments/{payment_id}/reject")
 async def reject_payment_alias(
     payment_id: str,
@@ -559,13 +694,15 @@ async def reject_payment_alias(
 async def get_master_daily_register(
     register_date: Optional[str] = Query(default=None),
     ground_id: Optional[str] = Query(default="ALL"),
+    session: AsyncSession = Depends(get_db),
 ):
     """Returns the Master Daily Cash Book (`daily_book.php`) with Opening, Credits, Debits, and Closing balance."""
     target_date = register_date or _TODAY_STR
     opening_balance = to_money(Decimal("0.00"))
+    all_records = await _fetch_combined_payment_records(session)
 
     credits_list: List[Dict[str, Any]] = []
-    for rec in _PAYMENT_RECORDS_STORE:
+    for rec in all_records:
         if ground_id and ground_id != "ALL" and rec["ground_id"] != ground_id:
             continue
         if rec["approval_status"] == "REJECTED":

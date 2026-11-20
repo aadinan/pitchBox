@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { GroundTab } from '../types/turfbox';
 
 export interface DailyRegisterEntry {
@@ -97,8 +97,39 @@ export const TurfBoxMasterRegisterView: React.FC = () => {
   const todayIso = new Date().toISOString().slice(0, 10);
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [selectedGround, setSelectedGround] = useState<'ALL' | GroundTab>('ALL');
-  const [entries] = useState<DailyRegisterEntry[]>(INITIAL_REGISTER_ENTRIES);
+  const [entries, setEntries] = useState<DailyRegisterEntry[]>(INITIAL_REGISTER_ENTRIES);
   const [csvExportNotice, setCsvExportNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const fetchRegister = async () => {
+      try {
+        const groundParam = selectedGround;
+        const res = await fetch(
+          `/api/v1/payments/daily-register?ground_id=${groundParam}&register_date=${selectedDate}`
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.entries) && data.entries.length > 0) {
+            const mapped: DailyRegisterEntry[] = data.entries.map((e: any) => ({
+              entry_id: e.entry_id,
+              timestamp: e.timestamp || '10:00 AM',
+              ground_id: (e.ground_id || 'MCGA') as GroundTab,
+              entry_type: (e.entry_type || 'CREDIT') as 'CREDIT' | 'DEBIT',
+              category: e.category || 'General',
+              description: e.description || '',
+              payment_mode: (e.payment_mode || 'CASH') as 'UPI_ADVANCE' | 'UPI_SOUNDBOX' | 'CASH',
+              staff_name: e.staff_name || 'Staff',
+              amount: Number(e.amount || 0),
+            }));
+            setEntries(mapped);
+          }
+        }
+      } catch {
+        // keep fallback
+      }
+    };
+    fetchRegister();
+  }, [selectedDate, selectedGround]);
 
   const openingBalance = selectedGround === 'ALL' ? 5000 : 1500;
 

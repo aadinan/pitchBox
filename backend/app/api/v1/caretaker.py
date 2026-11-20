@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from backend.app.core.config import DEFAULT_TURF_ID
 from backend.app.core.database import get_db, async_session_factory
 from backend.app.models.slot import Slot
 from backend.app.models.booking import Booking
@@ -531,7 +532,7 @@ async def _fetch_slots_payload(
 ) -> List[Dict[str, Any]]:
     """Fetches upcoming slots with zero-gap full operating-hours generation,
     merging live CRM and WhatsApp booking states."""
-    effective_turf_id = turf_id or uuid.UUID("11111111-1111-1111-1111-111111111111")
+    effective_turf_id = turf_id or DEFAULT_TURF_ID
 
     # 1. Fetch persisted DB slots for this turf
     stmt = select(Slot).where(Slot.turf_id == effective_turf_id)
@@ -979,7 +980,7 @@ async def list_crm_bookings(
         # Infer ground code from metadata or deterministic pitch_id
         b_ground = meta.get("ground_id")
         if not b_ground:
-            effective_tid = turf_id or b.turf_id or uuid.UUID("11111111-1111-1111-1111-111111111111")
+            effective_tid = turf_id or b.turf_id or DEFAULT_TURF_ID
             if b.pitch_id == coerce_uuid(f"{effective_tid}-MCGB"):
                 b_ground = "MCGB"
             elif b.pitch_id == coerce_uuid(f"{effective_tid}-MCGC"):

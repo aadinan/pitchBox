@@ -11,8 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatINR } from '../utils/formatters';
-
-const DEFAULT_TURF_ID = '00000000-0000-0000-0000-000000000001';
+import { DEFAULT_TURF_ID } from '../types/turfbox';
 
 export type TurfExpenseCategory =
   | 'Electricity/Floodlights'

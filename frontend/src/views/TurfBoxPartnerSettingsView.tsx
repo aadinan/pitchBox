@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { DEFAULT_TURF_ID } from '../types/turfbox';
 
 export interface EquityPartnerRecord {
   id: string;
@@ -42,6 +43,56 @@ export const TurfBoxPartnerSettingsView: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [sampleDistributableNet, setSampleDistributableNet] = useState<number>(185000);
+
+  const loadPartners = async () => {
+    try {
+      const res = await fetch(`/api/v1/admin/partners?turf_id=${DEFAULT_TURF_ID}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          const mapped: EquityPartnerRecord[] = data.map((p: any, idx: number) => ({
+            id: p.id || `ptr-${idx + 1}`,
+            name: p.partner_name || p.name || 'Partner',
+            mobile: p.mobile || '+91 89210 75089',
+            email:
+              p.email ||
+              `${(p.partner_name || p.name || 'partner')
+                .toLowerCase()
+                .replace(/[^a-z0-9]/g, '')}@turfboxarena.in`,
+            sharePct: Number(p.ownership_pct ?? p.equity_pct ?? p.share_pct ?? 0),
+            status: (p.status || 'Active') as 'Active' | 'Inactive',
+          }));
+          setPartners(mapped);
+        }
+      }
+    } catch {
+      // keep fallback
+    }
+  };
+
+  useEffect(() => {
+    loadPartners();
+  }, []);
+
+  const savePartnersToBackend = async (partnerList: EquityPartnerRecord[]) => {
+    try {
+      await fetch(`/api/v1/admin/partners?turf_id=${DEFAULT_TURF_ID}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          turf_id: DEFAULT_TURF_ID,
+          partners: partnerList.map((p) => ({
+            partner_name: p.name,
+            ownership_pct: p.sharePct,
+            holding_cash: 0.0,
+            status: p.status,
+          })),
+        }),
+      });
+    } catch {
+      // optimistic update
+    }
+  };
 
   const activeShareSum = partners
     .filter((p) => p.status === 'Active')
@@ -89,14 +140,16 @@ export const TurfBoxPartnerSettingsView: React.FC = () => {
       return;
     }
 
-    setPartners((prev) => {
-      const exists = prev.some((p) => p.id === editingPartner.id);
+    const updatedList = (() => {
+      const exists = partners.some((p) => p.id === editingPartner.id);
       if (exists) {
-        return prev.map((p) => (p.id === editingPartner.id ? editingPartner : p));
+        return partners.map((p) => (p.id === editingPartner.id ? editingPartner : p));
       }
-      return [...prev, editingPartner];
-    });
+      return [...partners, editingPartner];
+    })();
 
+    setPartners(updatedList);
+    savePartnersToBackend(updatedList);
     setValidationError(null);
     setIsModalOpen(false);
     setEditingPartner(null);
@@ -109,14 +162,14 @@ export const TurfBoxPartnerSettingsView: React.FC = () => {
     const remainder = 100 - baseShare * activeCount;
 
     let activeIdx = 0;
-    setPartners((prev) =>
-      prev.map((p) => {
-        if (p.status !== 'Active') return { ...p, sharePct: 0 };
-        const bonus = activeIdx === 0 ? remainder : 0;
-        activeIdx += 1;
-        return { ...p, sharePct: baseShare + bonus };
-      })
-    );
+    const updatedList = partners.map((p) => {
+      if (p.status !== 'Active') return { ...p, sharePct: 0 };
+      const bonus = activeIdx === 0 ? remainder : 0;
+      activeIdx++;
+      return { ...p, sharePct: baseShare + bonus };
+    });
+    setPartners(updatedList);
+    savePartnersToBackend(updatedList);
   };
 
   return (

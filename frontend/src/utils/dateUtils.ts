@@ -57,3 +57,39 @@ export function generateDateRibbon(centerDateStr?: string): DynamicDateRibbonIte
   }
   return items;
 }
+
+export function toIsoDateTimeRange(
+  dateStr: string,
+  startStr: string,
+  endStr: string
+): { startIso: string; endIso: string } {
+  const parseHM = (tStr: string) => {
+    if (tStr.includes('T')) {
+      const timePart = tStr.split('T')[1];
+      const [hhStr, mmStr] = timePart.split(':');
+      const hh = parseInt(hhStr, 10) || 0;
+      const mm = parseInt(mmStr, 10) || 0;
+      return { hh, mm, totalMins: hh * 60 + mm };
+    }
+    const upper = tStr.trim().toUpperCase();
+    const isPM = upper.includes('PM');
+    const isAM = upper.includes('AM');
+    const clean = upper.replace('AM', '').replace('PM', '').trim();
+    const [hhStr, mmStr] = clean.split(':');
+    let hh = parseInt(hhStr, 10) || 0;
+    const mm = parseInt(mmStr, 10) || 0;
+    if (isPM && hh < 12) hh += 12;
+    if (isAM && hh === 12) hh = 0;
+    return { hh, mm, totalMins: hh * 60 + mm };
+  };
+
+  const s = parseHM(startStr);
+  const e = parseHM(endStr);
+  const [y, m, d] = dateStr.split('-').map(Number);
+
+  const startDt = new Date(Date.UTC(y, m - 1, d, s.hh, s.mm, 0));
+  const endDay = e.totalMins <= s.totalMins ? d + 1 : d;
+  const endDt = new Date(Date.UTC(y, m - 1, endDay, e.hh, e.mm, 0));
+
+  return { startIso: startDt.toISOString(), endIso: endDt.toISOString() };
+}

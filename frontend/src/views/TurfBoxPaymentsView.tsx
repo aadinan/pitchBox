@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { GroundTab } from '../types/turfbox';
 
 export type PaymentModeType = 'UPI_ADVANCE' | 'UPI_SOUNDBOX' | 'CASH';
@@ -111,7 +111,52 @@ export const TurfBoxPaymentsView: React.FC<TurfBoxPaymentsViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'ALL' | PaymentApprovalState>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const handleApprovalChange = (paymentId: string, newStatus: PaymentApprovalState) => {
+  const loadLedger = async () => {
+    try {
+      const res = await fetch('/api/v1/payments/ledger');
+      if (res.ok) {
+        const data = await res.json();
+        if (data && Array.isArray(data.records) && data.records.length > 0) {
+          const mapped: PaymentLedgerItem[] = data.records.map((r: any) => ({
+            payment_id: r.payment_id,
+            booking_ref: r.booking_ref,
+            customer_name: r.customer_name,
+            customer_phone: r.customer_phone || '',
+            ground_id: r.ground_id as GroundTab,
+            amount: r.amount,
+            payment_mode: r.payment_mode as PaymentModeType,
+            payment_category: r.payment_category || 'ADVANCE',
+            collected_by: r.collected_by || 'Staff',
+            approval_status: r.approval_status as PaymentApprovalState,
+            txn_ref: r.txn_ref || r.payment_id,
+            notes: r.notes || '',
+            created_at: r.created_at || '10:00 AM',
+          }));
+          setRecords(mapped);
+        }
+      }
+    } catch {
+      // fallback to initial
+    }
+  };
+
+  useEffect(() => {
+    loadLedger();
+  }, []);
+
+  const handleApprovalChange = async (paymentId: string, newStatus: PaymentApprovalState) => {
+    try {
+      const endpoint =
+        newStatus === 'APPROVED'
+          ? `/api/v1/payments/${paymentId}/approve`
+          : `/api/v1/payments/${paymentId}/reject`;
+      await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch {
+      // optimistic update
+    }
     setRecords((prev) =>
       prev.map((item) =>
         item.payment_id === paymentId ? { ...item, approval_status: newStatus } : item
@@ -119,7 +164,15 @@ export const TurfBoxPaymentsView: React.FC<TurfBoxPaymentsViewProps> = ({
     );
   };
 
-  const handleApproveAllPending = () => {
+  const handleApproveAllPending = async () => {
+    try {
+      await fetch('/api/v1/payments/approve-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch {
+      // optimistic
+    }
     setRecords((prev) =>
       prev.map((item) =>
         item.approval_status === 'PENDING_APPROVAL'

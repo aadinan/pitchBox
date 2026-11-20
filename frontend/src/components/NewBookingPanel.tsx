@@ -111,12 +111,6 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
     setSubmitting(true);
     setFeedback(null);
     try {
-      await fetch('/api/v1/crm/bookings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch(() => null);
-
       await onCreateBooking(payload);
       setCustomerName('');
       setCustomerPhone('');
@@ -124,6 +118,8 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
       setDiscount(0);
       setAdvancePaid(0);
       setFeedback('Booking created and synced!');
+    } catch (err: any) {
+      setFeedback(err?.message || 'Failed to create booking.');
     } finally {
       setSubmitting(false);
     }
