@@ -250,17 +250,72 @@ def _canonical_ground_rate(ground_code: str, start_time: datetime) -> float:
     return 800.0
 
 
+def _infer_ground_code_from_pitch(pitch: Any) -> Optional[str]:
+    """Resolves ground code (MCGA, MCGB, MCGC) from a Pitch model's name."""
+    if not pitch:
+        return None
+    pitch_name = (getattr(pitch, "name", None) or "").strip().lower()
+    if any(token in pitch_name for token in ("mcgc", "cricket", "box")):
+        return "MCGC"
+    if any(token in pitch_name for token in ("mcgb", "5s")):
+        return "MCGB"
+    if any(token in pitch_name for token in ("mcga", "7s")):
+        return "MCGA"
+    return None
+
+
+def _infer_slot_ground_code(slot: Slot, turf_id: Optional[uuid.UUID] = None) -> str:
+    """Resolves a slot's ground code via slot.ground_id, loaded pitch.name, or deterministic pitch_id."""
+    slot_gid = getattr(slot, "ground_id", None)
+    if slot_gid:
+        return _normalize_ground_code(slot_gid)
+
+    pitch_obj = getattr(slot, "__dict__", {}).get("pitch")
+    from_pitch = _infer_ground_code_from_pitch(pitch_obj)
+    if from_pitch:
+        return from_pitch
+
+    effective_tid = turf_id or getattr(slot, "turf_id", None) or DEFAULT_TURF_ID
+    if effective_tid and getattr(slot, "pitch_id", None):
+        for code in ("MCGA", "MCGB", "MCGC", "FULL_7S"):
+            if slot.pitch_id == coerce_uuid(f"{effective_tid}-{code}"):
+                return code
+
+    return "MCGA"
+
+
 def _infer_booking_ground_code(booking: Booking, turf_id: Optional[uuid.UUID] = None) -> Optional[str]:
-    """Resolves a booking's ground code from metadata or deterministic pitch_id mapping."""
+    """Resolves a booking's ground code from metadata, booking.ground_id, loaded pitch.name, or pitch_id."""
     meta = _BOOKING_EXT_METADATA.get(str(booking.id), {})
     if meta.get("ground_id"):
         return _normalize_ground_code(meta["ground_id"])
-    effective_tid = turf_id or getattr(booking, "turf_id", None)
+
+    if getattr(booking, "ground_id", None):
+        return _normalize_ground_code(booking.ground_id)
+
+    pitch_obj = getattr(booking, "__dict__", {}).get("pitch")
+    from_pitch = _infer_ground_code_from_pitch(pitch_obj)
+    if from_pitch:
+        return from_pitch
+
+    effective_tid = turf_id or getattr(booking, "turf_id", None) or DEFAULT_TURF_ID
     if effective_tid and getattr(booking, "pitch_id", None):
         for code in ("MCGA", "MCGB", "MCGC", "FULL_7S"):
             if booking.pitch_id == coerce_uuid(f"{effective_tid}-{code}"):
                 return code
+
     return None
+
+
+def _infer_booking_source(booking: Booking, meta: Optional[Dict[str, Any]] = None) -> str:
+    """Determines booking source ('WHATSAPP' vs 'WALK_IN')."""
+    if (booking.notes and "whatsapp" in booking.notes.lower()) or (
+        (booking.payment_mode or "").upper() in ("UPI_ADVANCE", "UPI_FULL")
+    ):
+        return "WHATSAPP"
+    if meta and meta.get("source"):
+        return meta["source"]
+    return "WALK_IN"
 
 
 async def record_whatsapp_booking_to_store(
@@ -372,7 +427,9 @@ async def record_whatsapp_booking_to_store(
                     db_session.add(pitch_obj)
                     await db_session.flush()
 
-            # 1. Master slot
+            # 1. Master slot (strictly 1 hour to prevent multi-hour overlap)
+            hourly_price_dec = _quantize_money(total_dec / Decimal(str(num_hours)))
+            master_end_dt = start_dt + timedelta(hours=1)
             slot_stmt = select(Slot).where(
                 Slot.turf_id == turf_id,
                 Slot.pitch_id == pitch_uuid,
@@ -382,7 +439,8 @@ async def record_whatsapp_booking_to_store(
             slot = res.scalars().first()
             if slot:
                 slot.status = slot_status
-                slot.price = total_dec
+                slot.end_time = master_end_dt
+                slot.price = hourly_price_dec
                 slot.updated_at = datetime.now(timezone.utc)
             else:
                 slot = Slot(
@@ -390,15 +448,14 @@ async def record_whatsapp_booking_to_store(
                     turf_id=turf_id,
                     pitch_id=pitch_uuid,
                     start_time=start_dt,
-                    end_time=end_dt,
+                    end_time=master_end_dt,
                     status=slot_status,
-                    price=total_dec,
+                    price=hourly_price_dec,
                 )
                 db_session.add(slot)
                 await db_session.flush()
 
             # 2. Intermediate hourly slots for multi-hour booking
-            hourly_price_dec = _quantize_money(total_dec / Decimal(str(num_hours)))
             for i in range(1, num_hours):
                 sub_st = start_dt + timedelta(hours=i)
                 sub_et = sub_st + timedelta(hours=1)
@@ -411,6 +468,8 @@ async def record_whatsapp_booking_to_store(
                 sub_slot = sub_res.scalars().first()
                 if sub_slot:
                     sub_slot.status = slot_status
+                    sub_slot.end_time = sub_et
+                    sub_slot.price = hourly_price_dec
                     sub_slot.updated_at = datetime.now(timezone.utc)
                 else:
                     sub_slot = Slot(
@@ -534,8 +593,12 @@ async def _fetch_slots_payload(
     merging live CRM and WhatsApp booking states."""
     effective_turf_id = turf_id or DEFAULT_TURF_ID
 
-    # 1. Fetch persisted DB slots for this turf
-    stmt = select(Slot).where(Slot.turf_id == effective_turf_id)
+    # 1. Fetch persisted DB slots for this turf (with Pitch eager-loaded)
+    stmt = (
+        select(Slot)
+        .options(selectinload(Slot.pitch))
+        .where(Slot.turf_id == effective_turf_id)
+    )
     if ground_id is not None and hasattr(Slot, "ground_id"):
         stmt = stmt.where(getattr(Slot, "ground_id") == ground_id)
     result = await session.execute(stmt)
@@ -543,11 +606,83 @@ async def _fetch_slots_payload(
 
     db_slot_map: Dict[Tuple[str, str], Slot] = {}
     for s in db_slots:
-        s_gid = getattr(s, "ground_id", None) or ground_id or "MCGA"
-        norm_code = ground_registry.normalize_code(s_gid)
-        st_ist = s.start_time.astimezone(IST) if getattr(s.start_time, "tzinfo", None) else s.start_time
-        key = (norm_code, st_ist.strftime("%Y-%m-%d %H:%M"))
+        norm_code = _infer_slot_ground_code(s, turf_id=effective_turf_id)
+        st_naive = s.start_time.replace(tzinfo=None) if getattr(s.start_time, "tzinfo", None) else s.start_time
+        key = (norm_code, st_naive.strftime("%Y-%m-%d %H:%M"))
         db_slot_map[key] = s
+
+    # 1b. Fetch active DB bookings and expand multi-hour bookings across consecutive hourly slots
+    b_stmt = (
+        select(Booking)
+        .options(selectinload(Booking.slot), selectinload(Booking.pitch))
+        .where(Booking.turf_id == effective_turf_id)
+    )
+    b_result = await session.execute(b_stmt)
+    db_bookings = list(b_result.scalars().all())
+
+    db_booking_slot_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for b in db_bookings:
+        meta = _BOOKING_EXT_METADATA.get(str(b.id), {})
+        if b.checkin_status in ("CANCELLED", "DELETED") or meta.get("status") in ("Cancelled", "Deleted"):
+            continue
+        b_slot = getattr(b, "slot", None)
+        b_st = (b_slot.start_time if b_slot else None) or meta.get("start_time")
+        if isinstance(b_st, str):
+            try:
+                b_st = datetime.fromisoformat(b_st)
+            except Exception:
+                b_st = None
+        if not b_st:
+            continue
+
+        b_st_naive = b_st.replace(tzinfo=None) if getattr(b_st, "tzinfo", None) else b_st
+        b_et = (b_slot.end_time if b_slot else None) or meta.get("end_time")
+        if isinstance(b_et, str):
+            try:
+                b_et = datetime.fromisoformat(b_et)
+            except Exception:
+                b_et = None
+
+        num_hours = 1
+        if b_et:
+            b_et_naive = b_et.replace(tzinfo=None) if getattr(b_et, "tzinfo", None) else b_et
+            num_hours = max(1, int(round((b_et_naive - b_st_naive).total_seconds() / 3600.0)))
+
+        b_ground = _infer_booking_ground_code(b, turf_id=effective_turf_id) or "MCGA"
+        slot_price = float(b_slot.price) if (b_slot and b_slot.price) else 0.0
+        adv_val = float(b.advance_paid or 0)
+        due_val = float(b.balance_due or 0)
+        total_amt = max(float(getattr(b, "total_amount", 0) or 0), adv_val + due_val)
+        canonical_rate = _canonical_ground_rate(b_ground, b_st)
+        unit_rate = canonical_rate
+        if slot_price > 0 and slot_price < total_amt:
+            unit_rate = slot_price
+        if unit_rate > 0 and total_amt > 0:
+            computed_hours = int(round(total_amt / unit_rate))
+            if computed_hours > num_hours:
+                num_hours = computed_hours
+
+        target_codes = ["MCGA", "MCGB"] if b_ground == "FULL_7S" else [b_ground]
+        b_slot_status = (
+            "HELD"
+            if (b.checkin_status == "HELD" or (b_slot and b_slot.status == SlotStatus.HELD.value))
+            else "BOOKED"
+        )
+        b_source = _infer_booking_source(b, meta)
+        b_payload = {
+            "status": b_slot_status,
+            "customer_name": b.customer_name or "Walk-in Squad",
+            "booking_ref": b.booking_ref,
+            "source": b_source,
+        }
+
+        for hr_idx in range(num_hours):
+            hr_dt = b_st_naive + timedelta(hours=hr_idx)
+            hr_str = hr_dt.strftime("%Y-%m-%d %H:%M")
+            for g_code in target_codes:
+                existing = db_booking_slot_map.get((g_code, hr_str))
+                if not existing or (existing["status"] == "HELD" and b_slot_status == "BOOKED"):
+                    db_booking_slot_map[(g_code, hr_str)] = b_payload
 
     # 2. Determine target grounds & date
     target_grounds = []
@@ -564,10 +699,7 @@ async def _fetch_slots_payload(
         except ValueError:
             base_date = datetime.now(timezone.utc).date()
     else:
-        if db_slots:
-            base_date = db_slots[0].start_time.date()
-        else:
-            base_date = datetime.now(timezone.utc).date()
+        base_date = datetime.now(timezone.utc).date()
 
     inv = _get_whatsapp_inventory()
     now_utc = datetime.now(timezone.utc)
@@ -586,7 +718,8 @@ async def _fetch_slots_payload(
             )
             for s_info in consecutive:
                 slot_st = datetime.fromisoformat(s_info["start_time"])
-                slot_key = (g.code, slot_st.strftime("%Y-%m-%d %H:%M"))
+                slot_st_naive = slot_st.replace(tzinfo=None) if getattr(slot_st, "tzinfo", None) else slot_st
+                slot_key = (g.code, slot_st_naive.strftime("%Y-%m-%d %H:%M"))
 
                 # Check DB slot match
                 if slot_key in db_slot_map:
@@ -596,6 +729,14 @@ async def _fetch_slots_payload(
                     s_info["hourly_rate"] = float(matched_s.price)
                     s_info["price"] = float(matched_s.price)
                     matched_db_slot_ids.add(matched_s.id)
+
+                # Overlay expanded active DB bookings (including multi-hour spans)
+                if slot_key in db_booking_slot_map:
+                    b_info = db_booking_slot_map[slot_key]
+                    s_info["status"] = b_info["status"]
+                    s_info["customer_name"] = b_info["customer_name"]
+                    s_info["booking_ref"] = b_info["booking_ref"]
+                    s_info["source"] = b_info["source"]
 
                 # Check WhatsApp inventory hold/book
                 if inv and s_info["status"] == "AVAILABLE":
@@ -644,7 +785,6 @@ async def _fetch_slots_payload(
                     # Ensure timezone-naive datetimes for direct range comparison
                     b_st_naive = b_st.replace(tzinfo=None) if getattr(b_st, "tzinfo", None) else b_st
                     b_et_naive = b_et.replace(tzinfo=None) if getattr(b_et, "tzinfo", None) else b_et
-                    slot_st_naive = slot_st.replace(tzinfo=None) if getattr(slot_st, "tzinfo", None) else slot_st
 
                     if b_st_naive <= slot_st_naive < b_et_naive:
                         s_info["status"] = "BOOKED" if meta.get("status") != "Held" else "HELD"
@@ -655,11 +795,19 @@ async def _fetch_slots_payload(
 
                 generated_payload.append(s_info)
 
-    # 4. If there were DB slots that didn't match standard hours, prepend them
+    # 4. If there were DB slots that didn't match standard hours, prepend them for the requested dates
+    end_date_limit = base_date + timedelta(days=min(days, 7))
+    target_ground_codes = {g.code.upper() for g in target_grounds}
     unmatched_db_payload = []
     for s in db_slots:
         if s.id not in matched_db_slot_ids:
-            slot_ground_id = getattr(s, "ground_id", None) or ground_id or "MCGA"
+            slot_ground_id = _infer_slot_ground_code(s, turf_id=effective_turf_id)
+            if slot_ground_id.upper() not in target_ground_codes:
+                continue
+            s_st_naive = s.start_time.replace(tzinfo=None) if getattr(s.start_time, "tzinfo", None) else s.start_time
+            s_date = s_st_naive.date()
+            if not (base_date <= s_date < end_date_limit):
+                continue
             slot_ground_name = getattr(s, "ground_name", None) or _resolve_ground_name(slot_ground_id)
             is_cross_midnight = s.start_time.hour >= 22
             unmatched_db_payload.append({
@@ -939,12 +1087,13 @@ async def list_crm_bookings(
     current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Returns detailed bookings list for the TurfBox Booking List table view."""
-    if ground_id and ground_id.strip().lower() != "all":
-        assert_ground_access(current_user, ground_id)
+    ground_id_str = ground_id if isinstance(ground_id, str) else None
+    if ground_id_str and ground_id_str.strip().lower() != "all":
+        assert_ground_access(current_user, ground_id_str)
 
     stmt = (
         select(Booking)
-        .options(selectinload(Booking.slot))
+        .options(selectinload(Booking.slot), selectinload(Booking.pitch))
     )
     if turf_id is not None:
         stmt = stmt.where(Booking.turf_id == turf_id)
@@ -954,8 +1103,8 @@ async def list_crm_bookings(
 
     items: List[tuple[datetime, BookingDetailResponse]] = []
     seen_booking_ids = set()
-    target_ground = _normalize_ground_code(ground_id) if ground_id else None
-    search_q = search.strip().lower() if search else None
+    target_ground = _normalize_ground_code(ground_id_str) if ground_id_str else None
+    search_q = search.strip().lower() if (search and isinstance(search, str)) else None
 
     for b in bookings:
         seen_booking_ids.add(str(b.id))
@@ -977,16 +1126,8 @@ async def list_crm_bookings(
             or (start_dt + timedelta(hours=1))
         )
 
-        # Infer ground code from metadata or deterministic pitch_id
-        b_ground = meta.get("ground_id")
-        if not b_ground:
-            effective_tid = turf_id or b.turf_id or DEFAULT_TURF_ID
-            if b.pitch_id == coerce_uuid(f"{effective_tid}-MCGB"):
-                b_ground = "MCGB"
-            elif b.pitch_id == coerce_uuid(f"{effective_tid}-MCGC"):
-                b_ground = "MCGC"
-            else:
-                b_ground = "MCGA"
+        # Infer ground code accurately via booking.ground_id, pitch.name, or pitch_id
+        b_ground = _infer_booking_ground_code(b, turf_id=turf_id) or "MCGA"
 
         if target_ground and b_ground.upper() != target_ground.upper():
             continue
@@ -997,7 +1138,12 @@ async def list_crm_bookings(
 
         adv_dec = _quantize_money(b.advance_paid or 0)
         due_dec = _quantize_money(b.balance_due or 0)
-        tot_dec = _quantize_money(meta.get("total_amount", adv_dec + due_dec))
+        raw_total = meta.get("total_amount")
+        if raw_total is None:
+            raw_total = b.total_amount if getattr(b, "total_amount", None) else (adv_dec + due_dec)
+        tot_dec = _quantize_money(raw_total)
+        if (adv_dec + due_dec) > tot_dec:
+            tot_dec = adv_dec + due_dec
 
         adv = float(adv_dec)
         due = float(due_dec)
@@ -1027,7 +1173,20 @@ async def list_crm_bookings(
         pay_status = _compute_payment_status(adv, due)
         ground_name = _resolve_ground_name(b_ground)
         pitch_type = _resolve_pitch_type(b_ground, meta.get("pitch_type"))
+
         duration_hrs = max(0.5, round((end_dt - start_dt).total_seconds() / 3600.0, 1))
+        canonical_rate = _canonical_ground_rate(b_ground, start_dt)
+        unit_rate = canonical_rate
+        if b_slot and b_slot.price and float(b_slot.price) > 0:
+            if float(b_slot.price) < tot:
+                unit_rate = float(b_slot.price)
+        if unit_rate > 0 and tot > 0:
+            computed_hrs = round(tot / unit_rate, 1)
+            if computed_hrs > duration_hrs:
+                duration_hrs = computed_hrs
+                end_dt = start_dt + timedelta(hours=duration_hrs)
+
+        source = _infer_booking_source(b, meta)
 
         detail = BookingDetailResponse(
             booking_id=str(b.id),
@@ -1046,8 +1205,8 @@ async def list_crm_bookings(
             due_balance=due,
             payment_status=pay_status,
             status=b_status,
-            notes=meta.get("notes"),
-            source=meta.get("source", "WALK_IN"),
+            notes=meta.get("notes") or b.notes,
+            source=source,
             duration_hours=duration_hrs,
         )
         items.append((start_dt, detail))
@@ -1293,7 +1452,11 @@ async def pay_crm_booking(
     b_uuid = coerce_uuid(booking_id)
     settled_dec = _quantize_money(payload.settled_amount)
 
-    pre_stmt = select(Booking).where(Booking.id == b_uuid)
+    pre_stmt = (
+        select(Booking)
+        .options(selectinload(Booking.pitch), selectinload(Booking.slot))
+        .where(Booking.id == b_uuid)
+    )
     pre_res = await session.execute(pre_stmt)
     existing_booking = pre_res.scalar_one_or_none()
     if existing_booking:

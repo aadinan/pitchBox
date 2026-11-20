@@ -379,60 +379,67 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
 
   const fetchLiveBookings = useCallback(async () => {
     try {
-      const res = await fetch(`/api/v1/crm/bookings?turf_id=${DEFAULT_TURF_ID}`);
+      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('pitchbox_token') : null;
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch(`/api/v1/crm/bookings?turf_id=${DEFAULT_TURF_ID}`, { headers });
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          const mapped: BookingRecord[] = data.map((b: any) => ({
-            booking_id: b.booking_id,
-            booking_ref: (b.booking_ref || '').replace('#', ''),
-            customer_name: b.customer_name || 'Customer',
-            customer_phone: b.customer_phone || '',
-            date: b.date,
-            slot_label: b.slot_label,
-            start_time: b.start_time,
-            end_time: b.end_time,
-            duration_hours: b.duration_hours || 1,
-            ground_id: b.ground_id as GroundTab,
-            pitch_type: b.pitch_type as PitchType,
-            total_amount: b.total_amount,
-            advance_paid: b.advance_paid,
-            due_balance: b.due_balance,
-            payment_status: b.payment_status as PaymentStatus,
-            status: b.status as BookingRecordStatus,
-            notes: b.notes,
-            source: b.source || 'WALK_IN',
-          }));
-          // Deduplicate by booking_ref, prioritizing Confirmed/Completed over Held
-          const statusPriority: Record<string, number> = {
-            Completed: 5,
-            'In Play': 4,
-            Confirmed: 3,
-            Held: 2,
-            Cancelled: 1,
-          };
-          const dedupedMap = new Map<string, BookingRecord>();
-          for (const item of mapped) {
-            const key = item.booking_ref
-              ? item.booking_ref.trim().toUpperCase()
-              : `${item.ground_id}_${item.date}_${item.start_time}`;
-            if (!dedupedMap.has(key)) {
-              dedupedMap.set(key, item);
-            } else {
-              const existing = dedupedMap.get(key)!;
-              const existingWeight = statusPriority[existing.status] || 2;
-              const currentWeight = statusPriority[item.status] || 2;
-              if (currentWeight > existingWeight) {
+        if (Array.isArray(data)) {
+          if (data.length === 0) {
+            setBookingRecords([]);
+          } else {
+            const mapped: BookingRecord[] = data.map((b: any) => ({
+              booking_id: b.booking_id,
+              booking_ref: (b.booking_ref || '').replace('#', ''),
+              customer_name: b.customer_name || 'Customer',
+              customer_phone: b.customer_phone || '',
+              date: b.date,
+              slot_label: b.slot_label,
+              start_time: b.start_time,
+              end_time: b.end_time,
+              duration_hours: b.duration_hours || 1,
+              ground_id: b.ground_id as GroundTab,
+              pitch_type: b.pitch_type as PitchType,
+              total_amount: b.total_amount,
+              advance_paid: b.advance_paid,
+              due_balance: b.due_balance,
+              payment_status: b.payment_status as PaymentStatus,
+              status: b.status as BookingRecordStatus,
+              notes: b.notes,
+              source: b.source || 'WALK_IN',
+            }));
+            // Deduplicate by booking_ref, prioritizing Confirmed/Completed over Held
+            const statusPriority: Record<string, number> = {
+              Completed: 5,
+              'In Play': 4,
+              Confirmed: 3,
+              Held: 2,
+              Cancelled: 1,
+            };
+            const dedupedMap = new Map<string, BookingRecord>();
+            for (const item of mapped) {
+              const key = item.booking_ref
+                ? item.booking_ref.trim().toUpperCase()
+                : `${item.ground_id}_${item.date}_${item.start_time}`;
+              if (!dedupedMap.has(key)) {
                 dedupedMap.set(key, item);
-              } else if (
-                currentWeight === existingWeight &&
-                item.advance_paid >= existing.advance_paid
-              ) {
-                dedupedMap.set(key, item);
+              } else {
+                const existing = dedupedMap.get(key)!;
+                const existingWeight = statusPriority[existing.status] || 2;
+                const currentWeight = statusPriority[item.status] || 2;
+                if (currentWeight > existingWeight) {
+                  dedupedMap.set(key, item);
+                } else if (
+                  currentWeight === existingWeight &&
+                  item.advance_paid >= existing.advance_paid
+                ) {
+                  dedupedMap.set(key, item);
+                }
               }
             }
+            setBookingRecords(Array.from(dedupedMap.values()));
           }
-          setBookingRecords(Array.from(dedupedMap.values()));
         }
       }
     } catch {
