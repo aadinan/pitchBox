@@ -9,6 +9,7 @@ Supports both:
    - Non-Destructive FAQ Intercept ("What are stud rules?" -> Answers FAQ while preserving active hold & session state)
 """
 import asyncio
+import httpx
 import math
 import time
 import uuid
@@ -104,13 +105,13 @@ class OmniStepBookingEngine:
 
     def __init__(
         self,
-        inventory: LinkedInventoryManager = INVENTORY_MANAGER,
-        parser: OmniStepParser = OMNI_PARSER,
-        sessions: Dict[str, BookingSessionState] = SESSION_STORE,
+        inventory: Optional[LinkedInventoryManager] = None,
+        parser: Optional[OmniStepParser] = None,
+        sessions: Optional[Dict[str, BookingSessionState]] = None,
     ) -> None:
-        self.inventory = inventory
-        self.parser = parser
-        self.sessions = sessions
+        self.inventory = inventory if inventory is not None else INVENTORY_MANAGER
+        self.parser = parser if parser is not None else OMNI_PARSER
+        self.sessions = sessions if sessions is not None else SESSION_STORE
 
     def get_session(self, phone: str) -> BookingSessionState:
         if phone not in self.sessions:
@@ -816,12 +817,15 @@ async def handle_legacy_interactive_or_button(
                 slot = await reserve_slot_atomic(session, slot_uuid, user_id=sender, hold_duration_minutes=5)
                 await session.commit()
 
-                await ws_manager.broadcast_slot_update(
-                    turf_id=slot.turf_id,
-                    slot_id=slot.id,
-                    status="HELD",
-                    hold_expires_at=slot.hold_expires_at.isoformat() if slot.hold_expires_at else None,
-                    customer_phone=sender,
+                await ws_manager.broadcast_event(
+                    turf_id=str(slot.turf_id),
+                    event_type="SLOT_HELD",
+                    data={
+                        "slot_id": str(slot.id),
+                        "status": "HELD",
+                        "hold_expires_at": slot.hold_expires_at.isoformat() if slot.hold_expires_at else None,
+                        "customer_phone": sender,
+                    },
                 )
 
                 amt = float(slot.hourly_rate) if is_full else 100.0
@@ -963,8 +967,20 @@ async def process_single_whatsapp_message(
                         media_id,
                     )
                     try:
-                        audio_buf = await client.download_media(media_id)
                         audio_parser = get_audio_parser()
+                        async with httpx.AsyncClient(timeout=20.0) as http_c:
+                            meta_url = f"https://graph.facebook.com/v21.0/{media_id}"
+                            resp = await http_c.get(meta_url, headers={"Authorization": f"Bearer {client.token}"})
+                            resp.raise_for_status()
+                            media_url = resp.json().get("url")
+                        if not media_url:
+                            raise ValueError(f"No download URL returned for media_id {media_id}")
+
+                        audio_buf = await audio_parser.fetch_audio_to_buffer(
+                            media_url=media_url,
+                            auth_token=client.token,
+                            declared_duration_seconds=audio_info.get("duration"),
+                        )
                         parsed = await audio_parser.parse_booking_intent(
                             audio_buf, mime_type=audio_info.get("mime_type", "audio/ogg")
                         )

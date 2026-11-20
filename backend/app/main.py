@@ -1,10 +1,14 @@
 """PitchBox Backend FastAPI Application Entrypoint."""
 from contextlib import asynccontextmanager
 import logging
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends, status
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import text
 
 from backend.app.core.config import settings
+from backend.app.core.database import get_db
 from backend.app.core.logging import (
     ObservabilityMiddleware,
     PIIMaskingFormatter,
@@ -81,17 +85,33 @@ app.add_api_route("/metrics", metrics_endpoint, methods=["GET"], tags=["Observab
 async def root():
     return {
         "service": "PitchBox Operations Backend",
+        "message": "PitchBox Operations Backend",
         "version": "1.2.0",
         "status": "online",
     }
 
 
 @app.get("/health")
-async def health():
-    return {
-        "status": "healthy",
-        "database": "connected",
-        "service": "pitchbox-backend",
-        "version": "1.2.0",
-        "environment": settings.ENVIRONMENT,
-    }
+async def health(db: AsyncSession = Depends(get_db)):
+    try:
+        await db.execute(text("SELECT 1"))
+        return {
+            "status": "healthy",
+            "database": "connected",
+            "service": "PitchBox",
+            "version": "1.2.0",
+            "environment": settings.ENVIRONMENT,
+        }
+    except Exception as exc:
+        logger.error("Health check database ping failed: %s", exc)
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "status": "degraded",
+                "database": "disconnected",
+                "service": "PitchBox",
+                "error": str(exc),
+                "version": "1.2.0",
+                "environment": settings.ENVIRONMENT,
+            },
+        )

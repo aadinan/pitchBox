@@ -46,7 +46,7 @@ class MockClient:
 @pytest.fixture
 def clean_engine():
     inventory = LinkedInventoryManager()
-    engine = OmniStepBookingEngine(inventory=inventory)
+    engine = OmniStepBookingEngine(inventory=inventory, sessions={})
     return engine, inventory
 
 

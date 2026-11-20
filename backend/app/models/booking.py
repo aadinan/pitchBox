@@ -31,11 +31,19 @@ class Booking(Base):
     slot_id: Mapped[uuid.UUID] = mapped_column(
         GUID, ForeignKey("turf_slots.id", ondelete="RESTRICT"), nullable=False
     )
+    ground_id: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     customer_phone: Mapped[str] = mapped_column(String(20), nullable=False)
     customer_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    total_amount: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), default=Decimal("1000.00"), nullable=False
+    )
+    discount: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), default=Decimal("0.00"), nullable=False
+    )
     advance_paid: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("100.00"))
     balance_due: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("900.00"))
     payment_mode: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     checkin_status: Mapped[str] = mapped_column(
         String(20), default=CheckinStatus.PENDING.value, nullable=False
     )
@@ -81,4 +89,5 @@ class Booking(Base):
                 "checkin_status NOT IN ('CANCELLED', 'FORFEITED', 'NO_SHOW')"
             ),
         ),
+        Index("idx_bookings_lookup", "turf_id", "slot_id", "customer_phone", "created_at"),
     )

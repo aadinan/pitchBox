@@ -12,6 +12,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Literal, List, Dict, Any, Union
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request, status
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -192,7 +193,7 @@ async def create_payment_order(
         payee_name=settings.UPI_PAYEE_NAME,
         advance_per_hour=100 if not is_full else int(to_money(slot.price)),
     )
-    qr_bytes = generate_upi_qr_png(upi_payload)
+    qr_bytes = await run_in_threadpool(generate_upi_qr_png, upi_payload)
     b64_qr = base64.b64encode(qr_bytes).decode("ascii")
 
     hold_expiry = slot.hold_expires_at or (now + timedelta(minutes=settings.HOLD_DURATION_MINUTES))

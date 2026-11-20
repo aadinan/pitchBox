@@ -204,12 +204,22 @@ _DEFAULT_STAFF: List[dict] = [
 ]
 
 
+_STAFF_CACHE: Optional[List[dict]] = None
+_STAFF_CACHE_MTIME: float = 0.0
+
+
 def load_staff_records() -> List[dict]:
-    """Loads staff accounts from JSON storage, auto-seeding defaults ONLY in development/test."""
+    """Loads staff accounts from JSON storage with in-memory mtime-invalidated caching,
+    auto-seeding defaults ONLY in development/test.
+    """
+    global _STAFF_CACHE, _STAFF_CACHE_MTIME
+
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     allow_seed = (settings.ENVIRONMENT or "").strip().lower() in ("development", "test")
 
     if not STAFF_FILE.exists():
+        _STAFF_CACHE = None
+        _STAFF_CACHE_MTIME = 0.0
         if allow_seed:
             save_staff_records(_DEFAULT_STAFF)
             return [dict(u) for u in _DEFAULT_STAFF]
@@ -220,9 +230,15 @@ def load_staff_records() -> List[dict]:
         return []
 
     try:
+        current_mtime = STAFF_FILE.stat().st_mtime
+        if _STAFF_CACHE is not None and current_mtime == _STAFF_CACHE_MTIME:
+            return [dict(u) for u in _STAFF_CACHE]
+
         data = json.loads(STAFF_FILE.read_text(encoding="utf-8"))
         if isinstance(data, list) and len(data) > 0:
-            return data
+            _STAFF_CACHE = [dict(u) for u in data]
+            _STAFF_CACHE_MTIME = current_mtime
+            return [dict(u) for u in _STAFF_CACHE]
     except Exception as e:
         logger.warning("Failed to parse staff_users.json: %s.", e)
 
@@ -233,9 +249,16 @@ def load_staff_records() -> List[dict]:
 
 
 def save_staff_records(records: List[dict]) -> None:
-    """Persists staff records to JSON storage."""
+    """Persists staff records to JSON storage and updates the in-memory cache."""
+    global _STAFF_CACHE, _STAFF_CACHE_MTIME
+
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     STAFF_FILE.write_text(json.dumps(records, indent=2), encoding="utf-8")
+    _STAFF_CACHE = [dict(u) for u in records]
+    try:
+        _STAFF_CACHE_MTIME = STAFF_FILE.stat().st_mtime
+    except OSError:
+        _STAFF_CACHE_MTIME = 0.0
 
 
 def get_staff_by_mobile(mobile: str) -> Optional[dict]:

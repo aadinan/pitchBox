@@ -195,14 +195,25 @@ async def test_rbac_owner_only_routes_protection(test_client: AsyncClient):
     assert r_owner.status_code == 200
     assert isinstance(r_owner.json(), list)
 
-    # Route 2: GET /api/v1/admin/grounds
+    # Route 2: POST /api/v1/admin/grounds (Owner-only modification)
+    ground_payload = {
+        "code": "TEST_PITCH_RBAC",
+        "name": "Test Pitch",
+        "sport_type": "Football",
+        "day_rate": 800.0,
+        "prime_rate": 1000.0,
+    }
+    # Caretaker -> 403
+    r_grounds_ct = await client.post("/api/v1/admin/grounds", json=ground_payload, headers={"Authorization": f"Bearer {ct_token}"})
+    assert r_grounds_ct.status_code == 403
+
     # Manager -> 403
-    r_grounds_mgr = await client.get("/api/v1/admin/grounds", headers={"Authorization": f"Bearer {mgr_token}"})
+    r_grounds_mgr = await client.post("/api/v1/admin/grounds", json=ground_payload, headers={"Authorization": f"Bearer {mgr_token}"})
     assert r_grounds_mgr.status_code == 403
 
-    # Owner -> 200
-    r_grounds_owner = await client.get("/api/v1/admin/grounds", headers={"Authorization": f"Bearer {owner_token}"})
-    assert r_grounds_owner.status_code == 200
+    # Owner -> 201
+    r_grounds_owner = await client.post("/api/v1/admin/grounds", json=ground_payload, headers={"Authorization": f"Bearer {owner_token}"})
+    assert r_grounds_owner.status_code == 201
 
 
 @pytest.mark.asyncio

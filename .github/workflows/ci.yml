@@ -32,7 +32,7 @@ jobs:
 
       - name: Run Ruff Syntax & Critical Lint Checks
         run: |
-          ruff check backend/ --select=E9,F63,F7,F82 --target-version=py312
+          ruff check backend/ tests/ --select=E9,F63,F7,F82 --target-version=py312
 
       - name: Pre-Stage Secret & Credential Leakage Gate
         run: |
@@ -79,7 +79,7 @@ jobs:
 
       - name: Execute Pytest Suite
         run: |
-          pytest backend/tests -v --tb=short --rootdir=.
+          pytest backend/tests tests -v --tb=short --rootdir=.
 
   frontend-tests-and-build:
     name: Stage 3 — Frontend PWA Tests & Production Build

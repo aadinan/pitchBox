@@ -17,7 +17,7 @@ class Payment(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(GUID, primary_key=True, default=uuid.uuid4)
     booking_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        GUID, ForeignKey("bookings.id", ondelete="SET NULL"), nullable=True
+        GUID, ForeignKey("bookings.id", ondelete="SET NULL"), nullable=True, index=True
     )
     amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     payment_mode: Mapped[str] = mapped_column(

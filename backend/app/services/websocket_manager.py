@@ -4,7 +4,7 @@ Achieves < 300ms UI update broadcast latency across connected ground terminals.
 """
 import json
 import logging
-from typing import Dict, Set, Any
+from typing import Dict, Set, Any, Optional
 from fastapi import WebSocket
 
 logger = logging.getLogger(__name__)
@@ -40,8 +40,10 @@ class CaretakerWebSocketManager:
 
         payload = {
             "event": event_type,
-            "turf_id": turf_id,
+            "event_type": event_type,
+            "turf_id": str(turf_id),
             "payload": data,
+            "data": data,
         }
         dead_connections = set()
 
@@ -54,6 +56,26 @@ class CaretakerWebSocketManager:
 
         for dead in dead_connections:
             self.disconnect(turf_id, dead)
+
+    async def broadcast_slot_update(
+        self,
+        turf_id: Any,
+        slot_id: Any,
+        status: str,
+        hold_expires_at: Optional[Any] = None,
+        customer_phone: Optional[str] = None,
+    ):
+        """Broadcasts a standardized slot state update to connected caretakers."""
+        await self.broadcast_event(
+            turf_id=str(turf_id),
+            event_type="SLOT_HELD" if status == "HELD" else "SLOT_UPDATE",
+            data={
+                "slot_id": str(slot_id),
+                "status": status,
+                "hold_expires_at": hold_expires_at,
+                "customer_phone": customer_phone,
+            },
+        )
 
 
 ws_manager = CaretakerWebSocketManager()

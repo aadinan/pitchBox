@@ -10,6 +10,7 @@ import logging
 from datetime import date, datetime, timezone, timedelta
 from typing import Optional, Dict, Tuple, List, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -163,7 +164,8 @@ async def get_day_timeline_card_image(
 
     cache_key = f"daycard:{turf_id}:{gid}:{match_d.isoformat()}"
 
-    buffer, elapsed_ms = PILScheduleGridRenderer.render_day_timeline_card(
+    buffer, elapsed_ms = await run_in_threadpool(
+        PILScheduleGridRenderer.render_day_timeline_card,
         venue_name=turf_name,
         ground_name=ground_name,
         match_date=match_d,
@@ -245,7 +247,8 @@ async def get_schedule_grid_image(
     cache_key = f"{turf_id}:{pitch_id}:{start_date.isoformat()}"
 
     # 6. Render PIL Grid
-    buffer, elapsed_ms = PILScheduleGridRenderer.render_7day_grid(
+    buffer, elapsed_ms = await run_in_threadpool(
+        PILScheduleGridRenderer.render_7day_grid,
         turf_name=turf.name,
         pitch_name=pitch_name,
         start_date=start_date,
@@ -318,7 +321,8 @@ async def get_match_pass_image(
     bal_due = due if due is not None else (float(meta.get("due_balance", 2700.0)) if meta else max(0.0, tot_fee - paid_online))
     txn_ref = txn or (meta.get("txn_ref") if meta else None) or f"PBX{clean_ref}"
 
-    buffer, elapsed_ms = PILScheduleGridRenderer.generate_match_pass_image(
+    buffer, elapsed_ms = await run_in_threadpool(
+        PILScheduleGridRenderer.generate_match_pass_image,
         venue_name=v_name,
         booking_ref=clean_ref,
         ground_name=g_name,

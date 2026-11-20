@@ -430,6 +430,10 @@ async def record_whatsapp_booking_to_store(
             if db_booking:
                 nonlocal booking_id
                 booking_id = db_booking.id
+                db_booking.ground_id = ground_code
+                db_booking.total_amount = Decimal(str(total_amount))
+                db_booking.discount = Decimal("0.00")
+                db_booking.notes = f"WhatsApp Booking • Txn: {txn_ref or 'CONFIRMED'}"
                 db_booking.advance_paid = advance_dec
                 db_booking.balance_due = due_dec
                 db_booking.checkin_status = CheckinStatus.PENDING.value if status_str == "Confirmed" else "HELD"
@@ -440,11 +444,15 @@ async def record_whatsapp_booking_to_store(
                     turf_id=turf_id,
                     pitch_id=pitch_uuid,
                     slot_id=slot.id,
+                    ground_id=ground_code,
                     customer_phone=cust_phone,
                     customer_name=cust_name,
+                    total_amount=Decimal(str(total_amount)),
+                    discount=Decimal("0.00"),
                     advance_paid=advance_dec,
                     balance_due=due_dec,
                     payment_mode="UPI_FULL" if paid_full else "UPI_ADVANCE",
+                    notes=f"WhatsApp Booking • Txn: {txn_ref or 'CONFIRMED'}",
                     checkin_status=CheckinStatus.PENDING.value if status_str == "Confirmed" else "HELD",
                 )
                 db_session.add(db_booking)
@@ -845,11 +853,15 @@ async def create_crm_booking(
         turf_id=payload.turf_id,
         pitch_id=primary_pitch_uuid,
         slot_id=primary_slot.id,
+        ground_id=ground_code,
         customer_phone=payload.customer_phone,
         customer_name=payload.customer_name,
+        total_amount=Decimal(str(total_amount)),
+        discount=discount_dec,
         advance_paid=advance_dec,
         balance_due=due_dec,
         payment_mode=payload.payment_mode,
+        notes=payload.notes,
         checkin_status=CheckinStatus.PENDING.value,
     )
     session.add(new_booking)

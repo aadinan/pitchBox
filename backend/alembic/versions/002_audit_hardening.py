@@ -30,7 +30,7 @@ def upgrade() -> None:
         ),
     )
 
-    # 2. Add settled_amount and settlement_mode to bookings
+    # 2. Add settled_amount, settlement_mode, ground_id, total_amount, discount, and notes to bookings
     op.add_column(
         "bookings",
         sa.Column("settled_amount", sa.Numeric(precision=10, scale=2), nullable=True),
@@ -38,6 +38,32 @@ def upgrade() -> None:
     op.add_column(
         "bookings",
         sa.Column("settlement_mode", sa.String(length=30), nullable=True),
+    )
+    op.add_column(
+        "bookings",
+        sa.Column("ground_id", sa.String(length=30), nullable=True),
+    )
+    op.add_column(
+        "bookings",
+        sa.Column(
+            "total_amount",
+            sa.Numeric(precision=10, scale=2),
+            server_default="1000.00",
+            nullable=False,
+        ),
+    )
+    op.add_column(
+        "bookings",
+        sa.Column(
+            "discount",
+            sa.Numeric(precision=10, scale=2),
+            server_default="0.00",
+            nullable=False,
+        ),
+    )
+    op.add_column(
+        "bookings",
+        sa.Column("notes", sa.String(length=500), nullable=True),
     )
 
     # 3. Add UNIQUE constraint on payments.transaction_id and make booking_id nullable for voucher audit payments
@@ -51,7 +77,7 @@ def upgrade() -> None:
             "uq_payments_transaction_id", "payments", ["transaction_id"]
         )
 
-    # 4. Add partial unique index on bookings(slot_id) for active reservations
+    # 4. Add partial unique index on bookings(slot_id) and performance lookup indexes
     active_booking_filter = sa.text(
         "checkin_status NOT IN ('CANCELLED', 'FORFEITED', 'NO_SHOW')"
     )
@@ -61,6 +87,16 @@ def upgrade() -> None:
         ["slot_id"],
         unique=True,
         postgresql_where=active_booking_filter,
+    )
+    op.create_index(
+        "idx_bookings_lookup",
+        "bookings",
+        ["turf_id", "slot_id", "customer_phone", "created_at"],
+    )
+    op.create_index(
+        "idx_payments_booking_id",
+        "payments",
+        ["booking_id"],
     )
 
     # 5. Add PostgreSQL btree_gist extension and exclusion constraint on turf_slots
@@ -89,6 +125,8 @@ def downgrade() -> None:
             "ALTER TABLE turf_slots DROP CONSTRAINT IF EXISTS excl_pitch_active_time_overlap;"
         )
 
+    op.drop_index("idx_payments_booking_id", table_name="payments")
+    op.drop_index("idx_bookings_lookup", table_name="bookings")
     op.drop_index("uq_active_booking_per_slot", table_name="bookings")
 
     if dialect_name == "sqlite":
@@ -97,6 +135,10 @@ def downgrade() -> None:
     else:
         op.drop_constraint("uq_payments_transaction_id", "payments", type_="unique")
 
+    op.drop_column("bookings", "notes")
+    op.drop_column("bookings", "discount")
+    op.drop_column("bookings", "total_amount")
+    op.drop_column("bookings", "ground_id")
     op.drop_column("bookings", "settlement_mode")
     op.drop_column("bookings", "settled_amount")
     op.drop_column("turf_balances", "platform_revenue")

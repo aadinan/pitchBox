@@ -1440,7 +1440,7 @@ class GroundUpdateRequest(BaseModel):
 @router.get("/grounds", response_model=List[GroundResponse])
 async def list_admin_grounds(
     active_only: bool = Query(default=False, description="Filter only active grounds"),
-    _user = Depends(require_roles("OWNER")),
+    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Returns list of ground configurations from the shared ground registry."""
     grounds = ground_registry.get_active_grounds() if active_only else ground_registry.get_all_grounds()
