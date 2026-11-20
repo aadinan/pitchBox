@@ -14,7 +14,9 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from backend.app.core.config import settings
 from backend.app.core.database import get_db
+from backend.app.core.security import verify_match_pass_signature, mask_phone_number
 from backend.app.models.turf import Turf
 from backend.app.models.pitch import Pitch
 from backend.app.models.slot import Slot
@@ -268,6 +270,7 @@ async def get_schedule_grid_image(
 async def get_match_pass_image(
     booking_ref_or_id: Optional[str] = None,
     booking_ref: Optional[str] = Query(None),
+    sig: Optional[str] = Query(None, description="HMAC-SHA256 signature for booking_ref"),
     venue_name: Optional[str] = Query(None),
     ground: Optional[str] = Query(None),
     date_str: Optional[str] = Query(None, alias="date"),
@@ -281,9 +284,16 @@ async def get_match_pass_image(
     txn: Optional[str] = Query(None),
     session: AsyncSession = Depends(get_db),
 ):
-    """Generates and returns an 800x900 PNG shareable Match Pass graphic with QR verification block in < 30ms."""
-    ref_lookup = booking_ref_or_id or booking_ref or "896D40"
-    clean_ref = ref_lookup.replace("#", "")
+    """Generates and returns an 800x900 PNG shareable Match Pass graphic with QR verification block in < 30ms.
+    Protected by an HMAC-SHA256 ?sig= query signature over booking_ref and masks captain phone PII.
+    """
+    ref_lookup = booking_ref_or_id or booking_ref
+    if not ref_lookup:
+        raise HTTPException(status_code=400, detail="booking_ref is required")
+    clean_ref = ref_lookup.replace("#", "").strip()
+
+    if not verify_match_pass_signature(clean_ref, sig, settings.JWT_SECRET):
+        raise HTTPException(status_code=403, detail="Invalid or missing match-pass signature")
 
     from backend.app.api.v1.caretaker import _BOOKING_EXT_METADATA
     meta = None
@@ -300,7 +310,8 @@ async def get_match_pass_image(
     e_time = end_time or (meta.get("end_time") if meta else None) or "12:00 AM"
 
     capt_name = captain or (meta.get("customer_name") if meta else None) or "Captain Squad"
-    capt_phone = mobile or (meta.get("customer_phone") if meta else None) or "9876543210"
+    raw_phone = mobile or (meta.get("customer_phone") if meta else None) or "9876543210"
+    capt_phone = mask_phone_number(raw_phone)
 
     tot_fee = total if total is not None else (float(meta.get("total_amount", 3000.0)) if meta else 3000.0)
     paid_online = paid if paid is not None else (float(meta.get("advance_paid", 300.0)) if meta else 300.0)
@@ -327,6 +338,6 @@ async def get_match_pass_image(
         media_type="image/png",
         headers={
             "X-Render-Time-Ms": f"{elapsed_ms:.2f}",
-            "Cache-Control": "public, max-age=120",
+            "Cache-Control": "private, no-store",
         },
     )

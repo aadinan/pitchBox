@@ -73,8 +73,8 @@ async def test_meta_get_handshake_missing_mode(async_client):
 
 @pytest.mark.asyncio
 async def test_meta_post_valid_signature_development(async_client, monkeypatch):
-    """POST /api/v1/whatsapp in development bypasses signature and returns immediate ACK."""
-    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+    """POST /api/v1/whatsapp in test environment bypasses signature and returns immediate ACK."""
+    monkeypatch.setattr(settings, "ENVIRONMENT", "test")
     payload = {
         "object": "whatsapp_business_account",
         "entry": [
@@ -144,7 +144,7 @@ async def test_meta_post_valid_signature_production(async_client, monkeypatch):
 @pytest.mark.asyncio
 async def test_meta_post_malformed_json(async_client, monkeypatch):
     """POST /api/v1/whatsapp with malformed JSON body returns 400 Bad Request."""
-    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+    monkeypatch.setattr(settings, "ENVIRONMENT", "test")
     headers = {"Content-Type": "application/json"}
     response = await async_client.post("/api/v1/whatsapp", content=b"{not valid json...", headers=headers)
     assert response.status_code == 400

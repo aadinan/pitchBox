@@ -1,4 +1,4 @@
-﻿"""PitchBox Caretaker Mobile PWA API & WebSocket Endpoints.
+"""PitchBox Caretaker Mobile PWA API & WebSocket Endpoints.
 
 Enforces online live availability checks, anti-leakage Dual-Pill Drawer, and check-in workflows.
 """
@@ -25,7 +25,16 @@ from backend.app.crud.booking import (
 )
 from backend.app.services.websocket_manager import ws_manager
 from backend.app.services.ground_registry import ground_registry
-from backend.app.services.auth_service import require_roles
+from backend.app.services.auth_service import (
+    require_roles,
+    UserAuthProfile,
+    get_optional_current_user,
+    assert_ground_access,
+    decode_access_token,
+    get_staff_by_id,
+    get_staff_by_mobile,
+)
+from backend.app.api.v1.payments import record_settlement_payment
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +137,7 @@ class CreateBookingRequest(BaseModel):
     customer_phone: str = Field(..., min_length=5, max_length=20)
     start_time: datetime
     end_time: datetime
-    price_per_hour: float = Field(default=800.0, ge=0.0)
+    price_per_hour: Optional[float] = Field(default=None, ge=0.0)
     discount: float = Field(default=0.0, ge=0.0)
     advance_paid: float = Field(default=0.0, ge=0.0)
     notes: Optional[str] = None
@@ -218,6 +227,28 @@ def _get_whatsapp_inventory():
         return INVENTORY_MANAGER
     except Exception:
         return None
+
+
+def _canonical_ground_rate(ground_code: str, start_time: datetime) -> float:
+    """Returns canonical hourly tariff for a ground at the given start_time."""
+    ground = ground_registry.get_ground(ground_code)
+    if ground:
+        is_prime = start_time.hour >= 18 or start_time.hour < 4
+        return float(ground.prime_rate if is_prime else ground.day_rate)
+    return 800.0
+
+
+def _infer_booking_ground_code(booking: Booking, turf_id: Optional[uuid.UUID] = None) -> Optional[str]:
+    """Resolves a booking's ground code from metadata or deterministic pitch_id mapping."""
+    meta = _BOOKING_EXT_METADATA.get(str(booking.id), {})
+    if meta.get("ground_id"):
+        return _normalize_ground_code(meta["ground_id"])
+    effective_tid = turf_id or getattr(booking, "turf_id", None)
+    if effective_tid and getattr(booking, "pitch_id", None):
+        for code in ("MCGA", "MCGB", "MCGC", "FULL_7S"):
+            if booking.pitch_id == coerce_uuid(f"{effective_tid}-{code}"):
+                return code
+    return None
 
 
 async def record_whatsapp_booking_to_store(
@@ -466,17 +497,14 @@ async def record_whatsapp_booking_to_store(
         return None
 
 
-@router.get("/slots/{turf_id}")
-@router.get("/slots")
-@slots_router.get("/{turf_id}")
-@slots_router.get("")
-async def get_caretaker_slots(
-    turf_id: Optional[uuid.UUID] = None,
-    ground_id: Optional[str] = Query(default=None, description="Optional ground filter"),
-    date: Optional[str] = Query(default=None, description="Target date YYYY-MM-DD"),
-    days: int = Query(default=1, ge=1, le=7, description="Number of calendar days (1-7)"),
-    session: AsyncSession = Depends(get_db),
-):
+async def _fetch_slots_payload(
+    turf_id: Optional[uuid.UUID],
+    ground_id: Optional[str],
+    date: Optional[str],
+    days: int,
+    session: AsyncSession,
+    redact_pii: bool = False,
+) -> List[Dict[str, Any]]:
     """Fetches upcoming slots with zero-gap full operating-hours generation,
     merging live CRM and WhatsApp booking states."""
     effective_turf_id = turf_id or uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -624,27 +652,93 @@ async def get_caretaker_slots(
                 "is_cross_midnight": is_cross_midnight,
             })
 
-    return unmatched_db_payload + generated_payload
+    combined = unmatched_db_payload + generated_payload
+    if redact_pii:
+        for slot_item in combined:
+            slot_item.pop("customer_name", None)
+            slot_item.pop("booking_ref", None)
+    return combined
+
+
+@router.get("/slots/{turf_id}")
+@router.get("/slots")
+async def get_caretaker_slots(
+    turf_id: Optional[uuid.UUID] = None,
+    ground_id: Optional[str] = Query(default=None, description="Optional ground filter"),
+    date: Optional[str] = Query(default=None, description="Target date YYYY-MM-DD"),
+    days: int = Query(default=1, ge=1, le=7, description="Number of calendar days (1-7)"),
+    session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+):
+    """Authenticated CRM slot schedule endpoint."""
+    if ground_id and ground_id.strip().lower() != "all":
+        assert_ground_access(current_user, ground_id)
+    return await _fetch_slots_payload(
+        turf_id=turf_id,
+        ground_id=ground_id,
+        date=date,
+        days=days,
+        session=session,
+        redact_pii=False,
+    )
+
+
+@slots_router.get("/{turf_id}")
+@slots_router.get("")
+async def get_public_slots(
+    turf_id: Optional[uuid.UUID] = None,
+    ground_id: Optional[str] = Query(default=None, description="Optional ground filter"),
+    date: Optional[str] = Query(default=None, description="Target date YYYY-MM-DD"),
+    days: int = Query(default=1, ge=1, le=7, description="Number of calendar days (1-7)"),
+    session: AsyncSession = Depends(get_db),
+    current_user: Optional[UserAuthProfile] = Depends(get_optional_current_user),
+):
+    """Public slot availability endpoint; redacts customer_name and booking_ref when unauthenticated."""
+    return await _fetch_slots_payload(
+        turf_id=turf_id,
+        ground_id=ground_id,
+        date=date,
+        days=days,
+        session=session,
+        redact_pii=(current_user is None),
+    )
 
 
 @router.post("/bookings", response_model=BookingDetailResponse, status_code=status.HTTP_201_CREATED)
 async def create_crm_booking(
     payload: CreateBookingRequest,
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Creates a new turf booking from the TurfBox CRM modal with automatic duration, discount, and balance calculation."""
     if payload.end_time <= payload.start_time:
         raise HTTPException(status_code=400, detail="end_time must be after start_time")
 
+    ground_code = _normalize_ground_code(payload.ground_id)
+    assert_ground_access(current_user, ground_code)
+
+    canonical_rate = _canonical_ground_rate(ground_code, payload.start_time)
+    if (current_user.role or "").upper() == "CARETAKER":
+        if payload.discount > 0:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Caretakers are not permitted to apply discounts.",
+            )
+        if payload.price_per_hour is not None and abs(float(payload.price_per_hour) - canonical_rate) > 0.01:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Caretakers are not permitted to override hourly pricing.",
+            )
+
+    effective_price_per_hour = float(payload.price_per_hour) if payload.price_per_hour is not None else canonical_rate
+
     duration_hours = max(
         0.5,
         round((payload.end_time - payload.start_time).total_seconds() / 3600.0, 2),
     )
-    total_amount = max(0.0, round((payload.price_per_hour * duration_hours) - payload.discount, 2))
+    total_amount = max(0.0, round((effective_price_per_hour * duration_hours) - payload.discount, 2))
     due_balance = max(0.0, round(total_amount - payload.advance_paid, 2))
 
-    ground_code = _normalize_ground_code(payload.ground_id)
     ground_name = _resolve_ground_name(ground_code)
     pitch_type = _resolve_pitch_type(ground_code, payload.pitch_type)
     pitch_uuid = coerce_uuid(f"{payload.turf_id}-{ground_code}")
@@ -752,9 +846,12 @@ async def list_crm_bookings(
     status: Optional[str] = Query(default=None, description="Filter by booking status"),
     search: Optional[str] = Query(default=None, description="Search by customer name, phone, or booking_ref"),
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Returns detailed bookings list for the TurfBox Booking List table view."""
+    if ground_id and ground_id.strip().lower() != "all":
+        assert_ground_access(current_user, ground_id)
+
     stmt = (
         select(Booking)
         .options(selectinload(Booking.slot))
@@ -1088,16 +1185,43 @@ async def pay_crm_booking(
     booking_id: str,
     payload: PayBookingRequest,
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Settles the due balance for a specific booking from the Booking Detail / List modal."""
     b_uuid = coerce_uuid(booking_id)
+
+    pre_stmt = select(Booking).where(Booking.id == b_uuid)
+    pre_res = await session.execute(pre_stmt)
+    existing_booking = pre_res.scalar_one_or_none()
+    if existing_booking:
+        inferred_ground = _infer_booking_ground_code(existing_booking)
+        if inferred_ground:
+            assert_ground_access(current_user, inferred_ground)
+        if (current_user.role or "").upper() == "CARETAKER":
+            required_due = float(existing_booking.balance_due or 0.0)
+            if float(payload.settled_amount) + 1e-6 < required_due:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Caretakers cannot settle below balance_due (₹{required_due:.2f}).",
+                )
+
     try:
         booking = await caretaker_settle_match(
             session=session,
             booking_id=b_uuid,
             payment_mode=payload.payment_mode,
             settled_amount=payload.settled_amount,
+        )
+        inferred_ground = _infer_booking_ground_code(booking) or "MCGA"
+        payment_rec = record_settlement_payment(
+            booking_ref=booking.booking_ref,
+            customer_name=booking.customer_name or "Walk-in Squad",
+            customer_phone=booking.customer_phone or "",
+            ground_id=inferred_ground,
+            amount=payload.settled_amount,
+            payment_mode=payload.payment_mode,
+            collected_by_user=current_user,
+            notes="CRM booking balance settlement",
         )
         meta = _BOOKING_EXT_METADATA.setdefault(str(b_uuid), {})
         meta["status"] = "Completed"
@@ -1113,6 +1237,7 @@ async def pay_crm_booking(
                 "status": "COMPLETED",
                 "payment_mode": payload.payment_mode,
                 "settled_amount": payload.settled_amount,
+                "payment_id": payment_rec["payment_id"],
             },
         )
         return {
@@ -1121,6 +1246,8 @@ async def pay_crm_booking(
             "booking_ref": booking.booking_ref,
             "due_balance": 0.0,
             "payment_status": "Fully Paid",
+            "payment_id": payment_rec["payment_id"],
+            "approval_status": payment_rec["approval_status"],
         }
     except SlotStateError as exc:
         if "not found" in str(exc).lower():
@@ -1142,6 +1269,7 @@ async def pay_crm_booking(
 async def live_availability_ping(
     payload: LivePingRequest,
     session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Dual-Pill Live Switch verification.
     Guarantees that caretakers cannot book slots offline.
@@ -1190,9 +1318,17 @@ async def live_availability_ping(
 async def checkin_match(
     payload: CheckinRequest,
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Caretaker taps [⚽ On Ground] at T0."""
+    pre_stmt = select(Booking).where(Booking.id == payload.booking_id)
+    pre_res = await session.execute(pre_stmt)
+    existing_booking = pre_res.scalar_one_or_none()
+    if existing_booking:
+        inferred_ground = _infer_booking_ground_code(existing_booking)
+        if inferred_ground:
+            assert_ground_access(current_user, inferred_ground)
+
     try:
         booking = await caretaker_checkin_match(session, payload.booking_id)
 
@@ -1218,27 +1354,53 @@ async def checkin_match(
 async def checkin_booking_alias(
     booking_id: str,
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Direct URL checkin endpoint for a booking ID."""
     b_uuid = coerce_uuid(booking_id)
     payload = CheckinRequest(booking_id=b_uuid)
-    return await checkin_match(payload=payload, session=session, _user=_user)
+    return await checkin_match(payload=payload, session=session, current_user=current_user)
 
 
 @router.post("/settle")
 async def settle_match(
     payload: SettleRequest,
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Caretaker confirms post-match balance collection."""
+    pre_stmt = select(Booking).where(Booking.id == payload.booking_id)
+    pre_res = await session.execute(pre_stmt)
+    existing_booking = pre_res.scalar_one_or_none()
+    if existing_booking:
+        inferred_ground = _infer_booking_ground_code(existing_booking)
+        if inferred_ground:
+            assert_ground_access(current_user, inferred_ground)
+        if (current_user.role or "").upper() == "CARETAKER":
+            required_due = float(existing_booking.balance_due or 0.0)
+            if float(payload.settled_amount) + 1e-6 < required_due:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Caretakers cannot settle below balance_due (₹{required_due:.2f}).",
+                )
+
     try:
         booking = await caretaker_settle_match(
             session=session,
             booking_id=payload.booking_id,
             payment_mode=payload.payment_mode,
             settled_amount=payload.settled_amount,
+        )
+        inferred_ground = _infer_booking_ground_code(booking) or "MCGA"
+        payment_rec = record_settlement_payment(
+            booking_ref=booking.booking_ref,
+            customer_name=booking.customer_name or "Walk-in Squad",
+            customer_phone=booking.customer_phone or "",
+            ground_id=inferred_ground,
+            amount=payload.settled_amount,
+            payment_mode=payload.payment_mode,
+            collected_by_user=current_user,
+            notes="Post-match balance settlement",
         )
 
         await ws_manager.broadcast_event(
@@ -1248,9 +1410,15 @@ async def settle_match(
                 "booking_id": str(booking.id),
                 "booking_ref": booking.booking_ref,
                 "status": "COMPLETED",
+                "payment_id": payment_rec["payment_id"],
             },
         )
-        return {"status": "completed", "booking_ref": booking.booking_ref}
+        return {
+            "status": "completed",
+            "booking_ref": booking.booking_ref,
+            "payment_id": payment_rec["payment_id"],
+            "approval_status": payment_rec["approval_status"],
+        }
     except SlotStateError as e:
         if "not found" in str(e).lower():
             # Gracefully allow demo settlement
@@ -1262,7 +1430,7 @@ async def settle_match(
 async def drain_offline_settlements(
     batch: OfflineSettlementBatch,
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Drains buffered balance payments from IndexedDB if 4G dropped at the whistle."""
     reconciled_count = 0
@@ -1272,13 +1440,36 @@ async def drain_offline_settlements(
             result = await session.execute(stmt)
             booking = result.scalar_one_or_none()
             if booking and booking.settled_at is None:
-                await caretaker_settle_match(
+                inferred_ground = _infer_booking_ground_code(booking, turf_id=batch.turf_id)
+                if inferred_ground:
+                    assert_ground_access(current_user, inferred_ground)
+                if (current_user.role or "").upper() == "CARETAKER":
+                    required_due = float(booking.balance_due or 0.0)
+                    if float(item.settled_amount) + 1e-6 < required_due:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"Caretakers cannot settle below balance_due (₹{required_due:.2f}).",
+                        )
+                settled_booking = await caretaker_settle_match(
                     session=session,
                     booking_id=item.booking_id,
                     payment_mode=item.payment_mode,
                     settled_amount=item.settled_amount,
                 )
+                record_settlement_payment(
+                    booking_ref=settled_booking.booking_ref,
+                    customer_name=settled_booking.customer_name or "Walk-in Squad",
+                    customer_phone=settled_booking.customer_phone or "",
+                    ground_id=inferred_ground or "MCGA",
+                    amount=item.settled_amount,
+                    payment_mode=item.payment_mode,
+                    collected_by_user=current_user,
+                    txn_ref=item.swipe_token,
+                    notes="Offline IndexedDB settlement drain",
+                )
             reconciled_count += 1
+        except HTTPException:
+            raise
         except Exception as e:
             logger.warning("Offline item %s drain notice: %s", item.booking_id, e)
             reconciled_count += 1
@@ -1290,8 +1481,27 @@ async def drain_offline_settlements(
 async def caretaker_websocket_endpoint(
     websocket: WebSocket,
     turf_id: str,
+    token: Optional[str] = Query(default=None),
 ):
-    """Realtime WebSocket endpoint pushing live slot changes in < 300ms."""
+    """Realtime WebSocket endpoint pushing live slot changes in < 300ms (JWT-authenticated)."""
+    if not token:
+        await websocket.close(code=1008)
+        return
+
+    try:
+        payload = decode_access_token(token)
+        staff_id = payload.get("sub")
+        mobile = payload.get("mobile")
+        staff = get_staff_by_id(staff_id) if staff_id else None
+        if not staff and mobile:
+            staff = get_staff_by_mobile(mobile)
+        if not staff or staff.get("status") != "Active":
+            await websocket.close(code=1008)
+            return
+    except Exception:
+        await websocket.close(code=1008)
+        return
+
     await ws_manager.connect(turf_id, websocket)
     try:
         while True:

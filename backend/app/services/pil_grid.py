@@ -550,9 +550,11 @@ class PILScheduleGridRenderer:
         draw.text((220, cur_y), f"{start_time} - {end_time}", fill=(15, 118, 110), font=font_value_bold)
         cur_y += 32
 
-        # Captain & Mobile
+        # Captain & Mobile (masked to protect PII)
+        from backend.app.core.security import mask_phone_number
+        masked_phone = mask_phone_number(captain_phone)
         draw.text((44, cur_y), "CAPTAIN / TEAM:", fill=COLOR_SUBTEXT, font=font_label)
-        draw.text((220, cur_y), f"{clean_capt}  ({captain_phone})", fill=COLOR_TEXT, font=font_value)
+        draw.text((220, cur_y), f"{clean_capt}  ({masked_phone})", fill=COLOR_TEXT, font=font_value)
         cur_y += 42
 
         # Section: Financial & Settlement Breakdown

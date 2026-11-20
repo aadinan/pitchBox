@@ -19,6 +19,13 @@ from backend.app.models.pitch import Pitch
 TEST_DATABASE_URL = "sqlite+aiosqlite://"
 
 
+@pytest.fixture(autouse=True)
+def _force_test_environment(monkeypatch):
+    """Runs backend test suite under ENVIRONMENT='test' so non-test envs enforce HMAC strictly."""
+    from backend.app.core.config import settings
+    monkeypatch.setattr(settings, "ENVIRONMENT", "test")
+
+
 @pytest_asyncio.fixture(scope="function")
 async def engine() -> AsyncEngine:
     """Yields a fresh AsyncEngine per test function, ensuring event loop isolation."""

@@ -27,11 +27,30 @@ from backend.app.crud.booking import (
 )
 from backend.app.services.websocket_manager import ws_manager
 from backend.app.services.upi_qr import build_upi_payload, generate_upi_qr_png
-from backend.app.services.auth_service import require_roles
+from backend.app.services.auth_service import (
+    require_roles,
+    assert_ground_access,
+    UserAuthProfile,
+)
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/payments", tags=["Payments"])
+# Protected Owner/Manager financial router (router-wide RBAC)
+router = APIRouter(
+    prefix="/payments",
+    tags=["Payments"],
+    dependencies=[Depends(require_roles("OWNER", "MANAGER"))],
+)
+
+# Public webhook router (authenticated exclusively via HMAC-SHA256 gateway signature)
+public_router = APIRouter(prefix="/payments", tags=["Payments"])
+
+# Staff router allowing Caretakers, Managers, and Owners to log counter collections
+staff_router = APIRouter(
+    prefix="/payments",
+    tags=["Payments"],
+    dependencies=[Depends(require_roles("OWNER", "MANAGER", "CARETAKER"))],
+)
 
 # ============================================================================
 # IN-MEMORY OPERATIONAL STORE FOR PAYMENTS & DAILY REGISTER RECONCILIATION
@@ -176,13 +195,47 @@ class OfflinePaymentCreateRequest(BaseModel):
     booking_ref: str = Field(..., min_length=2)
     customer_name: str = Field(..., min_length=2)
     customer_phone: str = Field(default="+919800000000")
-    ground_id: Literal["MCGA", "MCGB", "MCGC"] = "MCGA"
+    ground_id: Literal["MCGA", "MCGB", "MCGC", "FULL_7S"] = "MCGA"
     amount: float = Field(..., gt=0)
     payment_mode: Literal["CASH", "UPI_SOUNDBOX", "UPI_ADVANCE"] = "CASH"
     payment_category: Literal["ADVANCE", "BALANCE", "FULL", "WALK_IN"] = "BALANCE"
-    collected_by: str = Field(default="Ramesh (Caretaker)")
+    collected_by: Optional[str] = Field(default=None)
     txn_ref: Optional[str] = None
     notes: Optional[str] = ""
+
+
+def record_settlement_payment(
+    booking_ref: str,
+    customer_name: str,
+    customer_phone: str,
+    ground_id: str,
+    amount: float,
+    payment_mode: str,
+    collected_by_user: UserAuthProfile,
+    txn_ref: Optional[str] = None,
+    notes: str = "Match balance settlement",
+) -> Dict[str, Any]:
+    """Records a PENDING_APPROVAL payment entry attributed to the authenticated staff member."""
+    now = datetime.now(timezone.utc)
+    record: Dict[str, Any] = {
+        "payment_id": f"PAY-{900 + len(_PAYMENT_RECORDS_STORE) + 1}",
+        "booking_ref": (booking_ref or "").strip().upper(),
+        "customer_name": (customer_name or "Walk-in Squad").strip(),
+        "customer_phone": (customer_phone or "").strip(),
+        "ground_id": (ground_id or "MCGA").strip().upper(),
+        "amount": float(amount),
+        "payment_mode": payment_mode,
+        "payment_category": "BALANCE",
+        "collected_by": collected_by_user.name,
+        "recorded_by_id": collected_by_user.id,
+        "approval_status": "PENDING_APPROVAL",
+        "txn_ref": txn_ref or f"STL-{int(now.timestamp())}-{uuid.uuid4().hex[:4].upper()}",
+        "notes": notes,
+        "date": now.strftime("%Y-%m-%d"),
+        "created_at": now.isoformat(),
+    }
+    _PAYMENT_RECORDS_STORE.insert(0, record)
+    return record
 
 
 class PaymentApprovalUpdateRequest(BaseModel):
@@ -249,7 +302,7 @@ async def create_payment_order(
     )
 
 
-@router.post("/webhook")
+@public_router.post("/webhook")
 async def payment_gateway_webhook(
     request: Request,
     x_razorpay_signature: Optional[str] = Header(None, alias="X-Razorpay-Signature"),
@@ -270,14 +323,18 @@ async def payment_gateway_webhook(
     )
     secret = settings.PAYMENT_GATEWAY_WEBHOOK_SECRET or settings.PAYMENT_WEBHOOK_SECRET
 
-    # Validate HMAC signature if provided or in production environment
-    if signature:
+    # Enforce HMAC signature unconditionally unless ENVIRONMENT == "test"
+    if (settings.ENVIRONMENT or "").strip().lower() != "test":
+        if not signature:
+            logger.warning("Missing payment gateway signature header.")
+            raise HTTPException(status_code=403, detail="Missing signature")
         if not verify_payment_signature(raw_body, signature, secret):
             logger.warning("Invalid payment gateway signature received.")
             raise HTTPException(status_code=403, detail="Invalid signature")
-    elif settings.ENVIRONMENT == "production":
-        logger.warning("Missing signature header in production environment.")
-        raise HTTPException(status_code=403, detail="Missing signature")
+    elif signature:
+        if not verify_payment_signature(raw_body, signature, secret):
+            logger.warning("Invalid payment gateway signature received.")
+            raise HTTPException(status_code=403, detail="Invalid signature")
 
     try:
         data = await request.json()
@@ -437,12 +494,13 @@ async def list_payment_records(
     }
 
 
-@router.post("/offline", status_code=status.HTTP_201_CREATED)
+@staff_router.post("/offline", status_code=status.HTTP_201_CREATED)
 async def create_offline_payment(
     payload: OfflinePaymentCreateRequest,
-    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Logs a counter/walk-in payment (`payment_add.php`) and places it in the approval queue."""
+    assert_ground_access(current_user, payload.ground_id)
     now = datetime.now(timezone.utc)
     new_record: Dict[str, Any] = {
         "payment_id": f"PAY-{900 + len(_PAYMENT_RECORDS_STORE) + 1}",
@@ -453,7 +511,8 @@ async def create_offline_payment(
         "amount": float(payload.amount),
         "payment_mode": payload.payment_mode,
         "payment_category": payload.payment_category,
-        "collected_by": payload.collected_by,
+        "collected_by": current_user.name,
+        "recorded_by_id": current_user.id,
         "approval_status": "PENDING_APPROVAL",
         "txn_ref": payload.txn_ref or f"OFF-{int(now.timestamp())}",
         "notes": payload.notes or "Logged at counter",
@@ -468,11 +527,21 @@ async def create_offline_payment(
 async def update_payment_approval(
     payment_id: str,
     payload: PaymentApprovalUpdateRequest,
-    _user = Depends(require_roles("OWNER", "MANAGER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
-    """1-click Approve or Reject action for `payments.php`."""
+    """1-click Approve or Reject action for `payments.php` with maker-checker self-approval guard."""
+    user_role = current_user.role.upper().replace(" ", "_")
     for record in _PAYMENT_RECORDS_STORE:
         if record["payment_id"] == payment_id:
+            if (
+                user_role == "MANAGER"
+                and record.get("recorded_by_id")
+                and record.get("recorded_by_id") == current_user.id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Maker-checker violation: Managers cannot self-approve payment records they created.",
+                )
             record["approval_status"] = payload.approval_status
             if payload.reviewer_note:
                 record["notes"] = f"{record.get('notes', '')} | {payload.reviewer_note}".strip(" |")
@@ -484,28 +553,28 @@ async def update_payment_approval(
 async def approve_payment_alias(
     payment_id: str,
     payload: Optional[dict] = None,
-    _user = Depends(require_roles("OWNER", "MANAGER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Direct URL approve endpoint for payments."""
     req = PaymentApprovalUpdateRequest(
         approval_status="APPROVED",
         reviewer_note=payload.get("notes") if payload else "Approved by manager",
     )
-    return await update_payment_approval(payment_id=payment_id, payload=req, _user=_user)
+    return await update_payment_approval(payment_id=payment_id, payload=req, current_user=current_user)
 
 
 @router.post("/payments/{payment_id}/reject")
 async def reject_payment_alias(
     payment_id: str,
     payload: Optional[dict] = None,
-    _user = Depends(require_roles("OWNER", "MANAGER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Direct URL reject endpoint for payments."""
     req = PaymentApprovalUpdateRequest(
         approval_status="REJECTED",
         reviewer_note=payload.get("notes") if payload else "Rejected by manager",
     )
-    return await update_payment_approval(payment_id=payment_id, payload=req, _user=_user)
+    return await update_payment_approval(payment_id=payment_id, payload=req, current_user=current_user)
 
 
 @router.get("/daily-register")

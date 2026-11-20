@@ -4,9 +4,25 @@ Manages application settings loaded from environment variables and .env files,
 enforcing type safety and default connection parameters for PostgreSQL 16
 over local Unix domain socket with test overrides.
 """
-from typing import Optional
-from pydantic import Field, AliasChoices
+from typing import List, Optional, Any
+from pydantic import Field, AliasChoices, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+_DEFAULT_JWT_SECRETS = {
+    "",
+    "pitchbox_super_secret_jwt_key_at_least_32_bytes_long_123456",
+    "dev_insecure_secret_key_pitchbox",
+    "changeme",
+    "secret",
+}
+
+_DEFAULT_PAYMENT_SECRETS = {
+    "",
+    "test_payment_secret_123",
+    "changeme",
+    "secret",
+}
 
 
 class Settings(BaseSettings):
@@ -20,6 +36,15 @@ class Settings(BaseSettings):
     PORT: int = Field(default=8000, description="Service listening port")
     HOST: str = Field(default="0.0.0.0", description="Service bind interface")
     BASE_URL: str = Field(default="http://localhost:8000", description="Base application URL")
+    CORS_ORIGINS: List[str] = Field(
+        default=[
+            "http://localhost:3000",
+            "http://localhost:5173",
+            "http://127.0.0.1:3000",
+            "http://127.0.0.1:5173",
+        ],
+        description="Explicit list of allowed CORS origins",
+    )
     SECRET_KEY: str = Field(
         default="dev_insecure_secret_key_pitchbox",
         description="Application secret key",
@@ -137,6 +162,51 @@ class Settings(BaseSettings):
     # Offsite Backups
     R2_BUCKET_NAME: str = Field(default="pitchbox-backups", description="Cloudflare R2 backup bucket name")
     R2_ENDPOINT_URL: Optional[str] = Field(default=None, description="Cloudflare R2 S3 API endpoint URL")
+
+    @field_validator("CORS_ORIGINS", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, v: Any) -> List[str]:
+        if isinstance(v, str):
+            raw = v.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                import json
+                parsed = json.loads(raw)
+                return [str(o).strip() for o in parsed if str(o).strip()]
+            return [o.strip() for o in raw.split(",") if o.strip()]
+        if isinstance(v, list):
+            return [str(o).strip() for o in v if str(o).strip()]
+        return v
+
+    @model_validator(mode="after")
+    def validate_production_secrets(self) -> "Settings":
+        """Rejects default, weak, or empty cryptographic secrets outside development/test."""
+        env = (self.ENVIRONMENT or "").strip().lower()
+        if env not in ("development", "test"):
+            jwt_val = (self.JWT_SECRET or "").strip()
+            if jwt_val in _DEFAULT_JWT_SECRETS or len(jwt_val) < 32:
+                raise ValueError(
+                    "JWT_SECRET must be set to a strong non-default value (>= 32 chars) in non-development environments."
+                )
+
+            pay_val = (self.PAYMENT_GATEWAY_WEBHOOK_SECRET or "").strip()
+            if pay_val in _DEFAULT_PAYMENT_SECRETS or len(pay_val) < 16:
+                raise ValueError(
+                    "PAYMENT_GATEWAY_WEBHOOK_SECRET must be set to a strong non-default value (>= 16 chars) in non-development environments."
+                )
+
+            meta_val = (self.META_APP_SECRET or "").strip()
+            if not meta_val:
+                raise ValueError(
+                    "META_APP_SECRET must be configured in non-development environments."
+                )
+
+            if "*" in self.CORS_ORIGINS:
+                raise ValueError(
+                    "CORS_ORIGINS cannot contain wildcard '*' when allow_credentials=True in non-development environments."
+                )
+        return self
 
     model_config = SettingsConfigDict(
         env_file=".env",

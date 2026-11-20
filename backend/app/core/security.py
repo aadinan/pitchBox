@@ -73,3 +73,44 @@ def verify_payment_signature(
 
 # Alias for backward-compatibility if referenced
 verify_payment_gateway_signature = verify_payment_signature
+
+
+def generate_match_pass_signature(booking_ref: str, secret: str) -> str:
+    """Generates a deterministic HMAC-SHA256 signature for a match-pass URL."""
+    clean_ref = (booking_ref or "").strip().lstrip("#").upper()
+    return hmac.new(
+        key=secret.encode("utf-8"),
+        msg=f"match-pass:{clean_ref}".encode("utf-8"),
+        digestmod=hashlib.sha256,
+    ).hexdigest()
+
+
+def verify_match_pass_signature(
+    booking_ref: str,
+    signature: Optional[str],
+    secret: str,
+) -> bool:
+    """Validates a match-pass URL ?sig= query parameter using constant-time comparison."""
+    if not booking_ref or not signature or not secret:
+        return False
+    expected = generate_match_pass_signature(booking_ref, secret)
+    return hmac.compare_digest(signature.strip().lower(), expected.lower())
+
+
+def mask_phone_number(phone: Optional[str]) -> str:
+    """Masks a phone number leaving only the last 4 digits visible (e.g. '+91 ******3210')."""
+    if not phone:
+        return "+91 ******0000"
+    digits = "".join(c for c in str(phone) if c.isdigit())
+    if len(digits) < 4:
+        return "******"
+    last4 = digits[-4:]
+    if len(digits) == 12 and digits.startswith("91"):
+        return f"+91 ******{last4}"
+    if len(digits) == 10:
+        return f"+91 ******{last4}"
+    if len(digits) > 10:
+        cc = digits[:-10]
+        return f"+{cc} ******{last4}"
+    return f"******{last4}"
+

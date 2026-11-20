@@ -1,4 +1,4 @@
-﻿"""PitchBox WhatsApp Cloud API Webhook & Omni-Step Fast-Forward Router.
+"""PitchBox WhatsApp Cloud API Webhook & Omni-Step Fast-Forward Router.
 
 Supports both:
 1. 6-Step Guided Interactive Funnel (Ground -> Date -> Day-Part -> Slot -> 5-Min Hold Preview -> Match Ticket)
@@ -20,7 +20,7 @@ from sqlalchemy import select, and_
 
 from backend.app.core.config import settings
 from backend.app.core.database import async_session_factory
-from backend.app.core.security import verify_meta_signature
+from backend.app.core.security import verify_meta_signature, generate_match_pass_signature
 from backend.app.models.slot import Slot
 from backend.app.services.jev_triage import JevTriageEngine, IntentEnum, Intent
 from backend.app.services.whatsapp_client import WhatsAppClient
@@ -381,7 +381,8 @@ class OmniStepBookingEngine:
             # Dispatch official shareable Match Pass graphic if base_url is available
             if base_url and session.booking_ref:
                 clean_bref = session.booking_ref.replace("#", "")
-                pass_img_url = f"{base_url}/api/v1/schedule/match-pass/{clean_bref}"
+                sig = generate_match_pass_signature(clean_bref, settings.JWT_SECRET)
+                pass_img_url = f"{base_url}/api/v1/schedule/match-pass/{clean_bref}?sig={sig}"
                 try:
                     await client.send_image_message(
                         sender,
@@ -821,13 +822,6 @@ async def dispatch_whatsapp_event(
     base_url: Optional[str] = None,
 ) -> None:
     """Background task processing inbound WhatsApp events."""
-    try:
-        import json
-        with open("last_webhook.json", "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2)
-    except Exception:
-        pass
-
     entries = payload.get("entry", [])
     if not isinstance(entries, list):
         return
@@ -877,7 +871,7 @@ async def receive_whatsapp_event(
     """Inbound WhatsApp Event — < 20ms ACK SLA."""
     raw_body = await request.body()
 
-    if settings.ENVIRONMENT == "production":
+    if (settings.ENVIRONMENT or "").strip().lower() != "test":
         if not verify_meta_signature(raw_body, x_hub_signature_256, settings.META_APP_SECRET):
             raise HTTPException(status_code=403, detail="Invalid signature")
 
@@ -888,9 +882,7 @@ async def receive_whatsapp_event(
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
-    forwarded_proto = request.headers.get("x-forwarded-proto", "https")
-    forwarded_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
-    base_url = f"{forwarded_proto}://{forwarded_host}" if forwarded_host else str(request.base_url).rstrip("/")
+    base_url = settings.BASE_URL.rstrip("/")
 
     background_tasks.add_task(dispatch_whatsapp_event, payload, base_url=base_url)
     return {"status": "ok", "ack": True}

@@ -28,7 +28,7 @@ ProtectControlGroups=true
 ProtectKernelModules=true
 ProtectKernelTunables=true
 RestrictSUIDSGID=true
-ReadWritePaths=/opt/pitchbox/backups /var/run/postgresql
+ReadWritePaths=/opt/pitchbox/backups /opt/pitchbox/data /var/run/postgresql
 
 [Install]
 WantedBy=multi-user.target

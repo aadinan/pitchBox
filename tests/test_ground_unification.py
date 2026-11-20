@@ -17,9 +17,42 @@ from backend.app.services.ground_registry import ground_registry
 from backend.app.services.whatsapp_deck import WhatsAppDeckBuilder, GROUND_CATALOG
 
 
+import pytest_asyncio
+
+
+@pytest_asyncio.fixture
+async def _sqlite_get_db():
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.pool import StaticPool
+    from backend.app.models.base import Base
+    from backend.app.core.database import get_db
+
+    test_engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        echo=False,
+    )
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_maker = async_sessionmaker(bind=test_engine, expire_on_commit=False, class_=AsyncSession)
+
+    async def _override_get_db():
+        async with session_maker() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        await test_engine.dispose()
+
+
 @pytest.mark.asyncio
-async def test_admin_ground_management_syncs_whatsapp_and_slots():
+async def test_admin_ground_management_syncs_whatsapp_and_slots(_sqlite_get_db):
     from backend.app.services.auth_service import create_access_token
+
     token = create_access_token({
         "sub": "usr-owner-001",
         "mobile": "9999999999",

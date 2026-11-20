@@ -16,6 +16,13 @@ test_session_factory = async_sessionmaker(
 )
 
 
+@pytest.fixture(autouse=True)
+def _force_test_environment(monkeypatch):
+    """Runs test suite under ENVIRONMENT='test'."""
+    from backend.app.core.config import settings as backend_settings
+    monkeypatch.setattr(backend_settings, "ENVIRONMENT", "test")
+
+
 @pytest_asyncio.fixture(scope="function")
 async def db_session():
     """Yields a fresh in-memory database session for each test function."""

@@ -89,7 +89,8 @@ async def test_log_expense_success(test_app: FastAPI, tmp_path: Path):
     assert data["amount"] == 4250.50
     assert data["description"] == "May floodlight electricity bill"
     assert data["expense_date"] == "2025-05-15"
-    assert data["recorded_by"] == "Vikram (Owner)"
+    assert data["recorded_by"] == "Arjun Nair (Owner)"
+    assert data["recorded_by_id"] == "usr-owner-001"
 
     saved_file = tmp_path / f"expenses_{turf_id}.json"
     assert saved_file.exists()

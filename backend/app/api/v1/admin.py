@@ -1,4 +1,4 @@
-﻿"""PitchBox Admin, Manager & Owner Operations API Endpoints.
+"""PitchBox Admin, Manager & Owner Operations API Endpoints.
 
 Provides financial ledger aggregation, ₹2,999/month platform fee cap tracking,
 caretaker shift handover variance auditing, atomic cash handover requests,
@@ -32,11 +32,22 @@ from backend.app.services.auth_service import (
     upsert_staff_user,
     delete_staff_user,
     StaffUserPublic,
+    StaffUserUpsertRequest,
+    UserAuthProfile,
 )
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/admin", tags=["Admin Operations"])
+router = APIRouter(
+    prefix="/admin",
+    tags=["Admin Operations"],
+    dependencies=[Depends(require_roles("OWNER", "MANAGER"))],
+)
+staff_router = APIRouter(
+    prefix="/admin",
+    tags=["Admin Operations"],
+    dependencies=[Depends(require_roles("OWNER", "MANAGER", "CARETAKER"))],
+)
 
 MONTHLY_PLATFORM_FEE_CAP = 2999.00
 PLATFORM_FEE_PER_HOUR = 20.00
@@ -115,7 +126,7 @@ class StaffHoldingItem(BaseModel):
 
 class HandoverRequestCreate(BaseModel):
     turf_id: uuid.UUID
-    from_staff: str = Field(..., min_length=1, max_length=100)
+    from_staff: Optional[str] = Field(default=None, max_length=100)
     to_recipient: str = Field(..., min_length=1, max_length=100)
     amount: float = Field(..., gt=0.0)
     notes: Optional[str] = Field(default="", max_length=500)
@@ -206,7 +217,7 @@ class ExpenseCreate(BaseModel):
     amount: float = Field(..., gt=0)
     description: str = Field(default="", max_length=500)
     expense_date: date
-    recorded_by: str = Field(..., max_length=100)
+    recorded_by: Optional[str] = Field(default=None, max_length=100)
     payment_mode: Literal["CASH", "ONLINE"] = Field(default="CASH")
     approval_status: Literal["APPROVED", "PENDING", "REJECTED"] = Field(default="APPROVED")
 
@@ -225,6 +236,7 @@ class ExpenseResponse(BaseModel):
     description: str
     expense_date: str
     recorded_by: str
+    recorded_by_id: Optional[str] = None
     payment_mode: str = "CASH"
     approval_status: str = "APPROVED"
     created_at: str
@@ -323,6 +335,7 @@ def _normalize_expense_item(item: dict, turf_id: uuid.UUID) -> dict:
         "description": item.get("description", ""),
         "expense_date": item.get("expense_date", date.today().isoformat()),
         "recorded_by": item.get("recorded_by", "Caretaker"),
+        "recorded_by_id": item.get("recorded_by_id"),
         "payment_mode": item.get("payment_mode", "CASH"),
         "approval_status": item.get("approval_status", "APPROVED"),
         "created_at": item.get("created_at", datetime.now(timezone.utc).isoformat()),
@@ -705,26 +718,28 @@ async def get_cash_handover_overview(
     )
 
 
-@router.post("/cash-handovers", response_model=CashHandoverOverviewResponse, status_code=status.HTTP_201_CREATED)
+@staff_router.post("/cash-handovers", response_model=CashHandoverOverviewResponse, status_code=status.HTTP_201_CREATED)
 async def create_cash_handover_request(
     payload: HandoverRequestCreate,
-    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
-    """Creates a new cash handover request from a caretaker/staff member to an owner/partner."""
+    """Creates a new cash handover request attributed strictly to the authenticated staff member."""
     holdings = _read_staff_holdings(payload.turf_id)
     handovers = _read_handovers(payload.turf_id)
 
+    derived_from_staff = current_user.name
+
     staff_found = False
     for s in holdings:
-        if s["staff_name"].lower() == payload.from_staff.lower():
+        if s["staff_name"].lower() == derived_from_staff.lower():
             staff_found = True
             s["pending_handover"] = round(float(s.get("pending_handover", 0.0)) + payload.amount, 2)
             break
 
     if not staff_found:
         holdings.append({
-            "staff_name": payload.from_staff,
-            "role": "Caretaker",
+            "staff_name": derived_from_staff,
+            "role": current_user.role.title(),
             "cash_in_hand": round(payload.amount, 2),
             "pending_handover": round(payload.amount, 2),
         })
@@ -732,7 +747,8 @@ async def create_cash_handover_request(
     new_record = {
         "handover_id": f"HND_{uuid.uuid4().hex[:6].upper()}",
         "turf_id": str(payload.turf_id),
-        "from_staff": payload.from_staff,
+        "from_staff": derived_from_staff,
+        "from_staff_id": current_user.id,
         "to_recipient": payload.to_recipient,
         "amount": round(float(payload.amount), 2),
         "notes": payload.notes or "",
@@ -753,7 +769,7 @@ async def create_cash_handover_request(
 async def act_on_cash_handover(
     handover_id: str,
     payload: HandoverActionRequest,
-    _user = Depends(require_roles("OWNER")),
+    _user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
     """Atomically approves or rejects a pending cash handover and updates staff/owner holding balances."""
     holdings = _read_staff_holdings(payload.turf_id)
@@ -806,7 +822,7 @@ async def act_on_cash_handover(
                 break
 
     target["acted_at"] = datetime.now(timezone.utc).isoformat()
-    target["acted_by"] = payload.acted_by
+    target["acted_by"] = _user.name if isinstance(_user, UserAuthProfile) else payload.acted_by
 
     _write_staff_holdings(payload.turf_id, holdings)
     _write_handovers(payload.turf_id, handovers)
@@ -954,12 +970,22 @@ async def trigger_flash_fill(
     session: AsyncSession = Depends(get_db),
 ):
     """Applies a dead-hour or last-minute discount rate to an open/forfeited slot and broadcasts alert."""
-    stmt = select(Slot).where(Slot.id == payload.slot_id, Slot.turf_id == payload.turf_id)
+    stmt = (
+        select(Slot)
+        .where(Slot.id == payload.slot_id, Slot.turf_id == payload.turf_id)
+        .with_for_update()
+    )
     result = await session.execute(stmt)
     slot = result.scalar_one_or_none()
 
     if not slot:
         raise HTTPException(status_code=404, detail="Slot not found for given turf")
+
+    if slot.status not in ("AVAILABLE", "FORFEITED"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Flash-Fill can only target AVAILABLE or FORFEITED slots (current state: {slot.status})",
+        )
 
     previous_price = float(slot.price)
     slot.price = Decimal(str(payload.discount_rate))
@@ -996,12 +1022,15 @@ async def trigger_flash_fill(
 @router.post("/expenses", response_model=ExpenseResponse, status_code=status.HTTP_201_CREATED)
 async def log_turf_expense(
     payload: ExpenseCreate,
-    _user = Depends(require_roles("OWNER", "MANAGER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
-    """Logs a turf operating expense to data/expenses_{turf_id}.json."""
+    """Logs a turf operating expense to data/expenses_{turf_id}.json with maker-checker enforcement."""
     expense_id = f"EXP_{uuid.uuid4().hex[:8].upper()}"
     created_at = datetime.now(timezone.utc).isoformat()
     resolved_title = (payload.title or payload.description or payload.category).strip()
+
+    is_owner = (current_user.role or "").upper() == "OWNER"
+    enforced_approval_status = payload.approval_status if is_owner else "PENDING"
 
     record = {
         "expense_id": expense_id,
@@ -1011,9 +1040,10 @@ async def log_turf_expense(
         "amount": round(float(payload.amount), 2),
         "description": payload.description or resolved_title,
         "expense_date": payload.expense_date.isoformat(),
-        "recorded_by": payload.recorded_by,
+        "recorded_by": current_user.name,
+        "recorded_by_id": current_user.id,
         "payment_mode": payload.payment_mode,
-        "approval_status": payload.approval_status,
+        "approval_status": enforced_approval_status,
         "created_at": created_at,
     }
     _append_expense(payload.turf_id, record)
@@ -1025,13 +1055,22 @@ async def log_turf_expense(
 async def update_expense_approval_status(
     expense_id: str,
     payload: ExpenseStatusUpdate,
-    _user = Depends(require_roles("OWNER", "MANAGER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Updates the approval status (APPROVED / REJECTED) of an operating expense."""
     records = _read_expenses(payload.turf_id)
     updated_item = None
     for item in records:
         if item.get("expense_id") == expense_id:
+            if (
+                (current_user.role or "").upper() == "MANAGER"
+                and item.get("recorded_by_id")
+                and item.get("recorded_by_id") == current_user.id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Maker-checker violation: Managers cannot self-approve expenses they recorded.",
+                )
             item["approval_status"] = payload.approval_status
             updated_item = item
             break
@@ -1420,11 +1459,14 @@ async def list_users(
 
 @router.post("/users", response_model=StaffUserPublic, status_code=status.HTTP_201_CREATED)
 async def create_or_update_user(
-    payload: dict,
-    _user = Depends(require_roles("OWNER")),
+    payload: StaffUserUpsertRequest,
+    _user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
-    """Creates or updates a staff user account (OWNER only)."""
-    record = upsert_staff_user(payload)
+    """Creates or updates a staff user account (OWNER only) with strict schema validation."""
+    try:
+        record = upsert_staff_user(payload.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     return StaffUserPublic(
         id=record["id"],
         name=record["name"],
@@ -1510,35 +1552,35 @@ async def update_system_settings(payload: dict, _user = Depends(require_roles("O
 # Handover Endpoint Aliases
 # ==========================================
 
-@router.post("/handovers", status_code=status.HTTP_201_CREATED)
+@staff_router.post("/handovers", status_code=status.HTTP_201_CREATED)
 async def post_handover_alias(
     payload: HandoverRequestCreate,
-    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Submits a cash handover request (OWNER, MANAGER, CARETAKER)."""
-    return await create_cash_handover_request(payload)
+    return await create_cash_handover_request(payload, current_user=current_user)
 
 
 @router.post("/handovers/{handover_id}/approve")
 async def approve_handover_alias(
     handover_id: str,
     payload: Optional[dict] = None,
-    _user = Depends(require_roles("OWNER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
     """Approves a pending cash handover (OWNER only)."""
     turf_id = coerce_uuid(payload.get("turf_id")) if payload and "turf_id" in payload else uuid.UUID("11111111-2222-3333-4444-555555555555")
-    action_payload = HandoverActionRequest(turf_id=turf_id, action="APPROVE")
-    return await act_on_cash_handover(handover_id=handover_id, payload=action_payload)
+    action_payload = HandoverActionRequest(turf_id=turf_id, action="APPROVE", acted_by=current_user.name)
+    return await act_on_cash_handover(handover_id=handover_id, payload=action_payload, _user=current_user)
 
 
 @router.post("/handovers/{handover_id}/reject")
 async def reject_handover_alias(
     handover_id: str,
     payload: Optional[dict] = None,
-    _user = Depends(require_roles("OWNER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
     """Rejects a pending cash handover (OWNER only)."""
     turf_id = coerce_uuid(payload.get("turf_id")) if payload and "turf_id" in payload else uuid.UUID("11111111-2222-3333-4444-555555555555")
-    action_payload = HandoverActionRequest(turf_id=turf_id, action="REJECT")
-    return await act_on_cash_handover(handover_id=handover_id, payload=action_payload)
+    action_payload = HandoverActionRequest(turf_id=turf_id, action="REJECT", acted_by=current_user.name)
+    return await act_on_cash_handover(handover_id=handover_id, payload=action_payload, _user=current_user)
 
