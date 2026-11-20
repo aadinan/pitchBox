@@ -393,44 +393,46 @@ export const TurfBoxTopBar: React.FC<TurfBoxTopBarProps> = ({
                   </p>
                 </div>
 
-                <div>
-                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5 px-1">
-                    Switch Workspace Role
-                  </span>
-                  <div className="space-y-1">
-                    {[
-                      { role: 'admin', label: 'Admin / Owner', desc: 'Full Financials & Audit' },
-                      { role: 'manager', label: 'Arena Manager', desc: 'Schedules & WhatsApp' },
-                      { role: 'caretaker', label: 'Caretaker Desk', desc: 'POS Check-in & Soundbox' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.role}
-                        type="button"
-                        data-testid={`switch-role-${opt.role}`}
-                        onClick={() => {
-                          setCurrentRole(opt.role as any);
-                          if (opt.role === 'caretaker') onSelectTab('pos');
-                          else if (opt.role === 'manager') onSelectTab('calendar');
-                          else onSelectTab('dashboard');
-                          setIsUserMenuOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between p-2 rounded-xl text-left transition ${
-                          (currentUser?.role.toLowerCase() === opt.role || currentRole === opt.role)
-                            ? 'bg-teal-50 border border-teal-200 text-teal-900 font-extrabold'
-                            : 'hover:bg-slate-50 text-slate-700 font-bold'
-                        }`}
-                      >
-                        <div>
-                          <p className="text-xs">{opt.label}</p>
-                          <p className="text-[10px] font-normal text-slate-500">{opt.desc}</p>
-                        </div>
-                        {(currentUser?.role.toLowerCase() === opt.role || currentRole === opt.role) && (
-                          <Check className="w-3.5 h-3.5 text-teal-600" />
-                        )}
-                      </button>
-                    ))}
+                {currentUser?.role?.toUpperCase() === 'OWNER' && (
+                  <div>
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5 px-1">
+                      Switch Workspace Role
+                    </span>
+                    <div className="space-y-1">
+                      {[
+                        { role: 'admin', label: 'Admin / Owner', desc: 'Full Financials & Audit' },
+                        { role: 'manager', label: 'Arena Manager', desc: 'Schedules & WhatsApp' },
+                        { role: 'caretaker', label: 'Caretaker Desk', desc: 'POS Check-in & Soundbox' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.role}
+                          type="button"
+                          data-testid={`switch-role-${opt.role}`}
+                          onClick={() => {
+                            setCurrentRole(opt.role as any);
+                            if (opt.role === 'caretaker') onSelectTab('pos');
+                            else if (opt.role === 'manager') onSelectTab('calendar');
+                            else onSelectTab('dashboard');
+                            setIsUserMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between p-2 rounded-xl text-left transition ${
+                            (currentUser?.role.toLowerCase() === opt.role || currentRole === opt.role)
+                              ? 'bg-teal-50 border border-teal-200 text-teal-900 font-extrabold'
+                              : 'hover:bg-slate-50 text-slate-700 font-bold'
+                          }`}
+                        >
+                          <div>
+                            <p className="text-xs">{opt.label}</p>
+                            <p className="text-[10px] font-normal text-slate-500">{opt.desc}</p>
+                          </div>
+                          {(currentUser?.role.toLowerCase() === opt.role || currentRole === opt.role) && (
+                            <Check className="w-3.5 h-3.5 text-teal-600" />
+                          )}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 <div className="pt-2 border-t border-slate-100 space-y-1">
                   <button

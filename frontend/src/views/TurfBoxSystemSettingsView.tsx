@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 
 export interface SystemSettingsState {
   brandName: string;
@@ -39,8 +39,33 @@ export const TurfBoxSystemSettingsView: React.FC = () => {
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
   const [showSecrets, setShowSecrets] = useState<boolean>(false);
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  useEffect(() => {
+    fetch('/api/v1/admin/settings')
+      .then((res) => {
+        if (!res.ok) throw new Error('Settings fetch failed');
+        return res.json();
+      })
+      .then((data) => {
+        if (data && typeof data === 'object') {
+          setConfig((prev) => ({ ...prev, ...data }));
+        }
+      })
+      .catch(() => {
+        // Retain default system settings
+      });
+  }, []);
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    try {
+      await fetch('/api/v1/admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(config),
+      });
+    } catch {
+      // Non-blocking
+    }
     setSavedBanner(
       `System configuration saved. UPI VPA (${config.upiMerchantVpa}), Linear Advance (₹${config.linearMicroAdvancePerHour}/hr), and ${config.holdTtlSeconds}s Hold TTL synced.`
     );

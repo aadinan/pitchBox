@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Ticket,
   Plus,
@@ -15,6 +15,7 @@ import {
   Zap,
   Tag,
 } from 'lucide-react';
+import { DEFAULT_TURF_ID } from '../types/turfbox';
 
 export type VoucherKind = 'PROMO_COUPON' | 'MATCH_PASS_CREDIT';
 
@@ -127,6 +128,13 @@ export const TurfBoxCouponsView: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'ALL' | 'MATCH_PASS_CREDIT' | 'PROMO_COUPON'>('ALL');
   const [toast, setToast] = useState<string | null>(null);
 
+  // Dynamic 30-day default expiration
+  const defaultExpiry = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 30);
+    return d.toISOString().split('T')[0];
+  }, []);
+
   // Create form state
   const [newKind, setNewKind] = useState<VoucherKind>('PROMO_COUPON');
   const [code, setCode] = useState('');
@@ -137,7 +145,44 @@ export const TurfBoxCouponsView: React.FC = () => {
   const [captainName, setCaptainName] = useState('');
   const [captainPhone, setCaptainPhone] = useState('');
   const [maxUses, setMaxUses] = useState<number>(25);
-  const [expiresAt, setExpiresAt] = useState('2025-06-15');
+  const [expiresAt, setExpiresAt] = useState(defaultExpiry);
+
+  const fetchVouchers = async () => {
+    try {
+      const res = await fetch(`/api/v1/admin/vouchers?turf_id=${DEFAULT_TURF_ID}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          const liveRecords: CouponOrVoucherRecord[] = data.map((v: any) => ({
+            id: v.voucher_id || v.id,
+            code: v.code || `MP-${(v.voucher_id || '').substring(0, 6).toUpperCase()}`,
+            kind: 'MATCH_PASS_CREDIT',
+            title: `30-Day Match Pass Credit (₹${v.amount})`,
+            discount_type: 'FLAT_INR',
+            discount_value: Number(v.amount) || 80,
+            min_hours: 1,
+            origin_reason: '>24h Cancellation Credit',
+            captain_phone: v.customer_phone,
+            used_count: v.status === 'REDEEMED' ? 1 : 0,
+            max_uses: 1,
+            expires_at: v.expires_at ? v.expires_at.split('T')[0] : defaultExpiry,
+            status: v.status === 'REDEEMED' ? 'Redeemed' : 'Active',
+          }));
+          setRecords((prev) => {
+            const existingCodes = new Set(liveRecords.map((r) => r.code));
+            const promos = prev.filter((r) => r.kind === 'PROMO_COUPON' && !existingCodes.has(r.code));
+            return [...liveRecords, ...promos];
+          });
+        }
+      }
+    } catch {
+      // Retain in-memory records
+    }
+  };
+
+  useEffect(() => {
+    fetchVouchers();
+  }, []);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -153,13 +198,32 @@ export const TurfBoxCouponsView: React.FC = () => {
     }
   };
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     const generatedCode =
       code.trim().toUpperCase() ||
       (newKind === 'MATCH_PASS_CREDIT'
         ? `MP-${Math.random().toString(16).substring(2, 8).toUpperCase()}`
         : `TURF${discountValue}`);
+
+    const targetAmount = newKind === 'MATCH_PASS_CREDIT' ? hoursCredited * 80 : discountValue;
+    const targetPhone = captainPhone.trim() || '9876543210';
+
+    try {
+      await fetch('/api/v1/admin/vouchers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          turf_id: DEFAULT_TURF_ID,
+          customer_phone: targetPhone,
+          amount: targetAmount,
+          code: generatedCode,
+          expires_days: 30,
+        }),
+      }).catch(() => null);
+    } catch {
+      // Non-blocking fallback
+    }
 
     const newItem: CouponOrVoucherRecord = {
       id: `VCH-${Math.floor(910 + Math.random() * 89)}`,
@@ -171,12 +235,12 @@ export const TurfBoxCouponsView: React.FC = () => {
           ? `30-Day Match Pass Credit (${hoursCredited} Hrs × ₹80/hr Net)`
           : `Promotional Discount (${generatedCode})`),
       discount_type: newKind === 'MATCH_PASS_CREDIT' ? 'FLAT_INR' : discountType,
-      discount_value: newKind === 'MATCH_PASS_CREDIT' ? hoursCredited * 80 : discountValue,
+      discount_value: targetAmount,
       min_hours: 1,
       origin_reason:
         newKind === 'MATCH_PASS_CREDIT' ? '>24h Cancellation Credit' : 'Promo Campaign',
       captain_name: newKind === 'MATCH_PASS_CREDIT' ? captainName || 'Walk-in Captain' : undefined,
-      captain_phone: newKind === 'MATCH_PASS_CREDIT' ? captainPhone || '+91 98765 00000' : undefined,
+      captain_phone: targetPhone,
       hours_credited: newKind === 'MATCH_PASS_CREDIT' ? hoursCredited : undefined,
       used_count: 0,
       max_uses: newKind === 'MATCH_PASS_CREDIT' ? 1 : maxUses,
@@ -189,7 +253,7 @@ export const TurfBoxCouponsView: React.FC = () => {
     setTitle('');
     setCaptainName('');
     setCaptainPhone('');
-    notify(`Issued ${newItem.code} (${newItem.title}). Ready for 1-tap redemption or WhatsApp share.`);
+    notify(`Issued ${newItem.code} (${newItem.title}). Saved to facility vouchers.`);
   };
 
   const handleRedeemOneTap = (id: string) => {

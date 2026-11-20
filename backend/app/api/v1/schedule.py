@@ -184,6 +184,7 @@ async def get_day_timeline_card_image(
     )
 
 
+@router.get("/schedule/grid-image/{turf_id}", response_class=Response)
 @router.get("/schedule/grid/{turf_id}", response_class=Response)
 @router.get("/schedule/{turf_id}", response_class=Response)
 async def get_schedule_grid_image(

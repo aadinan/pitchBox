@@ -11,7 +11,7 @@ import uuid
 import logging
 from pathlib import Path
 from typing import List, Optional, Literal, Dict, Any, Union
-from datetime import datetime, date, timezone
+from datetime import datetime, date, timezone, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, status
 from pydantic import BaseModel, Field, AliasChoices, ConfigDict
@@ -197,6 +197,14 @@ class VoucherItemResponse(BaseModel):
     expires_at: str
     created_at: Optional[str] = None
     redeemed_at: Optional[str] = None
+
+
+class CreateVoucherRequest(BaseModel):
+    turf_id: uuid.UUID
+    customer_phone: str = Field(..., min_length=1, max_length=32)
+    amount: float = Field(..., gt=0.0)
+    code: Optional[str] = Field(default=None, max_length=50)
+    expires_days: int = Field(default=30, ge=1)
 
 
 class FlashFillRequest(BaseModel):
@@ -968,6 +976,42 @@ async def list_turf_vouchers(
         )
         for v in vouchers
     ]
+
+
+@router.post("/vouchers", response_model=VoucherItemResponse, status_code=status.HTTP_201_CREATED)
+async def create_turf_voucher(
+    payload: CreateVoucherRequest,
+    session: AsyncSession = Depends(get_db),
+    _user=Depends(require_roles("OWNER", "MANAGER")),
+):
+    """Creates a new single-venue store credit voucher."""
+    now = datetime.now(timezone.utc)
+    voucher = CreditVoucher(
+        id=uuid.uuid4(),
+        turf_id=payload.turf_id,
+        customer_phone=payload.customer_phone.strip(),
+        amount=_q2(payload.amount),
+        status="ACTIVE",
+        expires_at=now + timedelta(days=payload.expires_days),
+        created_at=now,
+    )
+    if payload.code and hasattr(voucher, "code"):
+        voucher.code = payload.code.strip().upper()
+
+    session.add(voucher)
+    await session.commit()
+    await session.refresh(voucher)
+
+    return VoucherItemResponse(
+        voucher_id=str(voucher.id),
+        turf_id=str(voucher.turf_id),
+        customer_phone=voucher.customer_phone,
+        amount=float(_q2(voucher.amount)),
+        status=voucher.status,
+        expires_at=voucher.expires_at.isoformat() if voucher.expires_at else "",
+        created_at=voucher.created_at.isoformat() if getattr(voucher, "created_at", None) else None,
+        redeemed_at=voucher.redeemed_at.isoformat() if getattr(voucher, "redeemed_at", None) else None,
+    )
 
 
 @router.post("/flash-fill", response_model=FlashFillResponse)

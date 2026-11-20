@@ -38,8 +38,8 @@ const DEFAULT_PARTNERS: PartnerSplitRow[] = [
 ];
 
 export const TurfBoxPartnerProfitView: React.FC = () => {
-  const [selectedMonth, setSelectedMonth] = useState<number>(5);
-  const [selectedYear, setSelectedYear] = useState<number>(2025);
+  const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth() + 1);
+  const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear());
   const [grossRevenue, setGrossRevenue] = useState<number>(184500);
   const [totalExpenses, setTotalExpenses] = useState<number>(19630);
   const [bookedHours, setBookedHours] = useState<number>(168);
@@ -81,6 +81,23 @@ export const TurfBoxPartnerProfitView: React.FC = () => {
     grossRevenue - totalExpenses - cappedPlatformFee
   );
 
+  const months = [
+    { value: 1, label: 'January' },
+    { value: 2, label: 'February' },
+    { value: 3, label: 'March' },
+    { value: 4, label: 'April' },
+    { value: 5, label: 'May' },
+    { value: 6, label: 'June' },
+    { value: 7, label: 'July' },
+    { value: 8, label: 'August' },
+    { value: 9, label: 'September' },
+    { value: 10, label: 'October' },
+    { value: 11, label: 'November' },
+    { value: 12, label: 'December' },
+  ];
+  const currentYear = new Date().getFullYear();
+  const availableYears = [currentYear - 1, currentYear, currentYear + 1];
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 p-4 md:p-6 space-y-6">
       {/* Header */}
@@ -106,9 +123,11 @@ export const TurfBoxPartnerProfitView: React.FC = () => {
             onChange={(e) => setSelectedMonth(Number(e.target.value))}
             className="rounded-xl px-3 py-2 text-sm font-semibold bg-white border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
           >
-            <option value={4}>April</option>
-            <option value={5}>May</option>
-            <option value={6}>June</option>
+            {months.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label}
+              </option>
+            ))}
           </select>
           <select
             aria-label="Select Year"
@@ -116,8 +135,11 @@ export const TurfBoxPartnerProfitView: React.FC = () => {
             onChange={(e) => setSelectedYear(Number(e.target.value))}
             className="rounded-xl px-3 py-2 text-sm font-semibold bg-white border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
           >
-            <option value={2025}>2025</option>
-            <option value={2024}>2024</option>
+            {availableYears.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
           </select>
         </div>
       </div>

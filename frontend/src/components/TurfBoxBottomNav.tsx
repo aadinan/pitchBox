@@ -6,6 +6,7 @@ interface TurfBoxBottomNavProps {
   onSelectTab: (tab: NavigationTab) => void;
   onOpenNewBooking: () => void;
   onOpenSettleModal: () => void;
+  userRole?: string;
 }
 
 export const TurfBoxBottomNav: React.FC<TurfBoxBottomNavProps> = ({
@@ -13,7 +14,10 @@ export const TurfBoxBottomNav: React.FC<TurfBoxBottomNavProps> = ({
   onSelectTab,
   onOpenNewBooking,
   onOpenSettleModal,
+  userRole,
 }) => {
+  const isCaretaker = userRole?.toUpperCase() === 'CARETAKER';
+
   return (
     <nav
       aria-label="Mobile Bottom Navigation"
@@ -21,19 +25,35 @@ export const TurfBoxBottomNav: React.FC<TurfBoxBottomNavProps> = ({
       className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 px-2 py-1.5 shadow-lg"
     >
       <div className="grid grid-cols-5 gap-1 max-w-md mx-auto">
-        <button
-          type="button"
-          data-testid="bottom-nav-dashboard"
-          onClick={() => onSelectTab('dashboard')}
-          className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-extrabold transition ${
-            activeTab === 'dashboard'
-              ? 'text-teal-700 bg-teal-50 border border-teal-200'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <span className="text-base leading-none mb-0.5">📊</span>
-          <span>Dashboard</span>
-        </button>
+        {!isCaretaker ? (
+          <button
+            type="button"
+            data-testid="bottom-nav-dashboard"
+            onClick={() => onSelectTab('dashboard')}
+            className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-extrabold transition ${
+              activeTab === 'dashboard'
+                ? 'text-teal-700 bg-teal-50 border border-teal-200'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <span className="text-base leading-none mb-0.5">📊</span>
+            <span>Dashboard</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-testid="bottom-nav-pos"
+            onClick={() => onSelectTab('pos')}
+            className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-extrabold transition ${
+              activeTab === 'pos'
+                ? 'text-teal-700 bg-teal-50 border border-teal-200'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <span className="text-base leading-none mb-0.5">🏟️</span>
+            <span>Check-in</span>
+          </button>
+        )}
 
         <button
           type="button"

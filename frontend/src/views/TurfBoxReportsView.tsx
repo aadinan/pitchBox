@@ -89,8 +89,19 @@ const DEFAULT_STAFF_ROWS: StaffPerformanceRow[] = [
 ];
 
 export const TurfBoxReportsView: React.FC = () => {
-  const [startDate, setStartDate] = useState<string>('2025-05-01');
-  const [endDate, setEndDate] = useState<string>('2025-05-31');
+  const [startDate, setStartDate] = useState<string>(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    return `${y}-${m}-01`;
+  });
+  const [endDate, setEndDate] = useState<string>(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth() + 1;
+    const lastDay = new Date(y, m, 0).getDate();
+    return `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  });
   const [groundRows, setGroundRows] = useState<GroundAnalyticsRow[]>(DEFAULT_GROUND_ROWS);
   const [staffRows, setStaffRows] = useState<StaffPerformanceRow[]>(DEFAULT_STAFF_ROWS);
   const [exportSuccess, setExportSuccess] = useState<boolean>(false);

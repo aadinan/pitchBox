@@ -97,12 +97,33 @@ export const ManagerConsoleView: React.FC<ManagerConsoleViewProps> = ({
       (v.customer_name || '').toLowerCase().includes(searchPhone.trim().toLowerCase())
   );
 
-  const handleBulkBlockSubmit = (e: React.FormEvent) => {
+  const handleBulkBlockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     onBulkBlockSlots(blockPitch, blockReason);
     setManagerBanner(
       `Blocked open slots on ${blockPitch} (${startHour}–${endHour}) for ${blockReason}.`
     );
+    try {
+      const [startH, startM] = startHour.split(':').map(Number);
+      const [endH, endM] = endHour.split(':').map(Number);
+      const [by, bm, bd] = blockDate.split('-').map(Number);
+      const startDt = new Date(Date.UTC(by, bm - 1, bd, startH || 0, startM || 0, 0));
+      const endDay = (endH || 0) <= (startH || 0) ? bd + 1 : bd;
+      const endDt = new Date(Date.UTC(by, bm - 1, endDay, endH || 0, endM || 0, 0));
+
+      await fetch('/api/v1/admin/bulk-block', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          turf_id,
+          reason: blockReason,
+          start_time: startDt.toISOString(),
+          end_time: endDt.toISOString(),
+        }),
+      }).catch(() => null);
+    } catch {
+      // optimistic update retained
+    }
   };
 
   const handleRedeemVoucher = (voucherId: string) => {

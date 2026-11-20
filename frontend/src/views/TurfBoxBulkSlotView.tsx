@@ -17,7 +17,7 @@ import {
   Play,
   Pause,
 } from 'lucide-react';
-import { GroundTab } from '../types/turfbox';
+import { GroundTab, DEFAULT_TURF_ID } from '../types/turfbox';
 
 export type RuleType = 'PRICE_OVERRIDE' | 'SLOT_BLOCK';
 export type BlockReason = 'MAINTENANCE' | 'ACADEMY' | 'TOURNAMENT' | 'RAIN';
@@ -237,6 +237,25 @@ export const TurfBoxBulkSlotView: React.FC = () => {
       affected_slots_count: estimatedAffectedSlots,
       created_by: 'Owner (Admin)',
     };
+
+    if (ruleType === 'SLOT_BLOCK') {
+      try {
+        const startDt = new Date(`${startDate}T${startTime.length === 5 ? startTime : '06:00'}:00Z`).toISOString();
+        const endDt = new Date(`${endDate}T${endTime.length === 5 ? endTime : '23:00'}:00Z`).toISOString();
+        fetch('/api/v1/admin/bulk-block', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            turf_id: DEFAULT_TURF_ID,
+            start_time: startDt,
+            end_time: endDt,
+            reason: blockReason,
+          }),
+        }).catch(() => null);
+      } catch {
+        // Non-blocking
+      }
+    }
 
     setRules((prev) => [newRule, ...prev]);
     setTitle('');

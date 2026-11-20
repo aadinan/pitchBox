@@ -19,6 +19,7 @@ from typing import Optional, List, Dict, Any
 
 from fastapi import APIRouter, Request, BackgroundTasks, Header, Query, HTTPException
 from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
 
@@ -1050,6 +1051,35 @@ async def dispatch_whatsapp_event(
                 if not isinstance(msg, dict):
                     continue
                 await process_single_whatsapp_message(msg, metadata=metadata, base_url=base_url)
+
+
+class TriagePreviewRequest(BaseModel):
+    message: str
+    phone: Optional[str] = "+91 98765 00112"
+
+
+@router.post("/triage-preview")
+async def preview_whatsapp_triage(payload: TriagePreviewRequest):
+    """Executes sub-5ms Jev triage on raw user input and returns deterministic categorization."""
+    t0 = time.perf_counter()
+    intent, guidance = JevTriageEngine.classify_text(payload.message)
+    latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
+
+    response_map = {
+        "NEW_BOOKING": "Acquired 10-min Redis lock [SET NX EX 600] & sent ₹100/hr Razorpay UPI Advance link.",
+        "SLOT_QUERY": "Generated 7-Day Availability PNG via Pillow (<30ms) & sent to Captain on WhatsApp.",
+        "DISCOUNT_ATTEMPT": guidance or "Enforced Zero-Bargaining Guardrail: Politely declined haggling & shared off-peak ₹600/hr slots.",
+        "FAQ_RULES": "Answered instantly from Turf Knowledge Base without waking human staff.",
+        "AGENT_HANDOFF": "Flagged Turf Manager desk + paused bot for 30 mins on this thread.",
+        "UNKNOWN": "Processed unstructured intent via OmniStepParser.",
+    }
+    cat_str = intent.value if hasattr(intent, "value") else str(intent)
+    return {
+        "category": cat_str,
+        "latency_ms": latency_ms,
+        "guidance": guidance,
+        "automated_response": response_map.get(cat_str, response_map["UNKNOWN"]),
+    }
 
 
 @router.get("", response_class=PlainTextResponse)

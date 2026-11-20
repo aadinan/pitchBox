@@ -13,7 +13,7 @@ import {
   Terminal,
   Lock,
 } from 'lucide-react';
-import { GroundTab } from '../types/turfbox';
+import { GroundTab, DEFAULT_TURF_ID } from '../types/turfbox';
 
 export type JevTriageCategory =
   | 'NEW_BOOKING'
@@ -130,18 +130,7 @@ const VOICE_SAMPLES = [
   },
 ];
 
-const DAYS_HEADER = ['Thu 15', 'Fri 16', 'Sat 17', 'Sun 18', 'Mon 19', 'Tue 20', 'Wed 21'];
-const GRID_HOURS = [
-  '06:00',
-  '08:00',
-  '10:00',
-  '16:00',
-  '18:00',
-  '19:00',
-  '20:00',
-  '21:00',
-  '22:00',
-];
+
 
 export const TurfBoxWhatsAppHubView: React.FC = () => {
   const [triageLogs, setTriageLogs] = useState<TriageEventLog[]>(INITIAL_TRIAGE_LOGS);
@@ -189,11 +178,39 @@ export const TurfBoxWhatsAppHubView: React.FC = () => {
     return 'NEW_BOOKING';
   };
 
-  const handleSimulateWebhook = (e: React.FormEvent) => {
+  const handleSimulateWebhook = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!testInput.trim()) return;
+    const rawMsg = testInput.trim();
+    if (!rawMsg) return;
 
-    const category = classifyMessage(testInput);
+    try {
+      const res = await fetch('/api/v1/whatsapp/triage-preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: rawMsg }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const newLog: TriageEventLog = {
+          id: `JEV-${Math.floor(8822 + Math.random() * 100)}`,
+          timestamp: new Date().toTimeString().split(' ')[0],
+          captain_phone: '+91 98765 00112',
+          raw_message: rawMsg,
+          category: data.category as JevTriageCategory,
+          latency_ms: data.latency_ms || 2,
+          automated_response: data.automated_response,
+        };
+        setTriageLogs((prev) => [newLog, ...prev.slice(0, 6)]);
+        setTestInput('');
+        setToast(`Jev Triage classified as [${data.category}] in ${data.latency_ms || 2}ms!`);
+        setTimeout(() => setToast(null), 3500);
+        return;
+      }
+    } catch {
+      // Fallback to client-side heuristics if offline
+    }
+
+    const category = classifyMessage(rawMsg);
     const simulatedLatency = Math.floor(18 + Math.random() * 45);
 
     const responseMap: Record<JevTriageCategory, string> = {
@@ -211,7 +228,7 @@ export const TurfBoxWhatsAppHubView: React.FC = () => {
       id: `JEV-${Math.floor(8822 + Math.random() * 100)}`,
       timestamp: new Date().toTimeString().split(' ')[0],
       captain_phone: '+91 98765 00112',
-      raw_message: testInput,
+      raw_message: rawMsg,
       category,
       latency_ms: simulatedLatency,
       automated_response: responseMap[category],
@@ -561,55 +578,19 @@ export const TurfBoxWhatsAppHubView: React.FC = () => {
               </div>
             </div>
 
-            <table className="w-full bg-white border border-slate-200 rounded-xl overflow-hidden text-center">
-              <thead className="bg-slate-100 text-slate-700 font-mono text-[11px] font-bold uppercase">
-                <tr>
-                  <th className="py-2.5 px-3 text-left border-r border-slate-200">
-                    Slot ({selectedGroundPng})
-                  </th>
-                  {DAYS_HEADER.map((d) => (
-                    <th key={d} className="py-2.5 px-2 border-r border-slate-200">
-                      {d}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 font-mono text-xs">
-                {GRID_HOURS.map((hr, rIdx) => (
-                  <tr key={hr}>
-                    <td className="py-2 px-3 text-left font-bold text-slate-800 bg-slate-50 border-r border-slate-200">
-                      {hr}
-                    </td>
-                    {DAYS_HEADER.map((d, cIdx) => {
-                      const seed = (rIdx * 7 + cIdx + selectedGroundPng.charCodeAt(3)) % 9;
-                      const isBooked = seed === 0 || seed === 3 || (rIdx >= 5 && cIdx >= 2 && seed % 2 === 0);
-                      const isHeld = seed === 4 && rIdx === 6;
-
-                      return (
-                        <td
-                          key={`${hr}-${d}`}
-                          className="p-1.5 border-r border-slate-100"
-                        >
-                          {isBooked ? (
-                            <div className="py-1 px-1.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[10px]">
-                              BOOKED
-                            </div>
-                          ) : isHeld ? (
-                            <div className="py-1 px-1.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[10px]">
-                              HOLD 10m
-                            </div>
-                          ) : (
-                            <div className="py-1 px-1.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10px]">
-                              ₹{rIdx >= 4 ? '1200' : '600'}
-                            </div>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            {/* Dynamic Pillow Grid Image */}
+            <div className="relative flex items-center justify-center p-3 bg-white rounded-xl border border-slate-200">
+              <img
+                src={`/api/v1/schedule/grid-image/${DEFAULT_TURF_ID}?ground_id=${selectedGroundPng}&t=${renderLatencyMs}`}
+                alt={`7-Day Schedule Grid for ${selectedGroundPng}`}
+                data-testid="pillow-schedule-grid-img"
+                className="w-full max-h-[500px] object-contain rounded-lg shadow-sm"
+                onError={(e) => {
+                  // Fallback to static preview indicator if backend image generation is unavailable
+                  (e.target as HTMLImageElement).alt = `Dynamic Pillow Grid for ${selectedGroundPng} (Rendered natively on VPS)`;
+                }}
+              />
+            </div>
           </div>
         </div>
       </div>

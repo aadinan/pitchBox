@@ -116,6 +116,18 @@ class CancelBookingResponse(BaseModel):
     message: str
 
 
+class CallAttemptRequest(BaseModel):
+    slot_id: str
+    booking_id: Optional[str] = None
+    phone: Optional[str] = None
+
+
+class NoShowReleaseRequest(BaseModel):
+    slot_id: str
+    booking_id: Optional[str] = None
+    turf_id: Optional[str] = None
+
+
 class OfflineSettlementItem(BaseModel):
     booking_id: uuid.UUID
     payment_mode: str
@@ -1768,6 +1780,153 @@ async def drain_offline_settlements(
             reconciled_count += 1
 
     return {"status": "drained", "reconciled_count": reconciled_count}
+
+
+@router.post("/call-attempt")
+async def record_captain_call_attempt(
+    payload: CallAttemptRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+):
+    """Records an emergency phone call attempt to an overdue squad captain and broadcasts status."""
+    now = datetime.now(timezone.utc)
+    turf_id_str = str(DEFAULT_TURF_ID)
+
+    booking: Optional[Booking] = None
+    if payload.booking_id:
+        b_uuid = coerce_uuid(payload.booking_id)
+        b_res = await session.execute(select(Booking).where(Booking.id == b_uuid))
+        booking = b_res.scalar_one_or_none()
+        if booking:
+            turf_id_str = str(booking.turf_id)
+            inferred_ground = _infer_booking_ground_code(booking)
+            if inferred_ground:
+                assert_ground_access(current_user, inferred_ground)
+
+    if not booking:
+        s_uuid = coerce_uuid(payload.slot_id)
+        s_res = await session.execute(select(Slot).where(Slot.id == s_uuid))
+        slot = s_res.scalar_one_or_none()
+        if slot:
+            turf_id_str = str(slot.turf_id)
+            assert_ground_access(current_user, _infer_slot_ground_code(slot))
+
+    meta_key = str(booking.id) if booking else (payload.booking_id or payload.slot_id)
+    meta = _BOOKING_EXT_METADATA.setdefault(meta_key, {})
+    meta["call_attempts"] = int(meta.get("call_attempts", 0)) + 1
+    meta["last_call_attempted_at"] = now.isoformat()
+    meta["last_call_phone"] = payload.phone or (booking.customer_phone if booking else None)
+
+    staff_ident = getattr(current_user, "id", None) or getattr(current_user, "staff_id", "caretaker")
+    logger.info(
+        "Caretaker %s recorded call attempt for slot=%s booking=%s phone=%s",
+        staff_ident,
+        payload.slot_id,
+        payload.booking_id,
+        meta["last_call_phone"],
+    )
+
+    await ws_manager.broadcast_event(
+        turf_id=turf_id_str,
+        event_type="CALL_ATTEMPTED",
+        data={
+            "slot_id": payload.slot_id,
+            "booking_id": str(booking.id) if booking else payload.booking_id,
+            "phone": meta["last_call_phone"],
+            "call_attempts": meta["call_attempts"],
+            "attempted_at": now.isoformat(),
+        },
+    )
+
+    return {"status": "success", "slot_id": payload.slot_id, "call_attempts": meta["call_attempts"]}
+
+
+@router.post("/no-show-release")
+async def release_no_show_slot(
+    payload: NoShowReleaseRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+):
+    """Locks the slot, marks it AVAILABLE and booking NO_SHOW_RELEASED, and broadcasts release."""
+    now = datetime.now(timezone.utc)
+    s_uuid = coerce_uuid(payload.slot_id)
+
+    slot_stmt = select(Slot).where(Slot.id == s_uuid).with_for_update()
+    slot_res = await session.execute(slot_stmt)
+    slot = slot_res.scalar_one_or_none()
+
+    booking: Optional[Booking] = None
+    if payload.booking_id:
+        b_uuid = coerce_uuid(payload.booking_id)
+        b_stmt = select(Booking).where(Booking.id == b_uuid).with_for_update()
+        b_res = await session.execute(b_stmt)
+        booking = b_res.scalar_one_or_none()
+    elif slot:
+        b_stmt = (
+            select(Booking)
+            .where(Booking.slot_id == slot.id)
+            .order_by(Booking.created_at.desc())
+            .with_for_update()
+        )
+        b_res = await session.execute(b_stmt)
+        booking = b_res.scalars().first()
+
+    if booking:
+        inferred_ground = _infer_booking_ground_code(booking)
+        if inferred_ground:
+            assert_ground_access(current_user, inferred_ground)
+    elif slot:
+        assert_ground_access(current_user, _infer_slot_ground_code(slot))
+
+    if slot:
+        slot.status = SlotStatus.AVAILABLE.value
+        slot.locked_by_user_id = None
+        slot.hold_expires_at = None
+        slot.updated_at = now
+
+    if booking:
+        booking.checkin_status = "NO_SHOW_RELEASED"
+        if booking.booking_ref:
+            inv = _get_whatsapp_inventory()
+            if inv:
+                inv.release_lock_by_ref(booking.booking_ref)
+
+    if slot or booking:
+        await session.commit()
+
+    meta_key = str(booking.id) if booking else payload.booking_id
+    if meta_key:
+        meta = _BOOKING_EXT_METADATA.setdefault(meta_key, {})
+        meta["status"] = "NO_SHOW_RELEASED"
+        meta["released_at"] = now.isoformat()
+
+    turf_id_str = (
+        str(coerce_uuid(payload.turf_id))
+        if payload.turf_id
+        else (
+            str(slot.turf_id)
+            if slot
+            else (str(booking.turf_id) if booking else str(DEFAULT_TURF_ID))
+        )
+    )
+
+    await ws_manager.broadcast_event(
+        turf_id=turf_id_str,
+        event_type="SLOT_NO_SHOW_RELEASED",
+        data={
+            "slot_id": payload.slot_id,
+            "booking_id": str(booking.id) if booking else payload.booking_id,
+            "slot_status": SlotStatus.AVAILABLE.value,
+            "booking_status": "NO_SHOW_RELEASED",
+            "released_at": now.isoformat(),
+        },
+    )
+
+    return {
+        "status": "released",
+        "slot_id": payload.slot_id,
+        "message": "Slot released to waiting squads",
+    }
 
 
 @router.websocket("/ws/{turf_id}")

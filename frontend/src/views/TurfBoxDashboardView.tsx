@@ -136,14 +136,14 @@ export const TurfBoxDashboardView: React.FC<TurfBoxDashboardViewProps> = ({
             Dashboard
           </h2>
           <p className="text-xs font-medium text-teal-50 mt-0.5">
-            October 2026 · Financial snapshot
+            {new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })} · Financial snapshot
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Month Selector Pill */}
           <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900/30 border border-white/20 text-xs font-bold text-white">
-            <span>October 2026</span>
+            <span>{new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</span>
             <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-200 font-mono text-[10px] font-extrabold uppercase">
               Open
             </span>

@@ -70,6 +70,13 @@ if (typeof window !== 'undefined' && !(window as any).__PITCHBOX_FETCH_SETUP__) 
       localStorage.removeItem('pitchbox_user');
       window.dispatchEvent(new Event('pitchbox-unauthorized'));
     }
+    if (response.status === 403) {
+      window.dispatchEvent(
+        new CustomEvent('pitchbox-forbidden', {
+          detail: { url: typeof input === 'string' ? input : (input as any)?.url || '' },
+        })
+      );
+    }
     return response;
   };
 }
@@ -354,8 +361,15 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
       setCurrentUser(null);
       setAuthToken(null);
     };
+    const handleForbidden = () => {
+      setStatusBanner('Access Denied (403): You do not have permission for this action.');
+    };
     window.addEventListener('pitchbox-unauthorized', handleUnauthorized);
-    return () => window.removeEventListener('pitchbox-unauthorized', handleUnauthorized);
+    window.addEventListener('pitchbox-forbidden', handleForbidden);
+    return () => {
+      window.removeEventListener('pitchbox-unauthorized', handleUnauthorized);
+      window.removeEventListener('pitchbox-forbidden', handleForbidden);
+    };
   }, []);
 
   const handleLoginSuccess = (user: AuthUser, token: string) => {
@@ -492,15 +506,68 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     }
   }, []);
 
+  const {
+    slots,
+    setSlots,
+    isConnected,
+    updateSlotOptimistically,
+    applyEventToSlots,
+  } = useSlotWebSocket({
+    turfId: DEFAULT_TURF_ID,
+    initialSlots: initialSlotsOverride ?? INITIAL_DEMO_SLOTS,
+    onEventReceived: () => {
+      fetchLiveBookings();
+      fetchFinancialSnapshot();
+    },
+  });
+
+  const fetchLiveSlots = useCallback(async () => {
+    try {
+      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('pitchbox_token') : null;
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch(`/api/v1/crm/slots/${DEFAULT_TURF_ID}`, { headers });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          const mappedSlots: TurfSlot[] = data.map((s: any) => ({
+            slot_id: s.slot_id,
+            turf_id: s.turf_id || DEFAULT_TURF_ID,
+            pitch_type: (s.pitch_type || '7s Football') as PitchType,
+            start_time: s.start_time,
+            end_time: s.end_time,
+            status: s.status as any,
+            hourly_rate: s.hourly_rate ?? s.price ?? 1000,
+            booking: s.booking_ref || s.customer_name ? {
+              booking_id: s.booking_id || s.slot_id,
+              booking_ref: (s.booking_ref || '').replace('#', ''),
+              captain_name: s.customer_name || s.captain_name || 'Squad',
+              captain_phone: s.customer_phone || s.captain_phone || '',
+              total_fee: s.total_fee ?? s.hourly_rate ?? 1000,
+              advance_paid: s.advance_paid ?? 100,
+              balance_due: s.balance_due ?? 0,
+              call_attempts: s.call_attempts ?? 0,
+            } : undefined,
+          }));
+          setSlots(mappedSlots);
+        }
+      }
+    } catch {
+      // Keep offline/in-memory fallback
+    }
+  }, [setSlots]);
+
   useEffect(() => {
     fetchLiveBookings();
     fetchFinancialSnapshot();
+    fetchLiveSlots();
     const interval = setInterval(() => {
       fetchLiveBookings();
       fetchFinancialSnapshot();
+      fetchLiveSlots();
     }, 5000);
     return () => clearInterval(interval);
-  }, [fetchLiveBookings, fetchFinancialSnapshot]);
+  }, [fetchLiveBookings, fetchFinancialSnapshot, fetchLiveSlots]);
 
   useEffect(() => {
     const handleRouteChange = () => {
@@ -513,20 +580,6 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
       window.removeEventListener('popstate', handleRouteChange);
     };
   }, []);
-
-  const {
-    slots,
-    isConnected,
-    updateSlotOptimistically,
-    applyEventToSlots,
-  } = useSlotWebSocket({
-    turfId: DEFAULT_TURF_ID,
-    initialSlots: initialSlotsOverride ?? INITIAL_DEMO_SLOTS,
-    onEventReceived: () => {
-      fetchLiveBookings();
-      fetchFinancialSnapshot();
-    },
-  });
 
   const syncOfflineQueue = useCallback(async () => {
     const queued = getOfflineQueue();
@@ -950,13 +1003,26 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     setStatusBanner(`Settled ₹${payload.settledAmount} via ${payload.paymentMode}.`);
   };
 
-  const handleCallCaptain = (slot: TurfSlot) => {
+  const handleCallCaptain = async (slot: TurfSlot) => {
     updateSlotOptimistically(slot.slot_id, (prev) => ({
       ...prev,
       booking: prev.booking
         ? { ...prev.booking, call_attempts: (prev.booking.call_attempts || 0) + 1 }
         : undefined,
     }));
+    try {
+      await fetch('/api/v1/crm/call-attempt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slot_id: slot.slot_id,
+          booking_id: slot.booking?.booking_id || null,
+          phone: slot.booking?.captain_phone || null,
+        }),
+      });
+    } catch {
+      // Optimistic update retained
+    }
   };
 
   const handleMarkInTransit = (slot: TurfSlot) => {
@@ -967,7 +1033,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     setStatusBanner(`Marked #${slot.booking?.booking_ref} In-Transit (T+15m final grace).`);
   };
 
-  const handleReleaseNoShow = (slot: TurfSlot) => {
+  const handleReleaseNoShow = async (slot: TurfSlot) => {
     updateSlotOptimistically(slot.slot_id, (prev) => ({
       ...prev,
       status: 'AVAILABLE',
@@ -976,9 +1042,22 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     setStatusBanner(
       `No-Show Auto-Release triggered for #${slot.booking?.booking_ref}. Advance forfeited to owner; slot AVAILABLE.`
     );
+    try {
+      await fetch('/api/v1/crm/no-show-release', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slot_id: slot.slot_id,
+          booking_id: slot.booking?.booking_id || null,
+          turf_id: DEFAULT_TURF_ID,
+        }),
+      });
+    } catch {
+      // Optimistic update retained
+    }
   };
 
-  const handleBulkBlockSlots = (
+  const handleBulkBlockSlots = async (
     pitch: PitchType,
     reason: 'MAINTENANCE' | 'TOURNAMENT' | 'RAIN'
   ) => {
@@ -991,14 +1070,41 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
           block_reason: reason,
         }));
       });
+    try {
+      await fetch('/api/v1/admin/bulk-block', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          turf_id: DEFAULT_TURF_ID,
+          reason,
+          start_time: new Date().toISOString(),
+          end_time: new Date(Date.now() + 4 * 3600000).toISOString(),
+        }),
+      });
+    } catch {
+      // Optimistic update retained
+    }
   };
 
-  const handleTriggerFlashFill = (slotId: string, discountRate: number) => {
+  const handleTriggerFlashFill = async (slotId: string, discountRate: number) => {
     updateSlotOptimistically(slotId, (prev) => ({
       ...prev,
       hourly_rate: discountRate,
       flash_discount_active: true,
     }));
+    try {
+      await fetch('/api/v1/admin/flash-fill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          turf_id: DEFAULT_TURF_ID,
+          slot_id: slotId,
+          discount_rate: discountRate,
+        }),
+      });
+    } catch {
+      // Optimistic update retained
+    }
   };
 
   const handleUpdatePitchPricing = (pitch: PitchType, newRate: number) => {
@@ -1218,6 +1324,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
         onSelectTab={setActiveTab}
         onOpenNewBooking={() => setIsMobileNewBookingOpen(true)}
         onOpenSettleModal={openQuickSettleModal}
+        userRole={currentUser?.role}
       />
 
       {/* Anti-Leakage Soundbox Settle Modal */}
