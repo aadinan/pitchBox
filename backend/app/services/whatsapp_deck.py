@@ -105,6 +105,9 @@ class BookingSessionState(BaseModel):
     venue_name: str = "GreenPlay Arena"
     pending_txn_ref: Optional[str] = None
     pending_paid_full: bool = False
+    cashfree_link_id: Optional[str] = None
+    cashfree_cf_link_id: Optional[int] = None
+    cashfree_link_url: Optional[str] = None
 
     def recalculate_pricing(self) -> None:
         """Calculates Total Ground Fee, Linear ₹100/hr Advance, and Balance Due."""

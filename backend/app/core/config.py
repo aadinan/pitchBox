@@ -168,6 +168,31 @@ class Settings(BaseSettings):
     R2_BUCKET_NAME: str = Field(default="pitchbox-backups", description="Cloudflare R2 backup bucket name")
     R2_ENDPOINT_URL: Optional[str] = Field(default=None, description="Cloudflare R2 S3 API endpoint URL")
 
+    # Cashfree Payments Configuration
+    CASHFREE_ENV: str = Field(
+        default="sandbox",
+        description="Cashfree operating environment: sandbox or production",
+    )
+    CASHFREE_APP_ID: str = Field(
+        default="",
+        description="Cashfree App ID (Client ID)",
+    )
+    CASHFREE_SECRET_KEY: str = Field(
+        default="",
+        description="Cashfree Secret Key (Client Secret)",
+    )
+    CASHFREE_API_VERSION: str = Field(
+        default="2025-01-01",
+        description="Cashfree Payment Gateway API version",
+    )
+
+    @property
+    def cashfree_base_url(self) -> str:
+        """Returns base URL for Cashfree PG API based on CASHFREE_ENV."""
+        if (self.CASHFREE_ENV or "").strip().lower() == "production":
+            return "https://api.cashfree.com/pg"
+        return "https://sandbox.cashfree.com/pg"
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def parse_cors_origins(cls, v: Any) -> List[str]:
@@ -211,6 +236,15 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "CORS_ORIGINS cannot contain wildcard '*' when allow_credentials=True in non-development environments."
                 )
+
+            cf_env = (self.CASHFREE_ENV or "sandbox").strip().lower()
+            if cf_env == "production":
+                cf_app = (self.CASHFREE_APP_ID or "").strip()
+                cf_sec = (self.CASHFREE_SECRET_KEY or "").strip()
+                if not cf_app or not cf_sec:
+                    raise ValueError(
+                        "CASHFREE_APP_ID and CASHFREE_SECRET_KEY must be configured when CASHFREE_ENV is 'production'."
+                    )
         return self
 
     model_config = SettingsConfigDict(

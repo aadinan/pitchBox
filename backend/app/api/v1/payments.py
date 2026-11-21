@@ -5,8 +5,12 @@ Golden Match Pass credit resolution, real-time WebSocket broadcasts (<300ms SLA)
 Payment Approval Workflows (`payments.php`), Offline Counter Collections (`payment_add.php`),
 and Master Daily Register (`daily_book.php`).
 """
+import time
+import json
 import uuid
 import base64
+import hmac
+import hashlib
 import logging
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Literal, List, Dict, Any, Union
@@ -17,8 +21,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
-from backend.app.core.config import settings
+from backend.app.core.config import settings, DEFAULT_TURF_ID
 from backend.app.core.security import verify_payment_signature
+from backend.app.services.cashfree_service import verify_cashfree_webhook_signature
 from backend.app.core.database import get_db
 from backend.app.models.base import SlotStatus, PaymentStatus, PaymentMode
 from backend.app.models.slot import Slot
@@ -403,6 +408,364 @@ async def payment_gateway_webhook(
     except Exception as e:
         logger.error("Unhandled error processing payment webhook: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@public_router.post("/webhook/cashfree")
+async def cashfree_webhook(
+    request: Request,
+    x_webhook_signature: Optional[str] = Header(None, alias="x-webhook-signature"),
+    x_webhook_timestamp: Optional[str] = Header(None, alias="x-webhook-timestamp"),
+    session: AsyncSession = Depends(get_db),
+):
+    """Cashfree Webhook Handler (POST /api/v1/payments/webhook/cashfree).
+
+    Verifies raw-body HMAC-SHA256 signature + timestamp drift (<=300s).
+    Processes PAYMENT_LINK_EVENT (PAID / EXPIRED / CANCELLED).
+    Idempotent on Payment.transaction_id == txn_ref.
+    Transitions Slot HELD -> BOOKED on PAID, or issues late voucher.
+    Releases HELD slots on EXPIRED / CANCELLED.
+    """
+    raw_body = await request.body()
+    signature = x_webhook_signature or request.headers.get("x-webhook-signature", "")
+    timestamp = x_webhook_timestamp or request.headers.get("x-webhook-timestamp", "")
+    is_test = (settings.ENVIRONMENT or "").strip().lower() == "test"
+    test_bypass = request.headers.get("x-test-bypass-signature", "").lower() == "true"
+
+    if not (is_test and test_bypass):
+        if not timestamp:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Missing webhook timestamp header (x-webhook-timestamp)",
+            )
+        try:
+            ts_int = int(timestamp)
+            if ts_int > 10**11:
+                ts_int //= 1000
+            if abs(time.time() - ts_int) > 300:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Stale webhook timestamp (> 300s drift)",
+                )
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid webhook timestamp format",
+            )
+
+        if not signature:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Missing webhook signature header (x-webhook-signature)",
+            )
+
+        secret = (settings.CASHFREE_SECRET_KEY or "").strip()
+        if not secret:
+            logger.error("Cashfree secret key not configured in settings.")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid Cashfree signature (unconfigured secret)",
+            )
+
+        if not verify_cashfree_webhook_signature(raw_body=raw_body, signature=signature, timestamp=timestamp, secret_key=secret):
+            logger.warning("Invalid Cashfree webhook signature.")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid Cashfree signature",
+            )
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload")
+
+    data = payload.get("data", payload)
+    link_status = str(data.get("link_status") or payload.get("link_status") or "").upper()
+    link_id = data.get("link_id") or payload.get("link_id") or ""
+    order_data = data.get("order") or {}
+    raw_txn = order_data.get("transaction_id") or data.get("cf_link_id") or link_id
+    txn_ref = str(raw_txn).strip() if raw_txn is not None else ""
+
+    amount_val = data.get("link_amount_paid") or data.get("link_amount") or order_data.get("order_amount") or 0.0
+    amount_paid = to_money(Decimal(str(amount_val)))
+
+    link_notes = data.get("link_notes") or payload.get("link_notes") or {}
+    booking_id_note = link_notes.get("booking_id")
+    slot_id_note = link_notes.get("slot_id")
+    ground_code = link_notes.get("ground_code", "MCGA")
+    payment_type_note = str(link_notes.get("payment_type", "ADVANCE")).upper()
+    is_full_payment = (payment_type_note == "FULL")
+    try:
+        hours = max(1, int(link_notes.get("hours", "1")))
+    except Exception:
+        hours = 1
+
+    # For PAID events, require a valid transaction reference
+    if link_status == "PAID" and not txn_ref:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing transaction reference in PAID webhook",
+        )
+
+    # Idempotency check: deduplicate on Payment.transaction_id == txn_ref
+    if txn_ref:
+        existing_pmt_stmt = select(Payment).where(Payment.transaction_id == txn_ref)
+        existing_pmt_res = await session.execute(existing_pmt_stmt)
+        if existing_pmt_res.scalar_one_or_none() is not None:
+            return {"status": "already_processed", "txn_ref": txn_ref}
+
+    # Find matching WhatsApp session awaiting settlement
+    matching_session = None
+    matching_phone = None
+    try:
+        from backend.app.api.v1.whatsapp import BOOKING_ENGINE
+        for phone, sess in list(BOOKING_ENGINE.sessions.items()):
+            if (
+                getattr(sess, "cashfree_link_id", None) == link_id
+                or getattr(sess, "pending_txn_ref", None) == link_id
+                or getattr(sess, "booking_ref", None) == booking_id_note
+            ):
+                matching_session = sess
+                matching_phone = phone
+                break
+    except Exception as e:
+        logger.warning("Error matching WhatsApp session: %s", e)
+
+    cust_phone = (
+        matching_phone
+        or (data.get("customer_details") or {}).get("customer_phone")
+        or "+919876543210"
+    )
+    cust_name = (
+        (matching_session.customer_name if matching_session else None)
+        or (data.get("customer_details") or {}).get("customer_name")
+        or "Squad Captain"
+    )
+
+    # Resolve Slot if slot_id_note or booking_id_note provided
+    slot = None
+    if slot_id_note:
+        try:
+            s_uuid = uuid.UUID(str(slot_id_note))
+            slot_stmt = select(Slot).where(Slot.id == s_uuid).with_for_update()
+            slot_res = await session.execute(slot_stmt)
+            slot = slot_res.scalar_one_or_none()
+        except Exception:
+            pass
+
+    if not slot and booking_id_note:
+        try:
+            b_stmt = select(Booking).where(Booking.booking_ref == booking_id_note)
+            b_res = await session.execute(b_stmt)
+            db_b = b_res.scalar_one_or_none()
+            if db_b and db_b.slot_id:
+                slot_stmt = select(Slot).where(Slot.id == db_b.slot_id).with_for_update()
+                slot_res = await session.execute(slot_stmt)
+                slot = slot_res.scalar_one_or_none()
+        except Exception:
+            pass
+
+    now_utc = datetime.now(timezone.utc)
+
+    # Branch 1: Link is PAID
+    if link_status == "PAID":
+        is_late = False
+        if slot:
+            if slot.status in ("BOOKED", "IN_PLAY", "CANCELLED_CREDITED", "CANCELLED_PARTIAL", "FORFEITED"):
+                is_late = True
+            elif slot.status == "HELD" and slot.hold_expires_at and slot.hold_expires_at < now_utc:
+                is_late = True
+        elif matching_session:
+            held_locks = [
+                v for v in BOOKING_ENGINE.inventory._locks.values()
+                if v.get("owner_phone") == matching_phone
+                and v.get("status") in ("HELD", "BOOKED")
+                and (not v.get("expires_at") or v["expires_at"] > now_utc)
+            ]
+            if not held_locks:
+                is_late = True
+
+        # Late Webhook Handler: Issue Credit Voucher & avoid double-booking
+        if is_late:
+            turf_id_val = slot.turf_id if slot else (matching_session.turf_id if matching_session else DEFAULT_TURF_ID)
+            voucher = await handle_late_webhook(
+                session=session,
+                turf_id=turf_id_val,
+                customer_phone=cust_phone,
+                advance_amount=amount_paid,
+                validity_days=30,
+                transaction_id=txn_ref,
+            )
+            v_code = getattr(voucher, "code", None) or str(voucher.id)[:8].upper()
+            if matching_phone:
+                try:
+                    from backend.app.services.whatsapp_client import WhatsAppClient
+                    wa_client = WhatsAppClient(token=settings.META_WHATSAPP_TOKEN, phone_number_id=settings.META_PHONE_ID)
+                    msg = (
+                        f"⚠️ *Payment Received After Hold Expiry*\n\n"
+                        f"Your payment of ₹{amount_paid} was received, but the slot was released because the 5-minute hold expired.\n\n"
+                        f"🎟️ We've issued a 30-Day Match Credit Voucher: *{v_code}* (₹{voucher.amount}).\n"
+                        f"Use this code for your next booking!"
+                    )
+                    await wa_client.send_text_message(matching_phone, msg)
+                except Exception as e:
+                    logger.warning("Error dispatching late voucher notice: %s", e)
+
+            return {
+                "status": "voucher_issued",
+                "voucher_id": str(voucher.id),
+                "voucher_code": v_code,
+                "amount": float(to_money(voucher.amount)),
+                "txn_ref": txn_ref,
+            }
+
+        # Active Hold: Confirm booking, lock slot, update ledger, dispatch pass
+        booking_ref = ""
+        bal_due = 0.0
+        turf_id_val = DEFAULT_TURF_ID
+
+        if slot:
+            turf_id_val = slot.turf_id
+            booking = await confirm_booking(
+                session=session,
+                slot_id=slot.id,
+                customer_phone=cust_phone,
+                customer_name=cust_name,
+                advance_paid=amount_paid,
+                payment_mode="CASHFREE_UPI",
+                is_full_payment=is_full_payment,
+                transaction_id=txn_ref,
+            )
+            booking_ref = booking.booking_ref
+            bal_due = float(to_money(booking.balance_due))
+        else:
+            booking_ref = (matching_session.booking_ref if matching_session else booking_id_note) or f"#PB-{txn_ref[:6]}"
+            new_pmt = Payment(
+                id=uuid.uuid4(),
+                booking_id=None,
+                amount=amount_paid,
+                payment_mode="CASHFREE_UPI",
+                status=PaymentStatus.COMPLETED.value,
+                transaction_id=txn_ref,
+            )
+            session.add(new_pmt)
+
+            # Credit TurfBalance & EscrowLedger
+            hours_dec = Decimal(str(hours))
+            platform_fee = Decimal("20.00") * hours_dec
+            if is_full_payment:
+                owner_share = max(ZERO, amount_paid - platform_fee)
+            else:
+                owner_share = Decimal("80.00") * hours_dec
+            tb_stmt = select(TurfBalance).where(TurfBalance.turf_id == DEFAULT_TURF_ID)
+            tb_res = await session.execute(tb_stmt)
+            tb = tb_res.scalar_one_or_none()
+            if tb:
+                tb.balance = (tb.balance or Decimal("0.00")) + owner_share
+                tb.platform_revenue = (tb.platform_revenue or Decimal("0.00")) + platform_fee
+            await session.commit()
+
+        # WhatsApp engine confirmation & pass dispatch
+        if matching_phone and matching_session:
+            base_url = settings.BASE_URL.rstrip("/")
+            await BOOKING_ENGINE.confirm_payment_and_dispatch_pass(
+                sender=matching_phone,
+                txn_ref=txn_ref,
+                paid_full=is_full_payment or getattr(matching_session, "pending_paid_full", False),
+                base_url=base_url,
+            )
+
+        # Generate Light-Theme Shareable Match Pass PNG
+        try:
+            from backend.app.services.pil_grid import PILScheduleGridRenderer
+            venue_name = matching_session.venue_name if matching_session else "GreenPlay Arena"
+            ground_title = matching_session.ground_id if matching_session else ground_code
+            match_date = matching_session.date if matching_session else datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            start_time = matching_session.start_time if matching_session else "20:00"
+            tot_fee = float(matching_session.total_amount if matching_session else amount_paid)
+
+            await run_in_threadpool(
+                PILScheduleGridRenderer.generate_match_pass_image,
+                venue_name=venue_name,
+                booking_ref=booking_ref,
+                ground_name=ground_title,
+                match_date=match_date,
+                start_time=start_time,
+                end_time="21:00",
+                captain_name=cust_name,
+                captain_phone=cust_phone,
+                total_fee=tot_fee,
+                paid_online=float(amount_paid),
+                balance_due=bal_due,
+                txn_ref=txn_ref,
+            )
+        except Exception as e:
+            logger.warning("Error generating match pass image in Cashfree webhook: %s", e)
+
+        # Real-time WebSocket Broadcast (<300ms)
+        await ws_manager.broadcast_event(
+            turf_id=str(turf_id_val),
+            event_type="SLOT_BOOKED",
+            data={
+                "slot_id": str(slot.id) if slot else link_id,
+                "booking_ref": booking_ref,
+                "customer_phone": cust_phone,
+                "balance_due": bal_due,
+                "status": "GREEN",
+            },
+        )
+
+        return {
+            "status": "confirmed",
+            "booking_ref": booking_ref,
+            "txn_ref": txn_ref,
+            "balance_due": bal_due,
+        }
+
+    # Branch 2: Link is EXPIRED or CANCELLED
+    elif link_status in ("EXPIRED", "CANCELLED"):
+        if slot and slot.status == SlotStatus.AVAILABLE.value and not matching_phone:
+            return {"status": "already_available", "link_id": link_id}
+
+        if slot and slot.status == SlotStatus.HELD.value:
+            slot.status = SlotStatus.AVAILABLE.value
+            slot.hold_expires_at = None
+            slot.updated_at = now_utc
+            await session.commit()
+
+        if matching_phone:
+            try:
+                BOOKING_ENGINE.inventory.release_customer_holds(matching_phone)
+                BOOKING_ENGINE.reset_session(matching_phone, preserve_ground=False)
+                from backend.app.services.whatsapp_client import WhatsAppClient
+                wa_client = WhatsAppClient(token=settings.META_WHATSAPP_TOKEN, phone_number_id=settings.META_PHONE_ID)
+                msg = (
+                    "ℹ️ *Hold Expired / Cancelled*\n\n"
+                    "Your temporary slot hold has expired and has been made available to other players.\n"
+                    "Reply *'hi'* anytime to view live availability and re-book!"
+                )
+                await wa_client.send_text_message(matching_phone, msg)
+            except Exception as e:
+                logger.warning("Error dispatching hold release notice: %s", e)
+
+        turf_id_val = slot.turf_id if slot else DEFAULT_TURF_ID
+        slot_id_str = str(slot.id) if slot else link_id
+
+        await ws_manager.broadcast_event(
+            turf_id=str(turf_id_val),
+            event_type="SLOT_AVAILABLE",
+            data={
+                "slot_id": slot_id_str,
+                "status": "AVAILABLE",
+            },
+        )
+
+        return {
+            "status": "released",
+            "link_status": link_status,
+            "link_id": link_id,
+        }
+
+    return {"status": "unhandled_event", "link_status": link_status}
 
 
 @router.get("/turf/{turf_id}/balance")

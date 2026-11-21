@@ -469,6 +469,12 @@ class OmniStepBookingEngine:
 
         # Step 5 -> Change / Cancel button tapped
         if item_id == "action_change_cancel" or item_id.startswith("change_"):
+            if session.cashfree_link_id:
+                try:
+                    from backend.app.services.cashfree_service import cashfree_service
+                    await cashfree_service.cancel_payment_link(session.cashfree_link_id)
+                except Exception as e:
+                    logger.warning("Error cancelling cashfree payment link: %s", e)
             try:
                 from backend.app.api.v1.caretaker import _BOOKING_EXT_METADATA
                 for meta in _BOOKING_EXT_METADATA.values():
@@ -508,9 +514,32 @@ class OmniStepBookingEngine:
             is_full = item_id.startswith("pay_full_")
             session.recalculate_pricing()
             amt = session.total_amount if is_full else session.advance_amount
-            txn_ref = f"PBX{uuid.uuid4().hex[:6].upper()}"
+            clean_bref = (session.booking_ref or uuid.uuid4().hex[:6]).replace("#", "").upper()
+            link_id = f"PBX_{clean_bref}_{int(time.time())}"
 
-            session.pending_txn_ref = txn_ref
+            # Create Cashfree Payment Link (rupees with 2 decimals, 6-min expiry IST)
+            from backend.app.services.cashfree_service import cashfree_service
+            ground_title = GROUND_CATALOG[session.ground_id]["title"] if session.ground_id in GROUND_CATALOG else session.ground_id
+            start_12 = format_12hr(session.start_time)
+            cf_res = await cashfree_service.create_payment_link(
+                link_id=link_id,
+                link_amount=amt,
+                link_purpose=f"PitchBox {session.venue_name} - {ground_title} ({session.date} {start_12})",
+                customer_phone=sender,
+                customer_name=session.customer_name or "Squad Captain",
+                link_expiry_minutes=6,
+                link_notes={
+                    "booking_id": session.booking_ref or clean_bref,
+                    "ground_code": session.ground_id,
+                    "payment_type": "FULL" if is_full else "ADVANCE",
+                    "hours": str(max(1, int(round(session.duration_minutes / 60.0)))),
+                },
+            )
+
+            session.cashfree_link_id = cf_res.get("link_id") or link_id
+            session.cashfree_cf_link_id = cf_res.get("cf_link_id")
+            session.cashfree_link_url = cf_res.get("link_url")
+            session.pending_txn_ref = session.cashfree_link_id
             session.pending_paid_full = is_full
 
             upi_vpa = getattr(settings, "TURF_UPI_VPA", None) or getattr(settings, "UPI_VPA", "8921075089@upi")
@@ -519,18 +548,21 @@ class OmniStepBookingEngine:
                 vpa=upi_vpa,
                 payee_name=upi_payee,
                 amount_rupees=amt,
-                txn_ref=txn_ref,
+                txn_ref=session.cashfree_link_id,
                 txn_note=f"PitchBox {session.ground_id} {session.start_time}",
             )
+
+            pay_link_url = session.cashfree_link_url or f"https://payments-test.cashfree.com/links/{session.cashfree_link_id}"
             pay_link_text = (
-                f"⚡ *UPI Payment Link ({'Full Fee' if is_full else 'Advance'} — ₹{int(amt):,}):*\n"
-                f"{upi_str}\n\n"
-                f"🔖 *Txn Ref:* `{txn_ref}`\n\n"
-                f"⏳ *Hold Active:* Complete payment within the 5-minute hold window. "
-                f"As soon as your UPI payment settles, your official 🎟️ *Match Pass* will arrive here automatically!"
+                f"⚡ *Cashfree Payment Link ({'Full Fee' if is_full else 'Advance'} — ₹{int(amt):,}):*\n"
+                f"{pay_link_url}\n\n"
+                f"📲 *UPI Payment Link:*\n{upi_str}\n\n"
+                f"🔖 *Txn Ref:* `{session.cashfree_link_id}`\n\n"
+                f"⏳ *Hold Active (5-Min Window):* Complete payment before expiration. "
+                f"As soon as your payment settles, your official 🎟️ *Match Pass* will arrive here automatically!"
             )
             await client.send_text_message(sender, pay_link_text)
-            return [{"type": "payment_prompt", "txn_ref": txn_ref}]
+            return [{"type": "payment_prompt", "txn_ref": session.cashfree_link_id, "link_url": pay_link_url}]
 
         # --- LEGACY DB-BACKED INTERACTIVE IDS (filter_*, slot_<uuid>, pay_adv_<uuid>) ---
         await handle_legacy_interactive_or_button(sender, item_id, client)
@@ -594,6 +626,12 @@ class OmniStepBookingEngine:
             intent == Intent.CANCEL_REQUEST
             and not any([extracted.ground_id, extracted.date, extracted.start_time, extracted.day_part])
         ):
+            if session.cashfree_link_id:
+                try:
+                    from backend.app.services.cashfree_service import cashfree_service
+                    await cashfree_service.cancel_payment_link(session.cashfree_link_id)
+                except Exception as e:
+                    logger.warning("Error cancelling cashfree payment link: %s", e)
             try:
                 from backend.app.api.v1.caretaker import _BOOKING_EXT_METADATA
                 for meta in _BOOKING_EXT_METADATA.values():
