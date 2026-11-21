@@ -479,11 +479,40 @@ async def cashfree_webhook(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload")
 
     data = payload.get("data", payload)
+    event_type = str(payload.get("type") or "").upper()
     link_status = str(data.get("link_status") or payload.get("link_status") or "").upper()
-    link_id = data.get("link_id") or payload.get("link_id") or ""
+    payment_data = data.get("payment") or {}
     order_data = data.get("order") or {}
-    raw_txn = order_data.get("transaction_id") or data.get("cf_link_id") or link_id
+    payment_status = str(payment_data.get("payment_status") or order_data.get("order_status") or "").upper()
+
+    # If Cashfree delivered a PAYMENT_SUCCESS_WEBHOOK or standard order event without link_status
+    if not link_status:
+        if event_type == "PAYMENT_SUCCESS_WEBHOOK" or payment_status in ("SUCCESS", "PAID"):
+            link_status = "PAID"
+        elif event_type in ("PAYMENT_FAILED_WEBHOOK", "PAYMENT_USER_DROPPED_WEBHOOK") or payment_status in ("FAILED", "USER_DROPPED"):
+            link_status = "CANCELLED"
+
+    link_id = (
+        data.get("link_id")
+        or payload.get("link_id")
+        or (order_data.get("order_tags") if isinstance(order_data.get("order_tags"), dict) else {}).get("link_id")
+        or order_data.get("order_id")
+        or ""
+    )
+    raw_txn = (
+        order_data.get("transaction_id")
+        or payment_data.get("cf_payment_id")
+        or data.get("cf_link_id")
+        or link_id
+    )
     txn_ref = str(raw_txn).strip() if raw_txn is not None else ""
+
+    # Extract customer_phone early so we can log it and use it as session-lookup fallback
+    _raw_cust_phone = (
+        (data.get("customer_details") or {}).get("customer_phone")
+        or (payload.get("customer_details") or {}).get("customer_phone")
+        or ""
+    )
 
     amount_val = data.get("link_amount_paid") or data.get("link_amount") or order_data.get("order_amount") or 0.0
     amount_paid = to_money(Decimal(str(amount_val)))
@@ -499,6 +528,12 @@ async def cashfree_webhook(
     except Exception:
         hours = 1
 
+    # ---- Structured INFO log so we can trace every Cashfree webhook hit in Uvicorn ----
+    logger.info(
+        "Cashfree webhook received | link_id=%r | link_status=%r | customer_phone=%r | txn_ref=%r",
+        link_id, link_status, _raw_cust_phone, txn_ref,
+    )
+
     # For PAID events, require a valid transaction reference
     if link_status == "PAID" and not txn_ref:
         raise HTTPException(
@@ -511,30 +546,58 @@ async def cashfree_webhook(
         existing_pmt_stmt = select(Payment).where(Payment.transaction_id == txn_ref)
         existing_pmt_res = await session.execute(existing_pmt_stmt)
         if existing_pmt_res.scalar_one_or_none() is not None:
+            logger.info("Cashfree webhook already processed | txn_ref=%r", txn_ref)
             return {"status": "already_processed", "txn_ref": txn_ref}
 
-    # Find matching WhatsApp session awaiting settlement
+    # Find matching WhatsApp session awaiting settlement.
+    # Priority: (1) cashfree_link_id / pending_txn_ref exact match on link_id,
+    #           (2) booking_ref match on link_notes.booking_id,
+    #           (3) fallback match by customer_phone from Cashfree payload.
     matching_session = None
     matching_phone = None
     try:
         from backend.app.api.v1.whatsapp import BOOKING_ENGINE
+        # Normalize customer_phone to E.164 for phone-based fallback lookup
+        _norm_phone = _raw_cust_phone.strip()
+        if _norm_phone and not _norm_phone.startswith("+"):
+            _norm_phone = f"+91{_norm_phone}" if len(_norm_phone) == 10 else f"+{_norm_phone}"
+
         for phone, sess in list(BOOKING_ENGINE.sessions.items()):
             if (
                 getattr(sess, "cashfree_link_id", None) == link_id
                 or getattr(sess, "pending_txn_ref", None) == link_id
-                or getattr(sess, "booking_ref", None) == booking_id_note
+                or (booking_id_note and getattr(sess, "booking_ref", None) == booking_id_note)
             ):
                 matching_session = sess
                 matching_phone = phone
+                logger.info(
+                    "Cashfree webhook: session matched by link_id/booking_ref | phone=%r | link_id=%r",
+                    phone, link_id,
+                )
                 break
+
+        # Phase-2 fallback: match by customer_phone when link_id lookup found nothing
+        if not matching_session and _norm_phone:
+            for phone, sess in list(BOOKING_ENGINE.sessions.items()):
+                if phone == _norm_phone or phone == _raw_cust_phone:
+                    matching_session = sess
+                    matching_phone = phone
+                    logger.info(
+                        "Cashfree webhook: session matched by customer_phone fallback | phone=%r",
+                        phone,
+                    )
+                    break
     except Exception as e:
         logger.warning("Error matching WhatsApp session: %s", e)
 
     cust_phone = (
         matching_phone
-        or (data.get("customer_details") or {}).get("customer_phone")
+        or (_raw_cust_phone if _raw_cust_phone else None)
         or "+919876543210"
     )
+    # Normalise cust_phone to E.164 if bare 10-digit
+    if cust_phone and not cust_phone.startswith("+") and len(cust_phone) == 10:
+        cust_phone = f"+91{cust_phone}"
     cust_name = (
         (matching_session.customer_name if matching_session else None)
         or (data.get("customer_details") or {}).get("customer_name")
@@ -664,42 +727,64 @@ async def cashfree_webhook(
                 tb.platform_revenue = (tb.platform_revenue or Decimal("0.00")) + platform_fee
             await session.commit()
 
-        # WhatsApp engine confirmation & pass dispatch
+        # ---- WhatsApp: Confirm session hold + dispatch Match Pass text & Light-Theme PNG ----
+        base_url = settings.BASE_URL.rstrip("/")
         if matching_phone and matching_session:
-            base_url = settings.BASE_URL.rstrip("/")
+            # Full engine path: confirms INVENTORY_MANAGER hold, sets PAID step,
+            # sends Match Ticket text + hosted Match Pass PNG via confirm_payment_and_dispatch_pass
+            logger.info(
+                "Cashfree PAID: dispatching Match Pass via BOOKING_ENGINE | phone=%r | booking_ref=%r | txn_ref=%r",
+                matching_phone, booking_ref, txn_ref,
+            )
             await BOOKING_ENGINE.confirm_payment_and_dispatch_pass(
                 sender=matching_phone,
                 txn_ref=txn_ref,
                 paid_full=is_full_payment or getattr(matching_session, "pending_paid_full", False),
                 base_url=base_url,
             )
-
-        # Generate Light-Theme Shareable Match Pass PNG
-        try:
-            from backend.app.services.pil_grid import PILScheduleGridRenderer
-            venue_name = matching_session.venue_name if matching_session else "GreenPlay Arena"
-            ground_title = matching_session.ground_id if matching_session else ground_code
-            match_date = matching_session.date if matching_session else datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            start_time = matching_session.start_time if matching_session else "20:00"
-            tot_fee = float(matching_session.total_amount if matching_session else amount_paid)
-
-            await run_in_threadpool(
-                PILScheduleGridRenderer.generate_match_pass_image,
-                venue_name=venue_name,
-                booking_ref=booking_ref,
-                ground_name=ground_title,
-                match_date=match_date,
-                start_time=start_time,
-                end_time="21:00",
-                captain_name=cust_name,
-                captain_phone=cust_phone,
-                total_fee=tot_fee,
-                paid_online=float(amount_paid),
-                balance_due=bal_due,
-                txn_ref=txn_ref,
-            )
-        except Exception as e:
-            logger.warning("Error generating match pass image in Cashfree webhook: %s", e)
+        else:
+            # Fallback path: session was not found in memory (server restarted between hold & payment,
+            # or customer used direct payment link). Send the Match Pass directly via WhatsAppClient.
+            if cust_phone and cust_phone != "+919876543210":
+                logger.info(
+                    "Cashfree PAID: no session found, dispatching Match Pass directly | phone=%r | booking_ref=%r | txn_ref=%r",
+                    cust_phone, booking_ref, txn_ref,
+                )
+                try:
+                    from backend.app.services.whatsapp_client import WhatsAppClient
+                    from backend.app.core.security import generate_match_pass_signature
+                    wa_client = WhatsAppClient(
+                        token=settings.META_WHATSAPP_TOKEN,
+                        phone_number_id=settings.META_PHONE_ID,
+                    )
+                    # 1) Match Pass confirmation text
+                    bal_text = f"Balance due at venue: *₹{bal_due:,.0f}*" if bal_due > 0 else "✅ *Fully Paid!*"
+                    ticket_msg = (
+                        f"🎟️ *Match Pass Confirmed!*\n"
+                        f"━━━━━━━━━━━━━━━━━━━━\n"
+                        f"📋 *Booking Ref:* #{booking_ref}\n"
+                        f"💰 *Paid Online:* ₹{float(amount_paid):,.0f} ({'Full' if is_full_payment else 'Advance'})\n"
+                        f"{bal_text}\n"
+                        f"🔖 *Txn Ref:* `{txn_ref}`\n"
+                        f"━━━━━━━━━━━━━━━━━━━━\n"
+                        f"Show this to the caretaker at kickoff!"
+                    )
+                    await wa_client.send_text_message(cust_phone, ticket_msg)
+                    # 2) Light-Theme Match Pass PNG via hosted signed URL
+                    clean_bref = booking_ref.replace("#", "")
+                    if clean_bref and base_url:
+                        sig = generate_match_pass_signature(clean_bref, settings.JWT_SECRET)
+                        pass_img_url = f"{base_url}/api/v1/schedule/match-pass/{clean_bref}?sig={sig}"
+                        try:
+                            await wa_client.send_image_message(
+                                cust_phone,
+                                image_url=pass_img_url,
+                                caption=f"🎟️ *Official Match Pass #{clean_bref}* — Show this pass at kickoff!",
+                            )
+                        except Exception as img_err:
+                            logger.warning("Failed to send match-pass PNG (fallback path): %s", img_err)
+                except Exception as wa_err:
+                    logger.warning("Error dispatching Match Pass via fallback WhatsApp path: %s", wa_err)
 
         # Real-time WebSocket Broadcast (<300ms)
         await ws_manager.broadcast_event(

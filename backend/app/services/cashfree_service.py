@@ -226,6 +226,26 @@ class CashfreeService:
             "raw_response": {"mock": True, "link_id": link_id, "amount": amount_val},
         }
 
+    async def get_payment_link(self, link_id: str) -> Dict[str, Any]:
+        """Fetches active status and details of a Cashfree payment link (GET /links/{link_id})."""
+        endpoint = f"{self.base_url}/links/{link_id}"
+        headers = self.get_headers()
+
+        client_kwargs: Dict[str, Any] = {"timeout": 10.0}
+        if self._transport is not None:
+            client_kwargs["transport"] = self._transport
+
+        try:
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                resp = await client.get(endpoint, headers=headers)
+                if resp.status_code == 200:
+                    return resp.json()
+                logger.warning("Cashfree get_payment_link returned %s: %s", resp.status_code, resp.text)
+        except Exception as e:
+            logger.warning("Cashfree get_payment_link error: %s", e)
+
+        return {"link_id": link_id, "link_status": "UNKNOWN"}
+
     async def cancel_payment_link(self, link_id: str) -> Dict[str, Any]:
         """Cancels an active Cashfree payment link (POST /links/{link_id}/cancel)."""
         endpoint = f"{self.base_url}/links/{link_id}/cancel"
