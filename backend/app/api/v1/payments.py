@@ -478,6 +478,11 @@ async def cashfree_webhook(
     except Exception:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload")
 
+    return await _process_cashfree_event(payload=payload, session=session)
+
+
+async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
+    """Core processor for Cashfree webhook events and on-demand status syncs."""
     data = payload.get("data", payload)
     event_type = str(payload.get("type") or "").upper()
     link_status = str(data.get("link_status") or payload.get("link_status") or "").upper()
