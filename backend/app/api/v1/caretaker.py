@@ -1929,6 +1929,9 @@ async def release_no_show_slot(
     }
 
 
+ALLOWED_WS_ROLES = ("OWNER", "MANAGER", "CARETAKER")
+
+
 @router.websocket("/ws/{turf_id}")
 async def caretaker_websocket_endpoint(
     websocket: WebSocket,
@@ -1936,18 +1939,24 @@ async def caretaker_websocket_endpoint(
     token: Optional[str] = Query(default=None),
 ):
     """Realtime WebSocket endpoint pushing live slot changes in < 300ms (JWT-authenticated)."""
-    if not token:
+    if not token or not token.strip():
         await websocket.close(code=1008)
         return
 
     try:
-        payload = decode_access_token(token)
+        payload = decode_access_token(token.strip())
+        if not isinstance(payload, dict):
+            await websocket.close(code=1008)
+            return
+
         staff_id = payload.get("sub")
         mobile = payload.get("mobile")
         staff = get_staff_by_id(staff_id) if staff_id else None
         if not staff and mobile:
             staff = get_staff_by_mobile(mobile)
-        if not staff or staff.get("status") != "Active":
+
+        role = str(staff.get("role") or "").upper() if staff else ""
+        if not staff or staff.get("status") != "Active" or role not in ALLOWED_WS_ROLES:
             await websocket.close(code=1008)
             return
     except Exception:

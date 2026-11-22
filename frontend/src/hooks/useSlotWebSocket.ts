@@ -1,11 +1,26 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { TurfSlot, WebSocketSlotEvent, SlotStatus } from '../types/slot';
 
+const TOKEN_STORAGE_KEY = 'pitchbox_token';
+const AUTH_CHANGE_EVENT = 'pitchbox:auth-change';
+
 interface UseSlotWebSocketOptions {
   turfId: string;
   initialSlots: TurfSlot[];
   onEventReceived?: (event: WebSocketSlotEvent) => void;
 }
+
+const getAuthToken = (): string | null => {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    const token = window.localStorage.getItem(TOKEN_STORAGE_KEY);
+    return token && token.trim().length > 0 ? token.trim() : null;
+  } catch {
+    return null;
+  }
+};
 
 export function useSlotWebSocket({
   turfId,
@@ -17,9 +32,49 @@ export function useSlotWebSocket({
   const [lastSyncTime, setLastSyncTime] = useState<Date>(new Date());
 
   const wsRef = useRef<WebSocket | null>(null);
+  const activeTokenRef = useRef<string | null>(null);
   const reconnectAttemptsRef = useRef<number>(0);
   const heartbeatIntervalRef = useRef<number | null>(null);
   const reconnectTimeoutRef = useRef<number | null>(null);
+  const isUnmountedRef = useRef<boolean>(false);
+  const onEventReceivedRef = useRef(onEventReceived);
+
+  useEffect(() => {
+    onEventReceivedRef.current = onEventReceived;
+  }, [onEventReceived]);
+
+  const clearTimers = useCallback(() => {
+    if (heartbeatIntervalRef.current !== null) {
+      window.clearInterval(heartbeatIntervalRef.current);
+      heartbeatIntervalRef.current = null;
+    }
+    if (reconnectTimeoutRef.current !== null) {
+      window.clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+  }, []);
+
+  const closeWebSocket = useCallback(() => {
+    clearTimers();
+    const ws = wsRef.current;
+    wsRef.current = null;
+    activeTokenRef.current = null;
+
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      if (
+        ws.readyState === WebSocket.OPEN ||
+        ws.readyState === WebSocket.CONNECTING
+      ) {
+        ws.close();
+      }
+    }
+
+    setIsConnected(false);
+  }, [clearTimers]);
 
   const applyEventToSlots = useCallback((event: WebSocketSlotEvent) => {
     setSlots((prevSlots) =>
@@ -80,30 +135,55 @@ export function useSlotWebSocket({
       })
     );
     setLastSyncTime(new Date());
-    if (onEventReceived) {
-      onEventReceived(event);
+    if (onEventReceivedRef.current) {
+      onEventReceivedRef.current(event);
     }
-  }, [onEventReceived]);
+  }, []);
 
   const connectWebSocket = useCallback(() => {
-    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') {
+    if (
+      isUnmountedRef.current ||
+      typeof window === 'undefined' ||
+      typeof WebSocket === 'undefined'
+    ) {
       return;
     }
+
+    const token = getAuthToken();
+    if (!token) {
+      closeWebSocket();
+      return;
+    }
+
+    if (
+      wsRef.current &&
+      activeTokenRef.current === token &&
+      (wsRef.current.readyState === WebSocket.OPEN ||
+        wsRef.current.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+
+    closeWebSocket();
 
     try {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const host = window.location.host || 'localhost:8000';
-      const wsUrl = `${protocol}//${host}/api/v1/crm/ws/${turfId}`;
+      const wsUrl = `${protocol}//${host}/api/v1/crm/ws/${turfId}?token=${encodeURIComponent(token)}`;
 
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
+      activeTokenRef.current = token;
 
       ws.onopen = () => {
+        if (wsRef.current !== ws || isUnmountedRef.current) {
+          return;
+        }
         setIsConnected(true);
         reconnectAttemptsRef.current = 0;
         setLastSyncTime(new Date());
 
-        if (heartbeatIntervalRef.current) {
+        if (heartbeatIntervalRef.current !== null) {
           window.clearInterval(heartbeatIntervalRef.current);
         }
         heartbeatIntervalRef.current = window.setInterval(() => {
@@ -114,6 +194,9 @@ export function useSlotWebSocket({
       };
 
       ws.onmessage = (messageEvent) => {
+        if (wsRef.current !== ws || isUnmountedRef.current) {
+          return;
+        }
         if (messageEvent.data === 'pong') {
           setLastSyncTime(new Date());
           return;
@@ -126,11 +209,36 @@ export function useSlotWebSocket({
         }
       };
 
-      ws.onclose = () => {
-        setIsConnected(false);
-        if (heartbeatIntervalRef.current) {
-          window.clearInterval(heartbeatIntervalRef.current);
+      ws.onclose = (closeEvent) => {
+        if (wsRef.current !== ws) {
+          return;
         }
+        wsRef.current = null;
+        activeTokenRef.current = null;
+        setIsConnected(false);
+
+        if (heartbeatIntervalRef.current !== null) {
+          window.clearInterval(heartbeatIntervalRef.current);
+          heartbeatIntervalRef.current = null;
+        }
+
+        if (isUnmountedRef.current) {
+          return;
+        }
+
+        // Unauthorized / policy violation: stop reconnecting until a new token is stored
+        if (closeEvent.code === 1008) {
+          reconnectAttemptsRef.current = 0;
+          return;
+        }
+
+        // Only reconnect if a token is still present in localStorage
+        const currentToken = getAuthToken();
+        if (!currentToken) {
+          reconnectAttemptsRef.current = 0;
+          return;
+        }
+
         const backoffMs = Math.min(1000 * Math.pow(2, reconnectAttemptsRef.current), 15000);
         reconnectAttemptsRef.current += 1;
         reconnectTimeoutRef.current = window.setTimeout(() => {
@@ -139,27 +247,64 @@ export function useSlotWebSocket({
       };
 
       ws.onerror = () => {
-        ws.close();
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.close();
+        }
       };
     } catch {
+      wsRef.current = null;
+      activeTokenRef.current = null;
       setIsConnected(false);
     }
-  }, [turfId, applyEventToSlots]);
+  }, [turfId, applyEventToSlots, closeWebSocket]);
 
   useEffect(() => {
-    connectWebSocket();
-    return () => {
-      if (heartbeatIntervalRef.current) {
-        window.clearInterval(heartbeatIntervalRef.current);
+    isUnmountedRef.current = false;
+
+    const handleAuthChange = () => {
+      const token = getAuthToken();
+      if (!token) {
+        reconnectAttemptsRef.current = 0;
+        closeWebSocket();
+        return;
       }
-      if (reconnectTimeoutRef.current) {
-        window.clearTimeout(reconnectTimeoutRef.current);
-      }
-      if (wsRef.current) {
-        wsRef.current.close();
+
+      if (
+        !wsRef.current ||
+        activeTokenRef.current !== token ||
+        (wsRef.current.readyState !== WebSocket.OPEN &&
+          wsRef.current.readyState !== WebSocket.CONNECTING)
+      ) {
+        reconnectAttemptsRef.current = 0;
+        connectWebSocket();
       }
     };
-  }, [connectWebSocket]);
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== TOKEN_STORAGE_KEY) {
+        return;
+      }
+      handleAuthChange();
+    };
+
+    if (getAuthToken()) {
+      connectWebSocket();
+    }
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', handleStorage);
+      window.addEventListener(AUTH_CHANGE_EVENT, handleAuthChange);
+    }
+
+    return () => {
+      isUnmountedRef.current = true;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('storage', handleStorage);
+        window.removeEventListener(AUTH_CHANGE_EVENT, handleAuthChange);
+      }
+      closeWebSocket();
+    };
+  }, [connectWebSocket, closeWebSocket]);
 
   const updateSlotOptimistically = useCallback(
     (slotId: string, updater: (slot: TurfSlot) => TurfSlot) => {
