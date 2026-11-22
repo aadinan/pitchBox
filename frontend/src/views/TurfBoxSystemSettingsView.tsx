@@ -13,8 +13,6 @@ export interface SystemSettingsState {
   autoNotifyWaitingSquads: boolean;
   metaPhoneNumberId: string;
   metaWabaId: string;
-  metaAccessToken: string;
-  webhookVerifyToken: string;
 }
 
 const DEFAULT_SYSTEM_SETTINGS: SystemSettingsState = {
@@ -30,8 +28,6 @@ const DEFAULT_SYSTEM_SETTINGS: SystemSettingsState = {
   autoNotifyWaitingSquads: true,
   metaPhoneNumberId: '109482716501928',
   metaWabaId: '982374615283910',
-  metaAccessToken: 'EAAGm0PX4ZCpsBAJ9x8K2vL1qW0pLmN4...',
-  webhookVerifyToken: 'turfbox_verify_kochi_2025_secret',
 };
 
 export const TurfBoxSystemSettingsView: React.FC = () => {
@@ -367,28 +363,8 @@ export const TurfBoxSystemSettingsView: React.FC = () => {
             </div>
           </div>
 
-          <div>
-            <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
-              Permanent System User Access Token
-            </label>
-            <input
-              type={showSecrets ? 'text' : 'password'}
-              value={config.metaAccessToken}
-              onChange={(e) => setConfig({ ...config, metaAccessToken: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
-              Webhook Verify Token
-            </label>
-            <input
-              type={showSecrets ? 'text' : 'password'}
-              value={config.webhookVerifyToken}
-              onChange={(e) => setConfig({ ...config, webhookVerifyToken: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500"
-            />
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-600">
+            <span className="font-bold text-slate-800">Production Security Guardrail:</span> Meta Graph API Access Token and Webhook Verify Secret are strictly configured via server environment variables (<code className="font-mono text-teal-700 font-bold">.env</code>) and are never exposed over the client CRM.
           </div>
         </div>
       </form>

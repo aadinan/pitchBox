@@ -115,9 +115,10 @@ jobs:
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install Dependencies, Run Vitest & Build PWA
+      - name: Install Dependencies, Type Check, Run Vitest & Build PWA
         run: |
           cd frontend
           npm ci
-          npm test -- --run
+          npx tsc --noEmit
+          npx vitest run
           npm run build

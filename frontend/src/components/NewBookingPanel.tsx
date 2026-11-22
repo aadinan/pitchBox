@@ -43,13 +43,25 @@ const TIME_OPTIONS = [
   '11:30 PM',
 ];
 
-function computeDurationHours(start: string, end: string): number {
-  const startIdx = TIME_OPTIONS.indexOf(start);
-  const endIdx = TIME_OPTIONS.indexOf(end);
-  if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
+export function parseTimeMinutes(timeStr: string): number {
+  const match = timeStr.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!match) return 0;
+  let hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10);
+  const period = match[3].toUpperCase();
+  if (period === 'PM' && hours !== 12) hours += 12;
+  if (period === 'AM' && hours === 12) hours = 0;
+  return hours * 60 + minutes;
+}
+
+export function computeDurationHours(start: string, end: string): number {
+  const startMins = parseTimeMinutes(start);
+  const endMins = parseTimeMinutes(end);
+  const diffMins = endMins - startMins;
+  if (diffMins <= 0) {
     return 1;
   }
-  return Math.max(1, (endIdx - startIdx) * 0.5);
+  return Math.max(0.5, Math.round((diffMins / 60) * 10) / 10);
 }
 
 function triggerHaptic(): void {

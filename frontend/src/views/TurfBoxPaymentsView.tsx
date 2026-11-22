@@ -100,10 +100,12 @@ const INITIAL_PAYMENTS: PaymentLedgerItem[] = [
 
 interface TurfBoxPaymentsViewProps {
   onOpenOfflinePaymentModal?: () => void;
+  onFinancialMutation?: () => void;
 }
 
 export const TurfBoxPaymentsView: React.FC<TurfBoxPaymentsViewProps> = ({
   onOpenOfflinePaymentModal,
+  onFinancialMutation,
 }) => {
   const [records, setRecords] = useState<PaymentLedgerItem[]>(INITIAL_PAYMENTS);
   const [groundFilter, setGroundFilter] = useState<'ALL' | GroundTab>('ALL');
@@ -162,6 +164,7 @@ export const TurfBoxPaymentsView: React.FC<TurfBoxPaymentsViewProps> = ({
         item.payment_id === paymentId ? { ...item, approval_status: newStatus } : item
       )
     );
+    onFinancialMutation?.();
   };
 
   const handleApproveAllPending = async () => {
@@ -180,6 +183,7 @@ export const TurfBoxPaymentsView: React.FC<TurfBoxPaymentsViewProps> = ({
           : item
       )
     );
+    onFinancialMutation?.();
   };
 
   const filteredRecords = useMemo(() => {

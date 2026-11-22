@@ -95,7 +95,13 @@ const INITIAL_HANDOVERS: HandoverRecord[] = [
   },
 ];
 
-export const TurfBoxCashHandoverView: React.FC = () => {
+export interface TurfBoxCashHandoverViewProps {
+  onFinancialMutation?: () => void;
+}
+
+export const TurfBoxCashHandoverView: React.FC<TurfBoxCashHandoverViewProps> = ({
+  onFinancialMutation,
+}) => {
   const [staffHoldings, setStaffHoldings] = useState<StaffHoldingCard[]>(INITIAL_STAFF_HOLDINGS);
   const [handovers, setHandovers] = useState<HandoverRecord[]>(INITIAL_HANDOVERS);
   const [fromStaff, setFromStaff] = useState<string>('Ramesh (Day Caretaker)');
@@ -174,6 +180,7 @@ export const TurfBoxCashHandoverView: React.FC = () => {
     } catch {
       // Keep optimistic state
     }
+    onFinancialMutation?.();
   };
 
   const handleHandoverAction = async (handoverId: string, action: 'APPROVE' | 'REJECT') => {
@@ -242,6 +249,7 @@ export const TurfBoxCashHandoverView: React.FC = () => {
     } catch {
       // Keep optimistic state
     }
+    onFinancialMutation?.();
   };
 
   const totalPhysicalCash = staffHoldings.reduce((acc, s) => acc + s.cash_in_hand, 0);

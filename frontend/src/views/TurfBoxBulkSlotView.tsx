@@ -250,6 +250,8 @@ export const TurfBoxBulkSlotView: React.FC = () => {
             start_time: startDt,
             end_time: endDt,
             reason: blockReason,
+            pitch_ids: selectedGrounds,
+            selected_days: selectedDays,
           }),
         }).catch(() => null);
       } catch {

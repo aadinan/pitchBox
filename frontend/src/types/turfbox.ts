@@ -54,6 +54,7 @@ export interface BookingRecord {
   notes?: string;
   voucher_code?: string;
   source?: 'WHATSAPP' | 'WALK_IN' | string;
+  match_pass_url?: string;
 }
 
 export interface GroundRevenueBreakdown {

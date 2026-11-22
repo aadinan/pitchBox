@@ -95,7 +95,11 @@ const INITIAL_EXPENSES: TurfExpenseItem[] = [
   },
 ];
 
-export const TurfBoxExpensesView: React.FC = () => {
+export interface TurfBoxExpensesViewProps {
+  onFinancialMutation?: () => void;
+}
+
+export const TurfBoxExpensesView: React.FC<TurfBoxExpensesViewProps> = ({ onFinancialMutation }) => {
   const [expenses, setExpenses] = useState<TurfExpenseItem[]>(INITIAL_EXPENSES);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [dateFilter, setDateFilter] = useState<string>('');
@@ -168,6 +172,7 @@ export const TurfBoxExpensesView: React.FC = () => {
     } catch {
       // Keep local state
     }
+    onFinancialMutation?.();
   };
 
   const handleApprovalToggle = async (
@@ -192,6 +197,7 @@ export const TurfBoxExpensesView: React.FC = () => {
     } catch {
       // Keep optimistic state
     }
+    onFinancialMutation?.();
   };
 
   const filteredExpenses = expenses.filter((item) => {

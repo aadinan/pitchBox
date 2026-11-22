@@ -375,6 +375,9 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
   const handleLoginSuccess = (user: AuthUser, token: string) => {
     setCurrentUser(user);
     setAuthToken(token);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('pitchbox:auth-change'));
+    }
     if (user.role.toUpperCase() === 'CARETAKER') {
       setActiveTab('pos');
     } else if (user.role.toUpperCase() === 'MANAGER') {
@@ -389,6 +392,9 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     localStorage.removeItem('pitchbox_user');
     setCurrentUser(null);
     setAuthToken(null);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('pitchbox:auth-change'));
+    }
   };
 
   const fetchLiveBookings = useCallback(async () => {
@@ -422,6 +428,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
               status: b.status as BookingRecordStatus,
               notes: b.notes,
               source: b.source || 'WALK_IN',
+              match_pass_url: b.match_pass_url,
             }));
             // Deduplicate by booking_ref, prioritizing Confirmed/Completed over Held
             const statusPriority: Record<string, number> = {
@@ -517,7 +524,15 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     initialSlots: initialSlotsOverride ?? INITIAL_DEMO_SLOTS,
     onEventReceived: () => {
       fetchLiveBookings();
-      fetchFinancialSnapshot();
+      fetchLiveSlots();
+      if (
+        currentUser &&
+        ['OWNER', 'SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(
+          currentUser.role?.toUpperCase() || ''
+        )
+      ) {
+        fetchFinancialSnapshot();
+      }
     },
   });
 
@@ -526,7 +541,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
       const token = typeof localStorage !== 'undefined' ? localStorage.getItem('pitchbox_token') : null;
       const headers: Record<string, string> = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      const res = await fetch(`/api/v1/crm/slots/${DEFAULT_TURF_ID}`, { headers });
+      const res = await fetch(`/api/v1/crm/slots/${DEFAULT_TURF_ID}?date=${selectedDate}&target_date=${selectedDate}`, { headers });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data) && data.length > 0) {
@@ -534,6 +549,9 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
             slot_id: s.slot_id,
             turf_id: s.turf_id || DEFAULT_TURF_ID,
             pitch_type: (s.pitch_type || '7s Football') as PitchType,
+            court_name: s.court_name || s.ground_name || (s.pitch_type || '7s Football'),
+            ground_name: s.ground_name || s.court_name || (s.pitch_type || '7s Football'),
+            ground_id: s.ground_id || 'MCGA',
             start_time: s.start_time,
             end_time: s.end_time,
             status: s.status as any,
@@ -555,19 +573,27 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     } catch {
       // Keep offline/in-memory fallback
     }
-  }, [setSlots]);
+  }, [selectedDate, setSlots]);
 
   useEffect(() => {
+    if (!currentUser || publicBookTurfId) return;
+    const canViewFinance = ['OWNER', 'SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(
+      currentUser.role?.toUpperCase() || ''
+    );
     fetchLiveBookings();
-    fetchFinancialSnapshot();
+    if (canViewFinance) {
+      fetchFinancialSnapshot();
+    }
     fetchLiveSlots();
     const interval = setInterval(() => {
       fetchLiveBookings();
-      fetchFinancialSnapshot();
+      if (canViewFinance) {
+        fetchFinancialSnapshot();
+      }
       fetchLiveSlots();
     }, 5000);
     return () => clearInterval(interval);
-  }, [fetchLiveBookings, fetchFinancialSnapshot, fetchLiveSlots]);
+  }, [currentUser, publicBookTurfId, fetchLiveBookings, fetchFinancialSnapshot, fetchLiveSlots]);
 
   useEffect(() => {
     const handleRouteChange = () => {
@@ -1237,15 +1263,16 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
             ) : activeTab === 'payments' ? (
               <TurfBoxPaymentsView
                 onOpenOfflinePaymentModal={() => setActiveTab('offline_payment')}
+                onFinancialMutation={fetchFinancialSnapshot}
               />
             ) : activeTab === 'offline_payment' ? (
-              <TurfBoxOfflinePaymentView />
+              <TurfBoxOfflinePaymentView onFinancialMutation={fetchFinancialSnapshot} />
             ) : activeTab === 'daily_register' ? (
               <TurfBoxMasterRegisterView />
             ) : activeTab === 'handover' ? (
-              <TurfBoxCashHandoverView />
+              <TurfBoxCashHandoverView onFinancialMutation={fetchFinancialSnapshot} />
             ) : activeTab === 'expenses' || activeTab === 'finance' ? (
-              <TurfBoxExpensesView />
+              <TurfBoxExpensesView onFinancialMutation={fetchFinancialSnapshot} />
             ) : activeTab === 'partner_profit' ? (
               <TurfBoxPartnerProfitView />
             ) : activeTab === 'reports' ? (

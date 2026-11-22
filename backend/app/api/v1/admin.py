@@ -10,16 +10,17 @@ import json
 import uuid
 import logging
 from pathlib import Path
-from typing import List, Optional, Literal, Dict, Any, Union
+from typing import List, Optional, Literal, Dict, Any, Union, Set
 from datetime import datetime, date, timezone, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, status
 from pydantic import BaseModel, Field, AliasChoices, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, cast, String
 
 from backend.app.core.database import get_db
 from backend.app.models.slot import Slot
+from backend.app.models.pitch import Pitch
 from backend.app.models.booking import Booking
 from backend.app.models.ledger import TurfBalance, EscrowLedger, OwnerAutoOffsetLedger
 from backend.app.models.voucher import CreditVoucher
@@ -175,10 +176,11 @@ class CashHandoverOverviewResponse(BaseModel):
 
 class BulkBlockRequest(BaseModel):
     turf_id: uuid.UUID
-    pitch_ids: Optional[List[uuid.UUID]] = None
+    pitch_ids: Optional[List[Any]] = None
     start_time: datetime
     end_time: datetime
     reason: str = Field(default="MAINTENANCE", description="MAINTENANCE, TOURNAMENT, or RAIN")
+    selected_days: Optional[List[str]] = None
 
 
 class BulkBlockResponse(BaseModel):
@@ -956,20 +958,58 @@ async def bulk_block_slots(
     if payload.end_time <= payload.start_time:
         raise HTTPException(status_code=400, detail="end_time must be after start_time")
 
+    resolved_pitch_uuids: Optional[List[uuid.UUID]] = None
+    if payload.pitch_ids:
+        resolved_pitch_uuids = []
+        unresolved_codes: Set[str] = set()
+        for p in payload.pitch_ids:
+            try:
+                resolved_pitch_uuids.append(uuid.UUID(str(p)))
+            except ValueError:
+                unresolved_codes.add(str(p).upper())
+        if unresolved_codes:
+            pitches_res = await session.execute(
+                select(Pitch).where(Pitch.turf_id == payload.turf_id)
+            )
+            for pitch in pitches_res.scalars().all():
+                p_name_upper = pitch.name.upper()
+                for code in unresolved_codes:
+                    if (
+                        code in p_name_upper
+                        or (code == "MCGA" and ("A" in p_name_upper or "7S" in p_name_upper))
+                        or (code == "MCGB" and ("B" in p_name_upper or "5S" in p_name_upper))
+                        or (code == "MCGC" and ("C" in p_name_upper or "CRICKET" in p_name_upper or "BOX" in p_name_upper))
+                    ):
+                        resolved_pitch_uuids.append(pitch.id)
+
     stmt = select(Slot).where(
         Slot.turf_id == payload.turf_id,
         Slot.start_time >= payload.start_time,
         Slot.end_time <= payload.end_time,
     )
-    if payload.pitch_ids:
-        stmt = stmt.where(Slot.pitch_id.in_(payload.pitch_ids))
+    if resolved_pitch_uuids is not None:
+        if resolved_pitch_uuids:
+            stmt = stmt.where(Slot.pitch_id.in_(resolved_pitch_uuids))
+        else:
+            stmt = stmt.where(False)
 
     result = await session.execute(stmt)
     slots = result.scalars().all()
 
+    day_abbrs = {"MON": 0, "TUE": 1, "WED": 2, "THU": 3, "FRI": 4, "SAT": 5, "SUN": 6}
+    selected_day_indices: Optional[Set[int]] = None
+    if payload.selected_days:
+        selected_day_indices = set()
+        for d in payload.selected_days:
+            clean_d = str(d)[:3].upper()
+            if clean_d in day_abbrs:
+                selected_day_indices.add(day_abbrs[clean_d])
+
     blocked_ids: List[str] = []
     now = datetime.now(timezone.utc)
     for slot in slots:
+        if selected_day_indices is not None and slot.start_time.weekday() not in selected_day_indices:
+            continue
         if slot.status in ("AVAILABLE", "HELD"):
             slot.status = "BLOCKED"
             slot.updated_at = now
@@ -1048,6 +1088,68 @@ async def create_turf_voucher(
         voucher.code = payload.code.strip().upper()
 
     session.add(voucher)
+    await session.commit()
+    await session.refresh(voucher)
+
+    return VoucherItemResponse(
+        voucher_id=str(voucher.id),
+        turf_id=str(voucher.turf_id),
+        customer_phone=voucher.customer_phone,
+        amount=float(_q2(voucher.amount)),
+        status=voucher.status,
+        expires_at=voucher.expires_at.isoformat() if voucher.expires_at else "",
+        created_at=voucher.created_at.isoformat() if getattr(voucher, "created_at", None) else None,
+        redeemed_at=voucher.redeemed_at.isoformat() if getattr(voucher, "redeemed_at", None) else None,
+    )
+
+
+@router.post("/vouchers/{voucher_id}/redeem", response_model=VoucherItemResponse)
+async def redeem_turf_voucher(
+    voucher_id: str,
+    session: AsyncSession = Depends(get_db),
+    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+):
+    """Redeems an active single-venue credit voucher."""
+    voucher: Optional[CreditVoucher] = None
+    try:
+        v_uuid = uuid.UUID(voucher_id)
+        stmt = select(CreditVoucher).where(CreditVoucher.id == v_uuid).with_for_update()
+        res = await session.execute(stmt)
+        voucher = res.scalar_one_or_none()
+    except ValueError:
+        pass
+
+    if not voucher:
+        stmt = (
+            select(CreditVoucher)
+            .where(CreditVoucher.code == voucher_id.upper())
+            .with_for_update()
+        )
+        res = await session.execute(stmt)
+        voucher = res.scalar_one_or_none()
+
+    if not voucher:
+        clean_prefix = voucher_id.upper().replace("VCH-", "")
+        stmt = (
+            select(CreditVoucher)
+            .where(cast(CreditVoucher.id, String).startswith(clean_prefix.lower()))
+            .with_for_update()
+        )
+        res = await session.execute(stmt)
+        voucher = res.scalar_one_or_none()
+
+    if not voucher:
+        raise HTTPException(status_code=404, detail="Voucher not found")
+
+    if voucher.status == "REDEEMED":
+        raise HTTPException(status_code=400, detail="Voucher already redeemed")
+
+    now = datetime.now(timezone.utc)
+    if voucher.expires_at and voucher.expires_at < now:
+        raise HTTPException(status_code=400, detail="Voucher has expired")
+
+    voucher.status = "REDEEMED"
+    voucher.redeemed_at = now
     await session.commit()
     await session.refresh(voucher)
 

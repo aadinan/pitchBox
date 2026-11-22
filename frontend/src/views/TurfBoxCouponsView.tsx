@@ -256,7 +256,19 @@ export const TurfBoxCouponsView: React.FC = () => {
     notify(`Issued ${newItem.code} (${newItem.title}). Saved to facility vouchers.`);
   };
 
-  const handleRedeemOneTap = (id: string) => {
+  const handleRedeemOneTap = async (id: string) => {
+    try {
+      const res = await fetch(`/api/v1/admin/vouchers/${encodeURIComponent(id)}/redeem`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        notify(err.detail || 'Failed to redeem voucher on server');
+        return;
+      }
+    } catch {
+      // Offline fallback
+    }
     setRecords((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;

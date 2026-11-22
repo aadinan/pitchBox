@@ -22,6 +22,7 @@ from sqlalchemy.orm import selectinload
 
 from backend.app.core.config import DEFAULT_TURF_ID
 from backend.app.core.database import get_db, async_session_factory
+from backend.app.core.security import generate_match_pass_signature
 from backend.app.models.slot import Slot
 from backend.app.models.booking import Booking
 from backend.app.models.base import SlotStatus, CheckinStatus
@@ -130,6 +131,7 @@ class CancelBookingResponse(BaseModel):
     owner_credited: float = 0.0
     platform_retained: float = 0.0
     message: str
+    slot_id: Optional[str] = None
 
 
 class CallAttemptRequest(BaseModel):
@@ -209,6 +211,8 @@ class BookingDetailResponse(BaseModel):
     notes: Optional[str] = None
     source: Optional[str] = "WALK_IN"
     duration_hours: Optional[float] = 1.0
+    match_pass_url: Optional[str] = None
+    slot_id: Optional[str] = None
 
 
 def _resolve_ground_name(ground_id: Optional[str]) -> str:
@@ -817,6 +821,7 @@ async def _fetch_slots_payload(
                 turf_id=str(effective_turf_id),
             )
             for s_info in consecutive:
+                s_info["court_name"] = s_info.get("ground_name") or g.name
                 slot_st = datetime.fromisoformat(s_info["start_time"])
                 slot_st_ist = _to_ist(slot_st)
                 slot_key = (g.code, slot_st_ist.strftime("%Y-%m-%d %H:%M"))
@@ -928,6 +933,7 @@ async def _fetch_slots_payload(
                 "price": float(s.price),
                 "ground_id": slot_ground_id,
                 "ground_name": slot_ground_name,
+                "court_name": slot_ground_name,
                 "pitch_type": _resolve_pitch_type(slot_ground_id),
                 "date": s_date.isoformat(),
                 "time_range": f"{s_st_ist.strftime('%I:%M %p').lstrip('0')} - {s_et_ist.strftime('%I:%M %p').lstrip('0')}",
@@ -949,11 +955,13 @@ async def get_caretaker_slots(
     turf_id: Optional[uuid.UUID] = None,
     ground_id: Optional[str] = Query(default=None, description="Optional ground filter"),
     date: Optional[str] = Query(default=None, description="Target date YYYY-MM-DD"),
+    target_date: Optional[str] = Query(default=None, description="Alternative target date parameter"),
     days: int = Query(default=1, ge=1, le=7, description="Number of calendar days (1-7)"),
     session: AsyncSession = Depends(get_db),
     current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Authenticated CRM slot schedule endpoint."""
+    effective_date = target_date or date
     user_role = current_user.role.upper().replace(" ", "_")
     if user_role == "CARETAKER":
         assert_turf_access(current_user, turf_id)
@@ -970,7 +978,7 @@ async def get_caretaker_slots(
     return await _fetch_slots_payload(
         turf_id=turf_id,
         ground_id=ground_id,
-        date=date,
+        date=effective_date,
         days=days,
         session=session,
         redact_pii=False,
@@ -984,15 +992,17 @@ async def get_public_slots(
     turf_id: Optional[uuid.UUID] = None,
     ground_id: Optional[str] = Query(default=None, description="Optional ground filter"),
     date: Optional[str] = Query(default=None, description="Target date YYYY-MM-DD"),
+    target_date: Optional[str] = Query(default=None, description="Alternative target date parameter"),
     days: int = Query(default=1, ge=1, le=7, description="Number of calendar days (1-7)"),
     session: AsyncSession = Depends(get_db),
     current_user: Optional[UserAuthProfile] = Depends(get_optional_current_user),
 ):
     """Public slot availability endpoint; redacts customer_name and booking_ref when unauthenticated."""
+    effective_date = target_date or date
     return await _fetch_slots_payload(
         turf_id=turf_id,
         ground_id=ground_id,
-        date=date,
+        date=effective_date,
         days=days,
         session=session,
         redact_pii=(current_user is None),
@@ -1188,6 +1198,11 @@ async def create_crm_booking(
         "status": "Confirmed",
     }
 
+    clean_ref = (booking_ref or "").lstrip("#").strip().upper()
+    sig = generate_match_pass_signature(clean_ref) if clean_ref else None
+    match_pass_url = f"/api/v1/schedule/match-pass/{clean_ref}?sig={sig}" if clean_ref else None
+    slot_id_str = str(claimed_slots[0].id) if claimed_slots else None
+
     response_data = BookingDetailResponse(
         booking_id=str(booking_id),
         booking_ref=booking_ref,
@@ -1207,6 +1222,8 @@ async def create_crm_booking(
         status="Confirmed",
         notes=payload.notes,
         duration_hours=float(duration_hours_dec),
+        match_pass_url=match_pass_url,
+        slot_id=slot_id_str,
     )
 
     await ws_manager.broadcast_event(
@@ -1358,6 +1375,10 @@ async def list_crm_bookings(
                     end_dt = start_dt + timedelta(hours=duration_hrs)
 
         source = _infer_booking_source(b, meta)
+        clean_ref = (b.booking_ref or "").lstrip("#").strip().upper()
+        sig = generate_match_pass_signature(clean_ref) if clean_ref else None
+        match_pass_url = f"/api/v1/schedule/match-pass/{clean_ref}?sig={sig}" if clean_ref else None
+        b_slot_id_str = str(b.slot_id) if getattr(b, "slot_id", None) else (str(b_slot.id) if b_slot else None)
 
         detail = BookingDetailResponse(
             booking_id=str(b.id),
@@ -1379,6 +1400,8 @@ async def list_crm_bookings(
             notes=meta.get("notes") or b.notes,
             source=source,
             duration_hours=duration_hrs,
+            match_pass_url=match_pass_url,
+            slot_id=b_slot_id_str,
         )
         items.append((start_dt, detail))
 
@@ -1444,6 +1467,11 @@ async def list_crm_bookings(
             _format_slot_label(b_st, b_et) if b_st and b_et else "Time Slot"
         )
 
+        clean_ref = (b_ref or "").lstrip("#").strip().upper()
+        sig = generate_match_pass_signature(clean_ref) if clean_ref else None
+        match_pass_url = f"/api/v1/schedule/match-pass/{clean_ref}?sig={sig}" if clean_ref else None
+        b_slot_id_str = meta.get("slot_id")
+
         detail = BookingDetailResponse(
             booking_id=b_id,
             booking_ref=b_ref,
@@ -1464,6 +1492,8 @@ async def list_crm_bookings(
             notes=meta.get("notes"),
             source=meta.get("source", "WHATSAPP"),
             duration_hours=duration_hrs,
+            match_pass_url=match_pass_url,
+            slot_id=b_slot_id_str,
         )
         items.append((b_st or datetime.now(timezone.utc), detail))
 
@@ -1540,6 +1570,8 @@ async def cancel_crm_booking(
         owner_credited = float(_quantize_money(result.get("owner_credited", 0.0)))
         platform_retained = float(_quantize_money(result.get("platform_retained", 0.0)))
 
+        slot_id_str = str(booking.slot_id) if booking and getattr(booking, "slot_id", None) else None
+
         response_payload = CancelBookingResponse(
             status="cancelled",
             booking_id=str(b_uuid),
@@ -1549,6 +1581,7 @@ async def cancel_crm_booking(
             owner_credited=owner_credited,
             platform_retained=platform_retained,
             message=f"Booking cancelled under {tier} policy.",
+            slot_id=slot_id_str,
         )
 
         if turf_id_str:
@@ -1625,11 +1658,13 @@ async def delete_crm_booking(
     _BOOKING_EXT_METADATA.pop(booking_id, None)
     _BOOKING_EXT_METADATA[str(b_uuid)] = {"status": "Deleted"}
 
+    slot_id_str = str(booking.slot_id) if booking and getattr(booking, "slot_id", None) else None
+
     if turf_id_str:
         await ws_manager.broadcast_event(
             turf_id=turf_id_str,
             event_type="BOOKING_DELETED",
-            data={"booking_id": str(b_uuid), "status": "deleted"},
+            data={"booking_id": str(b_uuid), "slot_id": slot_id_str, "status": "deleted"},
         )
 
     return {"status": "deleted", "booking_id": booking_id}
@@ -1694,6 +1729,7 @@ async def pay_crm_booking(
             turf_id=str(booking.turf_id),
             event_type="SLOT_COMPLETED",
             data={
+                "slot_id": str(booking.slot_id) if getattr(booking, "slot_id", None) else None,
                 "booking_id": str(booking.id),
                 "booking_ref": booking.booking_ref,
                 "status": "COMPLETED",
@@ -1793,6 +1829,7 @@ async def checkin_match(
             turf_id=str(booking.turf_id),
             event_type="SLOT_IN_PLAY",
             data={
+                "slot_id": str(booking.slot_id) if getattr(booking, "slot_id", None) else None,
                 "booking_id": str(booking.id),
                 "booking_ref": booking.booking_ref,
                 "status": "BLUE",
@@ -1871,6 +1908,7 @@ async def settle_match(
             turf_id=str(booking.turf_id),
             event_type="SLOT_COMPLETED",
             data={
+                "slot_id": str(booking.slot_id) if getattr(booking, "slot_id", None) else None,
                 "booking_id": str(booking.id),
                 "booking_ref": booking.booking_ref,
                 "status": "COMPLETED",

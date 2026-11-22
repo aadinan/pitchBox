@@ -465,7 +465,10 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
 
               {/* Shareable High-Resolution Match Pass Graphic */}
               <a
-                href={`/api/v1/schedule/match-pass/${selectedMatchPass.booking_ref.replace('#', '')}`}
+                href={
+                  selectedMatchPass.match_pass_url ||
+                  `/api/v1/schedule/match-pass/${selectedMatchPass.booking_ref.replace('#', '')}`
+                }
                 target="_blank"
                 rel="noreferrer"
                 download={`match-pass-${selectedMatchPass.booking_ref.replace('#', '')}.png`}

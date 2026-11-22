@@ -679,6 +679,8 @@ export function getLocalDateKey(d: Date = new Date()): string {
 | :--- | :--- | :--- |
 | `Unable to find element by [data-testid="ground-section-..."]` in tests | UTC ISO date (`toISOString().slice(0, 10)`) desynced from local calendar date during early morning hours | Replace with local date formatting: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}` |
 | Modal unmount focus error | Active element lost or null when unmounting | Store `previousFocusRef.current = document.activeElement` before focus trap |
+| `TS2367: comparison appears to be unintentional` in WS handlers | Strict TypeScript discriminator union on `event_type` without CRM event variants | Extend `WebSocketSlotEvent['event_type']` with `BOOKING_CREATED`, `BOOKING_CANCELLED`, `BOOKING_DELETED` |
+| 50% multi-hour undercharge in duration math | `(endIdx - startIdx) * 0.5` applied to non-uniform time arrays (30m morning vs 60m peak) | Parse strings to absolute minutes via regex `^(\d{1,2}):(\d{2})\s*(AM\|PM)$` and compute `(endMins - startMins) / 60` |
 
 ---
 

@@ -80,20 +80,36 @@ export function useSlotWebSocket({
     setSlots((prevSlots) =>
       prevSlots.map((slot) => {
         const matchesSlotId = event.data.slot_id && slot.slot_id === event.data.slot_id;
+        const matchesBulkSlotId =
+          Array.isArray(event.data.slot_ids) && event.data.slot_ids.includes(slot.slot_id);
         const matchesBookingId =
           event.data.booking_id && slot.booking?.booking_id === event.data.booking_id;
 
-        if (!matchesSlotId && !matchesBookingId) {
+        if (!matchesSlotId && !matchesBulkSlotId && !matchesBookingId) {
           return slot;
         }
 
         let nextStatus: SlotStatus = slot.status;
-        if (event.event_type === 'SLOT_BOOKED') {
+        if (
+          event.event_type === 'SLOT_BOOKED' ||
+          event.event_type === 'BOOKING_CREATED' ||
+          event.event_type === 'BOOKING_CONFIRMED'
+        ) {
           nextStatus = 'BOOKED';
-        } else if (event.event_type === 'SLOT_HELD') {
+        } else if (
+          event.event_type === 'SLOT_HELD' ||
+          event.event_type === 'BOOKING_HELD'
+        ) {
           nextStatus = 'HELD';
-        } else if (event.event_type === 'SLOT_AVAILABLE') {
+        } else if (
+          event.event_type === 'SLOT_AVAILABLE' ||
+          event.event_type === 'BOOKING_DELETED'
+        ) {
           nextStatus = 'AVAILABLE';
+        } else if (event.event_type === 'BOOKING_CANCELLED') {
+          nextStatus = 'CANCELLED_CREDITED';
+        } else if (event.event_type === 'SLOTS_BULK_BLOCKED' || matchesBulkSlotId) {
+          nextStatus = 'BLOCKED';
         } else if (event.event_type === 'SLOT_IN_PLAY' || event.data.status === 'BLUE') {
           nextStatus = 'IN_PLAY';
         } else if (event.event_type === 'SLOT_LATE_OVERDUE') {
@@ -103,6 +119,8 @@ export function useSlotWebSocket({
         } else if (event.event_type === 'SLOT_NO_SHOW_RELEASED') {
           nextStatus = 'NO_SHOW_RELEASED';
         }
+
+        const isSlotFreed = nextStatus === 'AVAILABLE' || nextStatus === 'BLOCKED' || nextStatus === 'CANCELLED_CREDITED';
 
         const updatedBooking = slot.booking
           ? {
@@ -130,7 +148,7 @@ export function useSlotWebSocket({
           ...slot,
           status: nextStatus,
           hold_expires_at: event.data.hold_expires_at ?? slot.hold_expires_at,
-          booking: nextStatus === 'AVAILABLE' ? undefined : updatedBooking,
+          booking: isSlotFreed ? undefined : updatedBooking,
         };
       })
     );

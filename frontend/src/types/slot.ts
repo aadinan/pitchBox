@@ -49,6 +49,7 @@ export interface TurfSlot {
   cross_midnight_end_date?: string;
   ground_name?: string;
   ground_id?: string;
+  court_name?: string;
 }
 
 export interface Ground {
@@ -89,7 +90,13 @@ export interface WebSocketSlotEvent {
     | 'SLOT_COMPLETED'
     | 'SLOT_NO_SHOW_RELEASED'
     | 'SLOTS_BULK_BLOCKED'
-    | 'FLASH_FILL_ACTIVE';
+    | 'FLASH_FILL_ACTIVE'
+    | 'BOOKING_CREATED'
+    | 'BOOKING_CONFIRMED'
+    | 'BOOKING_HELD'
+    | 'BOOKING_CANCELLED'
+    | 'BOOKING_DELETED'
+    | string;
   turf_id: string;
   data: {
     slot_id?: string;

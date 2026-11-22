@@ -15,6 +15,11 @@ export interface OfflineCollectionEntry {
   logged_at: string;
 }
 
+export interface TurfBoxOfflinePaymentViewProps {
+  onFinancialMutation?: () => void;
+  selectedBooking?: any;
+}
+
 const INITIAL_OFFLINE_ENTRIES: OfflineCollectionEntry[] = [
   {
     payment_id: 'OFF-401',
@@ -57,7 +62,10 @@ const INITIAL_OFFLINE_ENTRIES: OfflineCollectionEntry[] = [
   },
 ];
 
-export const TurfBoxOfflinePaymentView: React.FC = () => {
+export const TurfBoxOfflinePaymentView: React.FC<TurfBoxOfflinePaymentViewProps> = ({
+  onFinancialMutation,
+  selectedBooking,
+}) => {
   const [entries, setEntries] = useState<OfflineCollectionEntry[]>(INITIAL_OFFLINE_ENTRIES);
   const [bookingRef, setBookingRef] = useState('TB-8430');
   const [customerName, setCustomerName] = useState('');
@@ -68,6 +76,7 @@ export const TurfBoxOfflinePaymentView: React.FC = () => {
   const [staffName, setStaffName] = useState('Ramesh (Caretaker)');
   const [notes, setNotes] = useState('');
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const handleLogOfflinePayment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,6 +88,13 @@ export const TurfBoxOfflinePaymentView: React.FC = () => {
     const cleanRef = bookingRef.trim().toUpperCase() || 'WALK-IN';
     const cleanPhone = customerPhone.trim() || '+91 98000 00000';
     const cleanNotes = notes.trim() || 'Counter collection logged';
+
+    // Compute payment category based on due balance / walk-in status
+    const category = cleanRef === 'WALK-IN'
+      ? 'WALK_IN'
+      : selectedBooking && selectedBooking.due_balance !== undefined
+        ? (numericAmount >= (selectedBooking.due_balance || 0) ? 'BALANCE' : 'ADVANCE')
+        : (numericAmount >= 1000 ? 'BALANCE' : 'ADVANCE');
 
     let returnedId = `OFF-${400 + entries.length + 1}`;
     try {
@@ -92,18 +108,21 @@ export const TurfBoxOfflinePaymentView: React.FC = () => {
           ground_id: groundId,
           amount: numericAmount,
           payment_mode: paymentMode,
-          payment_category: 'MATCH_FEE',
+          payment_category: category,
           notes: cleanNotes,
         }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.record && data.record.payment_id) {
-          returnedId = data.record.payment_id;
-        }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || `Server returned ${res.status}`);
       }
-    } catch {
-      // optimistic update
+      const data = await res.json();
+      if (data && data.record && data.record.payment_id) {
+        returnedId = data.record.payment_id;
+      }
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Failed to record offline payment on server.');
+      return;
     }
 
     const newEntry: OfflineCollectionEntry = {
@@ -127,9 +146,11 @@ export const TurfBoxOfflinePaymentView: React.FC = () => {
         ' '
       )}) for ${newEntry.customer_name}. Sent to Owner Approval Queue.`
     );
+    setErrorMessage(null);
     setCustomerName('');
     setCustomerPhone('');
     setNotes('');
+    onFinancialMutation?.();
   };
 
   const staffHoldings = useMemo(() => {
@@ -177,6 +198,19 @@ export const TurfBoxOfflinePaymentView: React.FC = () => {
             type="button"
             onClick={() => setBannerMessage(null)}
             className="text-emerald-700 hover:underline ml-4"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-900 rounded-2xl p-4 text-xs font-bold flex items-center justify-between">
+          <span>{errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="text-rose-700 hover:underline ml-4"
           >
             Dismiss
           </button>
