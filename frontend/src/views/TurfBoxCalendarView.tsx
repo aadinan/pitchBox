@@ -28,8 +28,6 @@ interface TurfBoxCalendarViewProps {
   groundsOverride?: GroundConfig[];
 }
 
-
-
 export const DEFAULT_GROUNDS: GroundConfig[] = [
   {
     id: 'grd-mcga',
@@ -72,6 +70,16 @@ export const DEFAULT_GROUNDS: GroundConfig[] = [
   },
 ];
 
+function triggerHaptic(): void {
+  if (typeof window !== 'undefined' && 'vibrate' in navigator) {
+    try {
+      navigator.vibrate(10);
+    } catch (_) {
+      // Ignore vibration errors on unsupported or restricted devices
+    }
+  }
+}
+
 export function formatTime12(h: number, m: number): string {
   const normH = ((h % 24) + 24) % 24;
   const period = normH < 12 ? 'AM' : 'PM';
@@ -105,9 +113,10 @@ export function buildSlotsForGround(
   bookings: BookingRecord[] = [],
   groundConfigs: GroundConfig[] = DEFAULT_GROUNDS
 ): CalendarSlotCell[] {
-  const ground = groundConfigs.find(
-    (g) => g.code.toUpperCase() === groundCode.toUpperCase()
-  ) || groundConfigs[0] || DEFAULT_GROUNDS[0];
+  const ground =
+    groundConfigs.find((g) => g.code.toUpperCase() === groundCode.toUpperCase()) ||
+    groundConfigs[0] ||
+    DEFAULT_GROUNDS[0];
 
   const [openH, openM] = (ground.open_time || '06:00').split(':').map(Number);
   const [closeH, closeM] = (ground.close_time || '02:00').split(':').map(Number);
@@ -215,6 +224,7 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [grounds, setGrounds] = useState<GroundConfig[]>(groundsOverride || DEFAULT_GROUNDS);
   const dateRibbon = useMemo(() => generateDateRibbon(selectedDate), [selectedDate]);
+  const todayStr = getTodayDateString();
 
   useEffect(() => {
     if (groundsOverride) {
@@ -240,8 +250,11 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
     };
   }, [groundsOverride]);
 
-  const activeGrounds = grounds.filter((g) => g.is_active);
-  const slots = buildSlotsForGround(selectedGround, selectedDate, bookings, activeGrounds);
+  const activeGrounds = useMemo(() => grounds.filter((g) => g.is_active), [grounds]);
+  const slots = useMemo(
+    () => buildSlotsForGround(selectedGround, selectedDate, bookings, activeGrounds),
+    [selectedGround, selectedDate, bookings, activeGrounds]
+  );
 
   const renderDayPartSection = (
     dayPart: DayPart,
@@ -249,20 +262,30 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
     icon: React.ReactNode
   ) => {
     const partSlots = slots.filter((s) => s.day_part === dayPart);
+    const availableCount = partSlots.filter((s) => s.status === 'Available').length;
 
     return (
       <section
         key={dayPart}
         data-testid={`daypart-section-${dayPart.toLowerCase()}`}
-        className="space-y-3"
+        className="space-y-3.5"
       >
-        <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-          <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-800">
-            {icon}
-            <span>{title}</span>
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 pb-2.5">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-white border border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
+              {icon}
+            </span>
+            <h3 className="text-[13px] font-bold tracking-tight text-slate-900">
+              {title}
+            </h3>
           </div>
-          <span className="text-[11px] font-mono font-semibold text-slate-500">
-            {partSlots.filter((s) => s.status === 'Available').length} Available
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 font-mono text-[11px] font-bold tabular-nums text-slate-700 border border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                availableCount > 0 ? 'bg-emerald-500' : 'bg-slate-400'
+              }`}
+            />
+            {availableCount} Available
           </span>
         </div>
 
@@ -277,41 +300,51 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
                 key={slot.slot_id}
                 type="button"
                 data-testid={`calendar-slot-${slot.slot_id}`}
+                aria-pressed={isSelected}
                 onClick={() => {
+                  triggerHaptic();
                   setSelectedSlotId(slot.slot_id);
                   onSelectSlotForBooking(slot);
                 }}
-                className={`text-left p-3.5 rounded-2xl border transition-all flex flex-col justify-between gap-2.5 shadow-sm ${
+                className={`group relative min-h-[96px] text-left p-4 rounded-2xl border flex flex-col justify-between gap-2.5 select-none active:scale-[0.97] motion-reduce:transition-none motion-reduce:transform-none transition-[transform,background-color,border-color,box-shadow,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 ${
                   isSelected
-                    ? 'bg-teal-50 border-teal-600 ring-2 ring-teal-500/30'
+                    ? 'bg-emerald-50/90 border-teal-500 ring-2 ring-teal-500/30 shadow-[0_6px_18px_-6px_rgba(13,148,136,0.28)]'
                     : isAvailable
-                    ? 'bg-white border-slate-200 hover:border-teal-600 hover:shadow'
+                    ? 'bg-white border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-teal-500/70 hover:bg-emerald-50/25 hover:shadow-[0_6px_16px_-6px_rgba(15,23,42,0.08)]'
                     : isBooked
-                    ? 'bg-rose-50/70 border-rose-200 opacity-90'
-                    : 'bg-amber-50/70 border-amber-200 opacity-90'
+                    ? 'bg-rose-50/60 border-rose-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.02)] hover:border-rose-300 hover:bg-rose-50/90'
+                    : 'bg-amber-50/70 border-amber-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.02)] hover:border-amber-300 hover:bg-amber-50'
                 }`}
               >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-extrabold text-slate-900">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-mono text-[12px] font-bold tracking-tight tabular-nums text-slate-900 leading-snug">
                     {slot.time_range}
                   </span>
                   {dayPart === 'Evening' ? (
-                    <Moon className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    <Moon className="w-3.5 h-3.5 text-indigo-500 shrink-0 mt-0.5" />
                   ) : (
-                    <Sun className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <Sun className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
                   )}
                 </div>
 
                 {slot.customer_name && (
-                  <div className="text-[11px] font-bold text-slate-600 truncate">
+                  <div className="text-[11px] font-semibold text-slate-700 truncate">
                     👤 {slot.customer_name}
                   </div>
                 )}
 
-                <div className="flex items-center justify-between pt-1">
-                  <div className="flex items-center gap-1.5">
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ring-1 ring-inset ${
+                      isAvailable
+                        ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
+                        : isBooked
+                        ? 'bg-rose-100/80 text-rose-700 ring-rose-600/20'
+                        : 'bg-amber-100/80 text-amber-800 ring-amber-600/20'
+                    }`}
+                  >
                     <span
-                      className={`w-2 h-2 rounded-full ${
+                      className={`w-1.5 h-1.5 rounded-full ${
                         isAvailable
                           ? 'bg-emerald-500'
                           : isBooked
@@ -319,20 +352,18 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
                           : 'bg-amber-500'
                       }`}
                     />
-                    <span
-                      className={`text-[11px] font-bold ${
-                        isAvailable
-                          ? 'text-emerald-700'
-                          : isBooked
-                          ? 'text-rose-700'
-                          : 'text-amber-700'
-                      }`}
-                    >
-                      {slot.status}
-                    </span>
-                  </div>
+                    {slot.status}
+                  </span>
 
-                  <span className="font-mono text-xs font-extrabold text-teal-700">
+                  <span
+                    className={`font-mono text-[13px] font-extrabold tabular-nums tracking-tight ${
+                      isSelected
+                        ? 'text-emerald-800'
+                        : isAvailable
+                        ? 'text-emerald-700'
+                        : 'text-slate-600'
+                    }`}
+                  >
                     ₹{slot.price}
                   </span>
                 </div>
@@ -347,35 +378,41 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
   return (
     <div data-testid="turfbox-calendar-view" className="space-y-5">
       {/* Royal Emerald/Indigo Header Banner */}
-      <div className="rounded-2xl bg-gradient-to-r from-teal-600 via-emerald-600 to-indigo-700 p-5 border border-teal-500/30 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <span className="inline-block px-2.5 py-0.5 rounded-full bg-white/20 text-white font-mono text-[10px] font-extrabold uppercase tracking-widest mb-1.5">
+      <div className="rounded-2xl bg-gradient-to-r from-teal-600 via-emerald-600 to-indigo-700 p-5 sm:p-6 border border-white/20 shadow-[0_12px_30px_-12px_rgba(13,148,136,0.42),inset_0_1px_0_rgba(255,255,255,0.22)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1.5">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-950/25 backdrop-blur-md text-white font-mono text-[10px] font-bold uppercase tracking-wider border border-white/20">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" />
             BOOKINGS
           </span>
-          <h2 className="text-2xl font-extrabold text-white tracking-tight">
+          <h2 className="text-2xl sm:text-[26px] font-extrabold text-white tracking-tight leading-tight">
             Booking Calendar
           </h2>
-          <p className="text-xs font-medium text-teal-50 mt-0.5">
+          <p className="text-xs font-medium text-teal-50/90">
             Click any slot to auto-populate the New Booking panel
           </p>
-          {selectedDate !== getTodayDateString() && (
+          {selectedDate !== todayStr && (
             <button
               type="button"
               data-testid="calendar-jump-today-btn"
-              onClick={() => onSelectDate(getTodayDateString())}
-              className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-bold transition-all shadow-xs"
+              onClick={() => {
+                triggerHaptic();
+                onSelectDate(todayStr);
+              }}
+              className="mt-2 inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-xl bg-slate-950/25 hover:bg-slate-950/35 backdrop-blur-md text-white text-xs font-bold border border-white/20 shadow-[0_2px_8px_rgba(15,23,42,0.14)] select-none active:scale-[0.97] motion-reduce:transition-none motion-reduce:transform-none transition-[transform,background-color,border-color,box-shadow,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
             >
-              <Calendar className="w-3.5 h-3.5" />
-              <span>Jump to Today ({formatDisplayDate(getTodayDateString())})</span>
+              <Calendar className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-mono tabular-nums font-bold">
+                Jump to Today ({formatDisplayDate(todayStr)})
+              </span>
             </button>
           )}
         </div>
 
-        {/* Dynamic Ground Selector Tabs */}
+        {/* Glassmorphic Ground Selector Tabs */}
         <div
           role="tablist"
           aria-label="Ground Selector"
-          className="flex flex-wrap items-center gap-2 bg-slate-900/30 backdrop-blur p-1.5 rounded-2xl border border-white/20"
+          className="flex flex-wrap items-center gap-1.5 bg-slate-950/25 backdrop-blur-md p-1.5 rounded-2xl border border-white/20 shadow-[inset_0_1px_2px_rgba(0,0,0,0.18)]"
         >
           {activeGrounds.map((tab) => {
             const active = selectedGround.toUpperCase() === tab.code.toUpperCase();
@@ -391,21 +428,34 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
                 role="tab"
                 aria-selected={active}
                 data-testid={`ground-tab-${tab.code}`}
-                onClick={() => onSelectGround(tab.code as GroundTab)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all text-left ${
+                onClick={() => {
+                  triggerHaptic();
+                  onSelectGround(tab.code as GroundTab);
+                }}
+                className={`px-3.5 py-2 min-h-[44px] rounded-xl text-xs font-bold text-left select-none active:scale-[0.96] motion-reduce:transition-none motion-reduce:transform-none transition-[transform,background-color,border-color,box-shadow,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${
                   active
-                    ? 'bg-white text-teal-800 shadow-sm'
-                    : 'text-white/90 hover:text-white hover:bg-white/10'
+                    ? 'bg-white text-slate-900 shadow-[0_3px_10px_rgba(15,23,42,0.18)] ring-1 ring-white/80'
+                    : 'text-white/90 hover:text-white hover:bg-white/15'
                 }`}
               >
                 <div className="flex items-center gap-1.5">
-                  <span>{sportEmoji}</span>
-                  <span>{tab.code}</span>
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/10 text-emerald-800">
+                  <span aria-hidden="true">{sportEmoji}</span>
+                  <span className="tracking-tight font-extrabold">{tab.code}</span>
+                  <span
+                    className={`text-[10px] font-mono font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
+                      active
+                        ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20'
+                        : 'bg-slate-950/30 backdrop-blur-md text-teal-50 border border-white/15'
+                    }`}
+                  >
                     ₹{tab.day_rate}/₹{tab.prime_rate}
                   </span>
                 </div>
-                <div className="text-[10px] font-medium opacity-80 truncate max-w-[140px]">
+                <div
+                  className={`text-[10px] font-medium truncate max-w-[152px] mt-0.5 ${
+                    active ? 'text-slate-500' : 'text-white/75'
+                  }`}
+                >
                   {tab.format_label || tab.name}
                 </div>
               </button>
@@ -415,57 +465,67 @@ export const TurfBoxCalendarView: React.FC<TurfBoxCalendarViewProps> = ({
       </div>
 
       {/* Horizontal Date Scroller Ribbon */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {dateRibbon.map((item) => {
-          const isSelected = selectedDate === item.date;
-          return (
-            <button
-              key={item.date}
-              type="button"
-              data-testid={`date-ribbon-${item.date}`}
-              onClick={() => onSelectDate(item.date)}
-              className={`min-w-[74px] py-2.5 px-3 rounded-2xl border text-center transition-all shrink-0 shadow-sm ${
-                isSelected
-                  ? 'bg-gradient-to-b from-teal-600 to-emerald-600 border-teal-600 text-white shadow'
-                  : 'bg-white border-slate-200 text-slate-700 hover:border-teal-500'
-              }`}
-            >
-              <div className="text-[10px] font-extrabold uppercase tracking-wider opacity-80">
-                {item.dayShort}
-              </div>
-              <div className="text-lg font-mono font-extrabold leading-tight">
-                {item.dayNum}
-              </div>
-              {item.isToday && (
+      <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-2 shadow-[inset_0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="flex items-center gap-2 overflow-x-auto pb-0.5 touch-pan-x overscroll-x-contain scrollbar-none">
+          {dateRibbon.map((item) => {
+            const isSelected = selectedDate === item.date;
+            return (
+              <button
+                key={item.date}
+                type="button"
+                data-testid={`date-ribbon-${item.date}`}
+                aria-pressed={isSelected}
+                onClick={() => {
+                  triggerHaptic();
+                  onSelectDate(item.date);
+                }}
+                className={`min-w-[72px] min-h-[64px] py-2 px-3 rounded-xl border text-center shrink-0 flex flex-col items-center justify-center select-none active:scale-[0.96] motion-reduce:transition-none motion-reduce:transform-none transition-[transform,background-color,border-color,box-shadow,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-1 ${
+                  isSelected
+                    ? 'bg-gradient-to-b from-teal-600 to-emerald-600 border-teal-600 text-white shadow-[0_6px_14px_-4px_rgba(13,148,136,0.45),inset_0_1px_0_rgba(255,255,255,0.2)]'
+                    : 'bg-white border-slate-200/80 text-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-teal-500/70 hover:bg-emerald-50/40'
+                }`}
+              >
                 <div
-                  className={`text-[9px] font-extrabold uppercase mt-0.5 ${
-                    isSelected ? 'text-emerald-100' : 'text-teal-600'
+                  className={`text-[10px] font-bold uppercase tracking-wider ${
+                    isSelected ? 'text-teal-50' : 'text-slate-500'
                   }`}
                 >
-                  Today
+                  {item.dayShort}
                 </div>
-              )}
-            </button>
-          );
-        })}
+                <div className="text-lg font-mono font-extrabold tabular-nums leading-tight mt-0.5">
+                  {item.dayNum}
+                </div>
+                {item.isToday && (
+                  <div
+                    className={`text-[9px] font-bold uppercase tracking-wider mt-0.5 ${
+                      isSelected ? 'text-emerald-100' : 'text-emerald-700'
+                    }`}
+                  >
+                    Today
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Day-Part Sections */}
-      <div className="space-y-6">
+      <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 sm:p-5 space-y-6">
         {renderDayPartSection(
           'Morning',
           '🌅 Morning (6am – 12pm)',
-          <Sun className="w-4 h-4 text-amber-500" />
+          <Sun className="w-3.5 h-3.5 text-amber-500" />
         )}
         {renderDayPartSection(
           'Afternoon',
           '☀️ Afternoon (12pm – 6pm)',
-          <Sunset className="w-4 h-4 text-orange-500" />
+          <Sunset className="w-3.5 h-3.5 text-orange-500" />
         )}
         {renderDayPartSection(
           'Evening',
           '🌙 Evening / Prime (6pm – 12am+)',
-          <Moon className="w-4 h-4 text-indigo-600" />
+          <Moon className="w-3.5 h-3.5 text-indigo-600" />
         )}
       </div>
     </div>
