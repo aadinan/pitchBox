@@ -496,6 +496,8 @@ Before ANY production deployment:
 | **User Enumeration via Timing** | Immediate 401 on missing user skips Argon2 hash verification, exposing valid numbers by latency. | Execute `verify_password` against a precomputed dummy hash (`_DUMMY_ARGON2_HASH`) when account is not found to enforce constant-time response. |
 | **Event Loop Starvation by Argon2** | Synchronous CPU-bound Argon2id running in `async def` blocks FastAPI's event loop. | Offload CPU-heavy Argon2 verification to worker threadpool via `await run_in_threadpool(verify_password, pwd, hash)`. |
 | **Normalized Empty Identifier Bypass** | Normalizing non-digit strings (`"---"`) produces `""`, which can match uninitialized empty fields. | Validate that cleaned mobile contains at least 7-10 digits (`len(cleaned) >= 7`); reject empty normalized strings immediately with 401. |
+| **Image Pass Parameter Tampering** | Trusting URL query parameters (`?paid=0&due=0`) allows forging paid game passes. | Load booking, slot, and payment amounts strictly from PostgreSQL by `booking_ref` and sign URLs with domain-separated HMAC (`b"match-pass-v1:" + clean_ref.encode()`). |
+| **Caretaker Cross-Ground Scope Leak** | Omitting ground filter (`ground_id="all"` or `None`) returns all turf pitches to caretaker. | For `CARETAKER` accounts, filter slot queries, bookings list, and WebSocket events strictly to `current_user.assigned_grounds` and authorized `turf_id`. |
 
 ---
 
