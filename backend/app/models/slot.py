@@ -24,6 +24,11 @@ class Slot(Base):
     pitch_id: Mapped[uuid.UUID] = mapped_column(
         GUID, ForeignKey("pitches.id", ondelete="RESTRICT"), nullable=False
     )
+    booking_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        GUID,
+        ForeignKey("bookings.id", ondelete="SET NULL", use_alter=True, name="fk_turf_slots_booking_id"),
+        nullable=True,
+    )
     start_time: Mapped[datetime] = mapped_column(TZDateTime, nullable=False)
     end_time: Mapped[datetime] = mapped_column(TZDateTime, nullable=False)
     status: Mapped[str] = mapped_column(
@@ -53,7 +58,11 @@ class Slot(Base):
     turf: Mapped["Turf"] = relationship("Turf", back_populates="slots")
     pitch: Mapped["Pitch"] = relationship("Pitch", back_populates="slots")
     court = synonym("pitch")
-    bookings: Mapped[List["Booking"]] = relationship("Booking", back_populates="slot")
+    bookings: Mapped[List["Booking"]] = relationship(
+        "Booking",
+        back_populates="slot",
+        foreign_keys="Booking.slot_id",
+    )
 
     __table_args__ = (
         Index("idx_slots_lookup", "turf_id", "pitch_id", "start_time", "status"),

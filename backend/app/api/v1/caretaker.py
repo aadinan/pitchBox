@@ -16,7 +16,8 @@ except Exception:
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from backend.app.core.config import DEFAULT_TURF_ID
@@ -66,6 +67,20 @@ def coerce_uuid(val: Any) -> uuid.UUID:
     except (ValueError, AttributeError):
         # Generate a deterministic RFC 4122 v5 UUID from custom string (e.g. mock demo IDs)
         return uuid.uuid5(uuid.NAMESPACE_DNS, str(val))
+
+
+def _to_ist(dt: datetime) -> datetime:
+    """Converts a datetime to IST. If naive, assumes IST wall-clock."""
+    if getattr(dt, "tzinfo", None) is None:
+        return dt.replace(tzinfo=IST)
+    return dt.astimezone(IST)
+
+
+def _to_utc(dt: datetime) -> datetime:
+    """Converts a datetime to UTC. If naive, assumes IST wall-clock first."""
+    if getattr(dt, "tzinfo", None) is None:
+        return dt.replace(tzinfo=IST).astimezone(timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 class LivePingRequest(BaseModel):
@@ -232,8 +247,10 @@ def _resolve_pitch_type(ground_code: str, custom_pitch_type: Optional[str] = Non
 
 
 def _format_slot_label(start_dt: datetime, end_dt: datetime) -> str:
-    s_str = start_dt.strftime("%I:%M %p").lstrip("0")
-    e_str = end_dt.strftime("%I:%M %p").lstrip("0")
+    s_ist = _to_ist(start_dt)
+    e_ist = _to_ist(end_dt)
+    s_str = s_ist.strftime("%I:%M %p").lstrip("0")
+    e_str = e_ist.strftime("%I:%M %p").lstrip("0")
     return f"{s_str} - {e_str}"
 
 
@@ -253,11 +270,22 @@ def _get_whatsapp_inventory():
         return None
 
 
+def _reset_whatsapp_session_for_phone(phone: Optional[str]) -> None:
+    if not phone:
+        return
+    try:
+        from backend.app.api.v1.whatsapp import SESSION_STORE
+        SESSION_STORE.pop(phone, None)
+    except Exception:
+        pass
+
+
 def _canonical_ground_rate(ground_code: str, start_time: datetime) -> float:
-    """Returns canonical hourly tariff for a ground at the given start_time."""
+    """Returns canonical hourly tariff for a ground at the given start_time (evaluated in IST)."""
     ground = ground_registry.get_ground(ground_code)
     if ground:
-        is_prime = start_time.hour >= 18 or start_time.hour < 4
+        st_ist = _to_ist(start_time)
+        is_prime = st_ist.hour >= 18 or st_ist.hour < 4
         return float(ground.prime_rate if is_prime else ground.day_rate)
     return 800.0
 
@@ -337,260 +365,298 @@ async def record_whatsapp_booking_to_store(
     txn_ref: Optional[str] = None,
     db: Optional[AsyncSession] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Persists a WhatsApp booking to PostgreSQL and the in-memory metadata store,
-    marking the slot as BOOKED or HELD and broadcasting realtime WebSocket updates."""
+    """Persists a WhatsApp hold or confirmed booking to PostgreSQL and in-memory metadata store,
+    decomposing FULL_7S into canonical physical unit pitches ['MCGA', 'MCGB'] and 1-hour slot buckets."""
+    # Parse date and times in IST, then convert to UTC
+    date_str = session_state.date or datetime.now(IST).date().isoformat()
+    start_time_str = session_state.start_time or "18:00"
+    duration_minutes = int(session_state.duration_minutes or 60)
+    num_hours = max(1, int(round(duration_minutes / 60.0)))
+
     try:
-        # Parse date and times
-        date_str = session_state.date or datetime.now(timezone.utc).date().isoformat()
-        start_time_str = session_state.start_time or "18:00"
-        duration_minutes = session_state.duration_minutes or 60
-        num_hours = max(1, int(round(duration_minutes / 60.0)))
+        d = datetime.strptime(date_str, "%Y-%m-%d").date()
+        h, m = map(int, start_time_str.split(":"))
+        start_dt_ist = datetime(d.year, d.month, d.day, h, m, tzinfo=IST)
+        start_dt = start_dt_ist.astimezone(timezone.utc)
+    except Exception:
+        start_dt_ist = datetime.now(IST)
+        start_dt = start_dt_ist.astimezone(timezone.utc)
+    end_dt = start_dt + timedelta(minutes=duration_minutes)
 
+    ground_code = _normalize_ground_code(session_state.ground_id)
+    ground_name = _resolve_ground_name(ground_code)
+    pitch_type = _resolve_pitch_type(ground_code)
+    turf_id = getattr(session_state, "turf_id", None) or DEFAULT_TURF_ID
+
+    # Decompose FULL_7S into canonical physical unit pitches (no synthetic FULL_7S Slot rows)
+    unit_pitch_codes = sorted(["MCGA", "MCGB"]) if ground_code == "FULL_7S" else [ground_code]
+    unit_pitch_uuids = [coerce_uuid(f"{turf_id}-{u}") for u in unit_pitch_codes]
+    primary_pitch_uuid = unit_pitch_uuids[0]
+
+    booking_ref = getattr(session_state, "booking_ref", None)
+    if not booking_ref:
+        booking_ref = f"#PB-{uuid.uuid4().hex[:6].upper()}"
+        session_state.booking_ref = booking_ref
+
+    total_dec = _quantize_money(getattr(session_state, "total_amount", 0.0) or (num_hours * 800.0))
+    if paid_full:
+        advance_dec = total_dec
+        due_dec = Decimal("0.00")
+        payment_status = "Fully Paid"
+    else:
+        advance_dec = _quantize_money(getattr(session_state, "advance_amount", 0.0) or (num_hours * 100.0))
+        due_dec = max(Decimal("0.00"), _quantize_money(total_dec - advance_dec))
+        payment_status = "Partially Paid" if advance_dec > Decimal("0.00") else "Unpaid"
+
+    total_amount = float(total_dec)
+    advance_paid = float(advance_dec)
+    due_balance = float(due_dec)
+
+    cust_phone = getattr(session_state, "customer_phone", "") or ""
+    cust_name = getattr(session_state, "customer_name", None) or f"WhatsApp Squad ({cust_phone[-4:] if len(cust_phone) >= 4 else 'WA'})"
+
+    is_confirmed = status_str == "Confirmed"
+    slot_status = SlotStatus.BOOKED.value if is_confirmed else SlotStatus.HELD.value
+    hold_expires_at = None if is_confirmed else (
+        getattr(session_state, "hold_expires_at", None) or (datetime.now(timezone.utc) + timedelta(minutes=5))
+    )
+
+    # Reuse existing metadata ID if this session/booking_ref is already tracked
+    existing_meta_id = None
+    for mid, mdata in list(_BOOKING_EXT_METADATA.items()):
+        if mdata.get("booking_ref") == booking_ref:
+            existing_meta_id = mid
+            break
+        if (
+            mdata.get("customer_phone") == cust_phone
+            and mdata.get("ground_id") == ground_code
+            and mdata.get("date") == date_str
+            and mdata.get("status") in ("Held", "Confirmed")
+        ):
+            existing_meta_id = mid
+            break
+
+    if existing_meta_id:
         try:
-            d = datetime.strptime(date_str, "%Y-%m-%d").date()
-            h, m = map(int, start_time_str.split(":"))
-            start_dt = datetime(d.year, d.month, d.day, h, m, tzinfo=timezone.utc)
+            booking_id = uuid.UUID(existing_meta_id)
         except Exception:
-            start_dt = datetime.now(timezone.utc)
-        end_dt = start_dt + timedelta(minutes=duration_minutes)
-
-        ground_code = _normalize_ground_code(session_state.ground_id)
-        ground_name = _resolve_ground_name(ground_code)
-        pitch_type = _resolve_pitch_type(ground_code)
-        turf_id = getattr(session_state, "turf_id", None) or uuid.UUID("11111111-2222-3333-4444-555555555555")
-        pitch_uuid = coerce_uuid(f"{turf_id}-{ground_code}")
-
-        booking_ref = getattr(session_state, "booking_ref", None)
-        if not booking_ref:
-            booking_ref = f"#PB-{uuid.uuid4().hex[:6].upper()}"
-            session_state.booking_ref = booking_ref
-
-        total_dec = _quantize_money(getattr(session_state, "total_amount", 0.0) or (num_hours * 800.0))
-        if paid_full:
-            advance_dec = total_dec
-            due_dec = Decimal("0.00")
-            payment_status = "Fully Paid"
-        else:
-            advance_dec = _quantize_money(getattr(session_state, "advance_amount", 0.0) or (num_hours * 100.0))
-            due_dec = max(Decimal("0.00"), _quantize_money(total_dec - advance_dec))
-            payment_status = "Partially Paid" if advance_dec > Decimal("0.00") else "Unpaid"
-
-        total_amount = float(total_dec)
-        advance_paid = float(advance_dec)
-        due_balance = float(due_dec)
-
-        cust_phone = getattr(session_state, "customer_phone", "") or ""
-        cust_name = getattr(session_state, "customer_name", None) or f"WhatsApp Squad ({cust_phone[-4:] if len(cust_phone) >= 4 else 'WA'})"
-
-        slot_status = SlotStatus.BOOKED.value if status_str == "Confirmed" else SlotStatus.HELD.value
-
-        # Reuse existing metadata ID if this session/booking_ref is already tracked
-        existing_meta_id = None
-        for mid, mdata in list(_BOOKING_EXT_METADATA.items()):
-            if mdata.get("booking_ref") == booking_ref:
-                existing_meta_id = mid
-                break
-            if (
-                mdata.get("customer_phone") == cust_phone
-                and mdata.get("ground_id") == ground_code
-                and mdata.get("date") == date_str
-                and mdata.get("status") in ("Held", "Confirmed")
-            ):
-                existing_meta_id = mid
-                break
-
-        if existing_meta_id:
-            try:
-                booking_id = uuid.UUID(existing_meta_id)
-            except Exception:
-                booking_id = uuid.uuid4()
-        else:
             booking_id = uuid.uuid4()
+    else:
+        booking_id = uuid.uuid4()
 
-        # Database persistence
-        async def _persist_in_db(db_session: AsyncSession):
-            from backend.app.models.turf import Turf
-            from backend.app.models.pitch import Pitch
+    hourly_unit_price_dec = _quantize_money(
+        total_dec / Decimal(str(max(1, num_hours * len(unit_pitch_codes))))
+    )
+    unit_rate_snapshot_dec = _quantize_money(total_dec / Decimal(str(max(1, num_hours))))
 
-            # Ensure Turf exists in DB
-            turf_stmt = select(Turf).where(Turf.id == turf_id)
-            turf_res = await db_session.execute(turf_stmt)
-            turf_obj = turf_res.scalars().first()
-            if not turf_obj:
-                turf_obj = Turf(id=turf_id, name="GreenPlay Arena", phone="+919876543210")
-                db_session.add(turf_obj)
-                await db_session.flush()
+    async def _persist_in_db(db_session: AsyncSession):
+        nonlocal booking_id
+        from backend.app.models.turf import Turf
+        from backend.app.models.pitch import Pitch
 
-            # Ensure Pitch exists in DB
-            pitch_stmt = select(Pitch).where(Pitch.turf_id == turf_id, Pitch.id == pitch_uuid)
+        # Ensure Turf exists in DB
+        turf_stmt = select(Turf).where(Turf.id == turf_id)
+        turf_res = await db_session.execute(turf_stmt)
+        turf_obj = turf_res.scalars().first()
+        if not turf_obj:
+            turf_obj = Turf(id=turf_id, name="GreenPlay Arena", phone="+919876543210")
+            db_session.add(turf_obj)
+            await db_session.flush()
+
+        # Ensure each physical unit Pitch exists in DB
+        for u_code, u_uuid in zip(unit_pitch_codes, unit_pitch_uuids):
+            u_name = _resolve_ground_name(u_code)
+            u_sport = _resolve_pitch_type(u_code)
+            pitch_stmt = select(Pitch).where(Pitch.turf_id == turf_id, Pitch.id == u_uuid)
             pitch_res = await db_session.execute(pitch_stmt)
             pitch_obj = pitch_res.scalars().first()
             if not pitch_obj:
-                name_stmt = select(Pitch).where(Pitch.turf_id == turf_id, Pitch.name == ground_name)
+                name_stmt = select(Pitch).where(Pitch.turf_id == turf_id, Pitch.name == u_name)
                 name_res = await db_session.execute(name_stmt)
                 pitch_obj = name_res.scalars().first()
                 if not pitch_obj:
                     pitch_obj = Pitch(
-                        id=pitch_uuid,
+                        id=u_uuid,
                         turf_id=turf_id,
-                        name=ground_name,
-                        sport=pitch_type,
+                        name=u_name,
+                        sport=u_sport,
                     )
                     db_session.add(pitch_obj)
                     await db_session.flush()
 
-            # 1. Master slot (strictly 1 hour to prevent multi-hour overlap)
-            hourly_price_dec = _quantize_money(total_dec / Decimal(str(num_hours)))
-            master_end_dt = start_dt + timedelta(hours=1)
-            slot_stmt = select(Slot).where(
+        # Lock existing overlapping slots in deterministic order with SELECT ... FOR UPDATE
+        now_utc = datetime.now(timezone.utc)
+        lock_stmt = (
+            select(Slot)
+            .where(
                 Slot.turf_id == turf_id,
-                Slot.pitch_id == pitch_uuid,
-                Slot.start_time == start_dt,
+                Slot.pitch_id.in_(unit_pitch_uuids),
+                Slot.start_time >= start_dt,
+                Slot.start_time < end_dt,
             )
-            res = await db_session.execute(slot_stmt)
-            slot = res.scalars().first()
-            if slot:
-                slot.status = slot_status
-                slot.end_time = master_end_dt
-                slot.price = hourly_price_dec
-                slot.updated_at = datetime.now(timezone.utc)
-            else:
-                slot = Slot(
-                    id=uuid.uuid4(),
-                    turf_id=turf_id,
-                    pitch_id=pitch_uuid,
-                    start_time=start_dt,
-                    end_time=master_end_dt,
-                    status=slot_status,
-                    price=hourly_price_dec,
-                )
-                db_session.add(slot)
-                await db_session.flush()
+            .order_by(Slot.pitch_id, Slot.start_time)
+            .with_for_update()
+        )
+        lock_res = await db_session.execute(lock_stmt)
+        existing_slots = list(lock_res.scalars().all())
+        existing_map: Dict[Tuple[uuid.UUID, datetime], Slot] = {}
+        for s in existing_slots:
+            s_st_utc = _to_utc(s.start_time)
+            existing_map[(s.pitch_id, s_st_utc)] = s
 
-            # 2. Intermediate hourly slots for multi-hour booking
-            for i in range(1, num_hours):
-                sub_st = start_dt + timedelta(hours=i)
+        persisted_slots: List[Slot] = []
+        for u_uuid in unit_pitch_uuids:
+            for hr_idx in range(num_hours):
+                sub_st = start_dt + timedelta(hours=hr_idx)
                 sub_et = sub_st + timedelta(hours=1)
-                sub_stmt = select(Slot).where(
-                    Slot.turf_id == turf_id,
-                    Slot.pitch_id == pitch_uuid,
-                    Slot.start_time == sub_st,
-                )
-                sub_res = await db_session.execute(sub_stmt)
-                sub_slot = sub_res.scalars().first()
-                if sub_slot:
-                    sub_slot.status = slot_status
-                    sub_slot.end_time = sub_et
-                    sub_slot.price = hourly_price_dec
-                    sub_slot.updated_at = datetime.now(timezone.utc)
+                slot_obj = existing_map.get((u_uuid, sub_st))
+                if slot_obj is None:
+                    # Fallback lookup in case timezone representation differed in SQLite/Postgres
+                    sub_stmt = (
+                        select(Slot)
+                        .where(
+                            Slot.turf_id == turf_id,
+                            Slot.pitch_id == u_uuid,
+                            Slot.start_time == sub_st,
+                        )
+                        .with_for_update()
+                    )
+                    sub_res = await db_session.execute(sub_stmt)
+                    slot_obj = sub_res.scalars().first()
+
+                if slot_obj:
+                    slot_obj.status = slot_status
+                    slot_obj.end_time = sub_et
+                    slot_obj.price = hourly_unit_price_dec
+                    slot_obj.hold_expires_at = hold_expires_at
+                    slot_obj.updated_at = now_utc
                 else:
-                    sub_slot = Slot(
+                    slot_obj = Slot(
                         id=uuid.uuid4(),
                         turf_id=turf_id,
-                        pitch_id=pitch_uuid,
+                        pitch_id=u_uuid,
                         start_time=sub_st,
                         end_time=sub_et,
                         status=slot_status,
-                        price=hourly_price_dec,
+                        price=hourly_unit_price_dec,
+                        hold_expires_at=hold_expires_at,
                     )
-                    db_session.add(sub_slot)
+                    db_session.add(slot_obj)
+                    await db_session.flush()
+                persisted_slots.append(slot_obj)
 
-            # 3. Create or update Booking record
-            b_stmt = select(Booking).where(Booking.booking_ref == booking_ref)
+        # Only create/update Booking when payment is Confirmed (do NOT insert Booking on HELD)
+        if is_confirmed:
+            primary_slot = persisted_slots[0]
+            b_stmt = select(Booking).where(Booking.booking_ref == booking_ref).with_for_update()
             b_res = await db_session.execute(b_stmt)
             db_booking = b_res.scalars().first()
             if db_booking:
-                nonlocal booking_id
                 booking_id = db_booking.id
                 db_booking.ground_id = ground_code
-                db_booking.total_amount = Decimal(str(total_amount))
+                db_booking.pitch_id = primary_pitch_uuid
+                db_booking.slot_id = primary_slot.id
+                db_booking.total_amount = total_dec
                 db_booking.discount = Decimal("0.00")
+                db_booking.duration_minutes = duration_minutes
+                db_booking.unit_rate_snapshot = unit_rate_snapshot_dec
                 db_booking.notes = f"WhatsApp Booking • Txn: {txn_ref or 'CONFIRMED'}"
                 db_booking.advance_paid = advance_dec
                 db_booking.balance_due = due_dec
-                db_booking.checkin_status = CheckinStatus.PENDING.value if status_str == "Confirmed" else "HELD"
+                db_booking.checkin_status = CheckinStatus.PENDING.value
             else:
                 db_booking = Booking(
                     id=booking_id,
                     booking_ref=booking_ref,
                     turf_id=turf_id,
-                    pitch_id=pitch_uuid,
-                    slot_id=slot.id,
+                    pitch_id=primary_pitch_uuid,
+                    slot_id=primary_slot.id,
                     ground_id=ground_code,
                     customer_phone=cust_phone,
                     customer_name=cust_name,
-                    total_amount=Decimal(str(total_amount)),
+                    total_amount=total_dec,
                     discount=Decimal("0.00"),
+                    duration_minutes=duration_minutes,
+                    unit_rate_snapshot=unit_rate_snapshot_dec,
                     advance_paid=advance_dec,
                     balance_due=due_dec,
                     payment_mode="UPI_FULL" if paid_full else "UPI_ADVANCE",
                     notes=f"WhatsApp Booking • Txn: {txn_ref or 'CONFIRMED'}",
-                    checkin_status=CheckinStatus.PENDING.value if status_str == "Confirmed" else "HELD",
+                    checkin_status=CheckinStatus.PENDING.value,
                 )
                 db_session.add(db_booking)
-            await db_session.commit()
+                await db_session.flush()
 
-        try:
-            if db is not None:
-                await _persist_in_db(db)
-            else:
-                async with async_session_factory() as db_session:
-                    await _persist_in_db(db_session)
-        except Exception as dbe:
-            logger.warning("DB sync warning in record_whatsapp_booking_to_store: %s", dbe)
+            for s_obj in persisted_slots:
+                s_obj.booking_id = db_booking.id
+                s_obj.status = SlotStatus.BOOKED.value
+                s_obj.hold_expires_at = None
 
-        # Update in-memory metadata store
-        meta_dict = {
-            "booking_id": str(booking_id),
-            "turf_id": str(turf_id),
-            "booking_ref": booking_ref,
-            "customer_name": cust_name,
-            "customer_phone": cust_phone,
-            "ground_id": ground_code,
-            "ground_name": ground_name,
-            "pitch_type": pitch_type,
-            "total_amount": total_amount,
-            "advance_paid": advance_paid,
-            "due_balance": due_balance,
-            "discount": 0.0,
-            "notes": f"WhatsApp Booking • Txn: {txn_ref or 'CONFIRMED'}",
-            "start_time": start_dt,
-            "end_time": end_dt,
-            "status": status_str,
-            "source": "WHATSAPP",
-            "duration_hours": num_hours,
-            "slot_label": _format_slot_label(start_dt, end_dt),
-            "date": date_str,
-            "payment_status": payment_status,
-        }
-        # Clean up any stale or previous held entry for this booking_ref or customer hold
-        for mid in list(_BOOKING_EXT_METADATA.keys()):
-            if mid != str(booking_id):
-                m = _BOOKING_EXT_METADATA[mid]
-                if m.get("booking_ref") == booking_ref:
-                    _BOOKING_EXT_METADATA.pop(mid, None)
-                elif (
-                    m.get("customer_phone") == cust_phone
-                    and m.get("ground_id") == ground_code
-                    and m.get("date") == date_str
-                    and m.get("status") == "Held"
-                    and status_str == "Confirmed"
-                ):
-                    _BOOKING_EXT_METADATA.pop(mid, None)
+        await db_session.commit()
 
-        _BOOKING_EXT_METADATA[str(booking_id)] = meta_dict
+    # Do not swallow IntegrityError so callers can handle race conflicts cleanly
+    try:
+        if db is not None:
+            await _persist_in_db(db)
+        else:
+            async with async_session_factory() as db_session:
+                await _persist_in_db(db_session)
+    except IntegrityError:
+        raise
+    except Exception as dbe:
+        logger.warning("DB sync warning in record_whatsapp_booking_to_store: %s", dbe)
 
-        # Broadcast WebSocket event
-        event_name = "BOOKING_CONFIRMED" if status_str == "Confirmed" else "BOOKING_HELD"
-        await ws_manager.broadcast_event(
-            turf_id=str(turf_id),
-            event_type=event_name,
-            data=meta_dict,
-        )
-        return meta_dict
-    except Exception as e:
-        logger.exception("Failed to record whatsapp booking to store: %s", e)
-        return None
+    # Update in-memory metadata store
+    meta_dict = {
+        "booking_id": str(booking_id),
+        "turf_id": str(turf_id),
+        "booking_ref": booking_ref,
+        "customer_name": cust_name,
+        "customer_phone": cust_phone,
+        "ground_id": ground_code,
+        "ground_name": ground_name,
+        "pitch_type": pitch_type,
+        "total_amount": total_amount,
+        "advance_paid": advance_paid,
+        "due_balance": due_balance,
+        "discount": 0.0,
+        "notes": f"WhatsApp Booking • Txn: {txn_ref or 'CONFIRMED'}",
+        "start_time": start_dt,
+        "end_time": end_dt,
+        "status": status_str,
+        "source": "WHATSAPP",
+        "duration_hours": num_hours,
+        "duration_minutes": duration_minutes,
+        "unit_rate_snapshot": float(unit_rate_snapshot_dec),
+        "slot_label": _format_slot_label(start_dt, end_dt),
+        "date": date_str,
+        "payment_status": payment_status,
+    }
+    # Clean up any stale or previous held entry for this booking_ref or customer hold
+    for mid in list(_BOOKING_EXT_METADATA.keys()):
+        if mid != str(booking_id):
+            m = _BOOKING_EXT_METADATA[mid]
+            if m.get("booking_ref") == booking_ref:
+                _BOOKING_EXT_METADATA.pop(mid, None)
+            elif (
+                m.get("customer_phone") == cust_phone
+                and m.get("ground_id") == ground_code
+                and m.get("date") == date_str
+                and m.get("status") == "Held"
+                and is_confirmed
+            ):
+                _BOOKING_EXT_METADATA.pop(mid, None)
+
+    _BOOKING_EXT_METADATA[str(booking_id)] = meta_dict
+
+    # Broadcast WebSocket event
+    event_name = "BOOKING_CONFIRMED" if is_confirmed else "BOOKING_HELD"
+    await ws_manager.broadcast_event(
+        turf_id=str(turf_id),
+        event_type=event_name,
+        data=meta_dict,
+    )
+    return meta_dict
 
 
 async def _fetch_slots_payload(
@@ -604,6 +670,7 @@ async def _fetch_slots_payload(
     """Fetches upcoming slots with zero-gap full operating-hours generation,
     merging live CRM and WhatsApp booking states."""
     effective_turf_id = turf_id or DEFAULT_TURF_ID
+    now_utc = datetime.now(timezone.utc)
 
     # 1. Fetch persisted DB slots for this turf (with Pitch eager-loaded)
     stmt = (
@@ -619,8 +686,8 @@ async def _fetch_slots_payload(
     db_slot_map: Dict[Tuple[str, str], Slot] = {}
     for s in db_slots:
         norm_code = _infer_slot_ground_code(s, turf_id=effective_turf_id)
-        st_naive = s.start_time.replace(tzinfo=None) if getattr(s.start_time, "tzinfo", None) else s.start_time
-        key = (norm_code, st_naive.strftime("%Y-%m-%d %H:%M"))
+        st_ist = _to_ist(s.start_time)
+        key = (norm_code, st_ist.strftime("%Y-%m-%d %H:%M"))
         db_slot_map[key] = s
 
     # 1b. Fetch active DB bookings and expand multi-hour bookings across consecutive hourly slots
@@ -635,7 +702,11 @@ async def _fetch_slots_payload(
     db_booking_slot_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for b in db_bookings:
         meta = _BOOKING_EXT_METADATA.get(str(b.id), {})
-        if b.checkin_status in ("CANCELLED", "DELETED") or meta.get("status") in ("Cancelled", "Deleted"):
+        if b.checkin_status in ("CANCELLED", "DELETED", "NO_SHOW_RELEASED") or meta.get("status") in (
+            "Cancelled",
+            "Deleted",
+            "NO_SHOW_RELEASED",
+        ):
             continue
         b_slot = getattr(b, "slot", None)
         b_st = (b_slot.start_time if b_slot else None) or meta.get("start_time")
@@ -647,7 +718,7 @@ async def _fetch_slots_payload(
         if not b_st:
             continue
 
-        b_st_naive = b_st.replace(tzinfo=None) if getattr(b_st, "tzinfo", None) else b_st
+        b_st_ist = _to_ist(b_st)
         b_et = (b_slot.end_time if b_slot else None) or meta.get("end_time")
         if isinstance(b_et, str):
             try:
@@ -656,20 +727,22 @@ async def _fetch_slots_payload(
                 b_et = None
 
         num_hours = 1
-        if b_et:
-            b_et_naive = b_et.replace(tzinfo=None) if getattr(b_et, "tzinfo", None) else b_et
-            num_hours = max(1, int(round((b_et_naive - b_st_naive).total_seconds() / 3600.0)))
+        if getattr(b, "duration_minutes", None):
+            num_hours = max(1, int(round(float(b.duration_minutes) / 60.0)))
+        elif b_et:
+            b_et_ist = _to_ist(b_et)
+            num_hours = max(1, int(round((b_et_ist - b_st_ist).total_seconds() / 3600.0)))
 
         b_ground = _infer_booking_ground_code(b, turf_id=effective_turf_id) or "MCGA"
         slot_price = float(b_slot.price) if (b_slot and b_slot.price) else 0.0
         adv_val = float(b.advance_paid or 0)
         due_val = float(b.balance_due or 0)
         total_amt = max(float(getattr(b, "total_amount", 0) or 0), adv_val + due_val)
-        canonical_rate = _canonical_ground_rate(b_ground, b_st)
-        unit_rate = canonical_rate
-        if slot_price > 0 and slot_price < total_amt:
+        canonical_rate = _canonical_ground_rate(b_ground, b_st_ist)
+        unit_rate = float(b.unit_rate_snapshot) if getattr(b, "unit_rate_snapshot", None) else canonical_rate
+        if not getattr(b, "unit_rate_snapshot", None) and slot_price > 0 and slot_price < total_amt:
             unit_rate = slot_price
-        if unit_rate > 0 and total_amt > 0:
+        if not getattr(b, "duration_minutes", None) and unit_rate > 0 and total_amt > 0:
             computed_hours = int(round(total_amt / unit_rate))
             if computed_hours > num_hours:
                 num_hours = computed_hours
@@ -689,7 +762,7 @@ async def _fetch_slots_payload(
         }
 
         for hr_idx in range(num_hours):
-            hr_dt = b_st_naive + timedelta(hours=hr_idx)
+            hr_dt = b_st_ist + timedelta(hours=hr_idx)
             hr_str = hr_dt.strftime("%Y-%m-%d %H:%M")
             for g_code in target_codes:
                 existing = db_booking_slot_map.get((g_code, hr_str))
@@ -709,12 +782,11 @@ async def _fetch_slots_payload(
         try:
             base_date = datetime.strptime(date.strip(), "%Y-%m-%d").date()
         except ValueError:
-            base_date = datetime.now(timezone.utc).date()
+            base_date = datetime.now(IST).date()
     else:
-        base_date = datetime.now(timezone.utc).date()
+        base_date = datetime.now(IST).date()
 
     inv = _get_whatsapp_inventory()
-    now_utc = datetime.now(timezone.utc)
 
     # 3. Generate consecutive slots for each day and ground
     generated_payload: List[Dict[str, Any]] = []
@@ -730,14 +802,22 @@ async def _fetch_slots_payload(
             )
             for s_info in consecutive:
                 slot_st = datetime.fromisoformat(s_info["start_time"])
-                slot_st_naive = slot_st.replace(tzinfo=None) if getattr(slot_st, "tzinfo", None) else slot_st
-                slot_key = (g.code, slot_st_naive.strftime("%Y-%m-%d %H:%M"))
+                slot_st_ist = _to_ist(slot_st)
+                slot_key = (g.code, slot_st_ist.strftime("%Y-%m-%d %H:%M"))
 
                 # Check DB slot match
                 if slot_key in db_slot_map:
                     matched_s = db_slot_map[slot_key]
                     s_info["slot_id"] = str(matched_s.id)
-                    s_info["status"] = matched_s.status
+                    # Treat expired HELD slots as AVAILABLE
+                    if (
+                        matched_s.status == SlotStatus.HELD.value
+                        and matched_s.hold_expires_at is not None
+                        and _to_utc(matched_s.hold_expires_at) <= now_utc
+                    ):
+                        s_info["status"] = SlotStatus.AVAILABLE.value
+                    else:
+                        s_info["status"] = matched_s.status
                     s_info["hourly_rate"] = float(matched_s.price)
                     s_info["price"] = float(matched_s.price)
                     matched_db_slot_ids.add(matched_s.id)
@@ -752,8 +832,8 @@ async def _fetch_slots_payload(
 
                 # Check WhatsApp inventory hold/book
                 if inv and s_info["status"] == "AVAILABLE":
-                    eff_date_str = slot_st.date().isoformat()
-                    hr_str = slot_st.strftime("%H:%M")
+                    eff_date_str = slot_st_ist.date().isoformat()
+                    hr_str = slot_st_ist.strftime("%H:%M")
                     for unit in (g.linked_ground_codes or [g.code]):
                         lock = inv._locks.get((eff_date_str, hr_str, unit))
                         if lock:
@@ -772,7 +852,7 @@ async def _fetch_slots_payload(
 
                 # Check CRM _BOOKING_EXT_METADATA for walk-in & WhatsApp booking details across multi-hour spans
                 for b_id, meta in _BOOKING_EXT_METADATA.items():
-                    if meta.get("status") in ("Cancelled", "Deleted"):
+                    if meta.get("status") in ("Cancelled", "Deleted", "NO_SHOW_RELEASED"):
                         continue
                     meta_ground_code = _normalize_ground_code(meta.get("ground_id"))
                     if meta_ground_code != g.code and not (meta_ground_code == "FULL_7S" and g.code in ("MCGA", "MCGB")):
@@ -794,11 +874,10 @@ async def _fetch_slots_payload(
                     if not b_st or not b_et:
                         continue
 
-                    # Ensure timezone-naive datetimes for direct range comparison
-                    b_st_naive = b_st.replace(tzinfo=None) if getattr(b_st, "tzinfo", None) else b_st
-                    b_et_naive = b_et.replace(tzinfo=None) if getattr(b_et, "tzinfo", None) else b_et
+                    b_st_ist = _to_ist(b_st)
+                    b_et_ist = _to_ist(b_et)
 
-                    if b_st_naive <= slot_st_naive < b_et_naive:
+                    if b_st_ist <= slot_st_ist < b_et_ist:
                         s_info["status"] = "BOOKED" if meta.get("status") != "Held" else "HELD"
                         s_info["customer_name"] = meta.get("customer_name")
                         s_info["booking_ref"] = meta.get("booking_ref")
@@ -816,12 +895,13 @@ async def _fetch_slots_payload(
             slot_ground_id = _infer_slot_ground_code(s, turf_id=effective_turf_id)
             if slot_ground_id.upper() not in target_ground_codes:
                 continue
-            s_st_naive = s.start_time.replace(tzinfo=None) if getattr(s.start_time, "tzinfo", None) else s.start_time
-            s_date = s_st_naive.date()
+            s_st_ist = _to_ist(s.start_time)
+            s_et_ist = _to_ist(s.end_time)
+            s_date = s_st_ist.date()
             if not (base_date <= s_date < end_date_limit):
                 continue
             slot_ground_name = getattr(s, "ground_name", None) or _resolve_ground_name(slot_ground_id)
-            is_cross_midnight = s.start_time.hour >= 22
+            is_cross_midnight = s_st_ist.hour >= 22
             unmatched_db_payload.append({
                 "slot_id": str(s.id),
                 "turf_id": str(s.turf_id),
@@ -833,9 +913,9 @@ async def _fetch_slots_payload(
                 "ground_id": slot_ground_id,
                 "ground_name": slot_ground_name,
                 "pitch_type": _resolve_pitch_type(slot_ground_id),
-                "date": s.start_time.date().isoformat(),
-                "time_range": f"{s.start_time.strftime('%I:%M %p').lstrip('0')} - {s.end_time.strftime('%I:%M %p').lstrip('0')}",
-                "day_part": "Evening" if is_cross_midnight or s.start_time.hour >= 18 else ("Morning" if s.start_time.hour < 12 else "Afternoon"),
+                "date": s_date.isoformat(),
+                "time_range": f"{s_st_ist.strftime('%I:%M %p').lstrip('0')} - {s_et_ist.strftime('%I:%M %p').lstrip('0')}",
+                "day_part": "Evening" if is_cross_midnight or s_st_ist.hour >= 18 else ("Morning" if s_st_ist.hour < 12 else "Afternoon"),
                 "is_cross_midnight": is_cross_midnight,
             })
 
@@ -918,8 +998,11 @@ async def create_crm_booking(
                 detail="Caretakers are not permitted to override hourly pricing.",
             )
 
-    effective_price_per_hour = Decimal(str(payload.price_per_hour if payload.price_per_hour is not None else canonical_rate))
+    effective_price_per_hour = _quantize_money(
+        payload.price_per_hour if payload.price_per_hour is not None else canonical_rate
+    )
     duration_seconds = Decimal(str((payload.end_time - payload.start_time).total_seconds()))
+    duration_minutes = max(30, int(round(float(duration_seconds) / 60.0)))
     duration_hours_dec = max(
         Decimal("0.5"),
         (duration_seconds / Decimal("3600")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
@@ -935,9 +1018,11 @@ async def create_crm_booking(
     ground_name = _resolve_ground_name(ground_code)
     pitch_type = _resolve_pitch_type(ground_code, payload.pitch_type)
 
-    # Atomic Multi-Unit CRM Booking expansion (PB-CRIT-03)
+    # Atomic Multi-Unit CRM Booking expansion (PB-CRIT-03 / PB-PASSA-01 / PB-PASSA-06)
     unit_pitch_codes = sorted(["MCGA", "MCGB"]) if ground_code == "FULL_7S" else [ground_code]
     unit_pitch_uuids = [coerce_uuid(f"{payload.turf_id}-{u}") for u in unit_pitch_codes]
+
+    now_utc = datetime.now(timezone.utc)
 
     # Query overlapping slots across all unit pitches with FOR UPDATE row locks
     overlap_stmt = (
@@ -956,10 +1041,8 @@ async def create_crm_booking(
 
     for s in overlapping_slots:
         if s.status in (
-            SlotStatus.HELD.value,
             SlotStatus.BOOKED.value,
             SlotStatus.IN_PLAY.value,
-            "HELD",
             "BOOKED",
             "IN_PLAY",
             "BLOCKED",
@@ -968,12 +1051,19 @@ async def create_crm_booking(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Slot conflict: ground {s.pitch_id} is already {s.status}",
             )
+        if s.status in (SlotStatus.HELD.value, "HELD"):
+            # Only block if hold is still active (hold_expires_at is None or > now_utc)
+            if s.hold_expires_at is None or _to_utc(s.hold_expires_at) > now_utc:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Slot conflict: ground {s.pitch_id} is currently HELD",
+                )
 
-    # Lock or create slots for each unit pitch
+    booking_id = uuid.uuid4()
     primary_slot: Optional[Slot] = None
     primary_pitch_uuid = unit_pitch_uuids[0]
-    now_utc = datetime.now(timezone.utc)
     unit_price_dec = _quantize_money(total_dec / Decimal(str(len(unit_pitch_uuids))))
+    claimed_slots: List[Slot] = []
 
     for u_uuid in unit_pitch_uuids:
         existing_unit_slots = [s for s in overlapping_slots if s.pitch_id == u_uuid]
@@ -981,7 +1071,10 @@ async def create_crm_booking(
             for s in existing_unit_slots:
                 s.status = SlotStatus.BOOKED.value
                 s.price = unit_price_dec
+                s.hold_expires_at = None
+                s.locked_by_user_id = None
                 s.updated_at = now_utc
+                claimed_slots.append(s)
                 if primary_slot is None:
                     primary_slot = s
         else:
@@ -996,6 +1089,7 @@ async def create_crm_booking(
             )
             session.add(new_slot)
             await session.flush()
+            claimed_slots.append(new_slot)
             if primary_slot is None:
                 primary_slot = new_slot
 
@@ -1007,7 +1101,6 @@ async def create_crm_booking(
             break
         booking_ref = f"#PB-{uuid.uuid4().hex[:6].upper()}"
 
-    booking_id = uuid.uuid4()
     new_booking = Booking(
         id=booking_id,
         booking_ref=booking_ref,
@@ -1017,8 +1110,10 @@ async def create_crm_booking(
         ground_id=ground_code,
         customer_phone=payload.customer_phone,
         customer_name=payload.customer_name,
-        total_amount=Decimal(str(total_amount)),
+        total_amount=total_dec,
         discount=discount_dec,
+        duration_minutes=duration_minutes,
+        unit_rate_snapshot=effective_price_per_hour,
         advance_paid=advance_dec,
         balance_due=due_dec,
         payment_mode=payload.payment_mode,
@@ -1026,20 +1121,25 @@ async def create_crm_booking(
         checkin_status=CheckinStatus.PENDING.value,
     )
     session.add(new_booking)
+    await session.flush()
+
+    for s_obj in claimed_slots:
+        s_obj.booking_id = booking_id
+
     await session.commit()
 
     payment_status = _compute_payment_status(float(advance_dec), due_balance)
     slot_label = _format_slot_label(payload.start_time, payload.end_time)
-    logical_date = payload.start_time.date().isoformat()
+    start_ist = _to_ist(payload.start_time)
+    logical_date = start_ist.date().isoformat()
 
     inv = _get_whatsapp_inventory()
     if inv:
-        duration_mins = int(duration_hours_dec * 60)
         for u in unit_pitch_codes:
             inv.register_external_lock(
                 date_str=logical_date,
-                start_time_24=payload.start_time.strftime("%H:%M"),
-                duration_minutes=duration_mins,
+                start_time_24=start_ist.strftime("%H:%M"),
+                duration_minutes=duration_minutes,
                 physical_unit=u,
                 status="BOOKED",
                 booking_ref=booking_ref,
@@ -1052,6 +1152,8 @@ async def create_crm_booking(
         "pitch_type": pitch_type,
         "total_amount": total_amount,
         "discount": float(discount_dec),
+        "duration_minutes": duration_minutes,
+        "unit_rate_snapshot": float(effective_price_per_hour),
         "notes": payload.notes,
         "start_time": payload.start_time,
         "end_time": payload.end_time,
@@ -1132,11 +1234,14 @@ async def list_crm_bookings(
             or b.created_at
             or datetime.now(timezone.utc)
         )
-        end_dt: datetime = (
-            meta.get("end_time")
-            or (b_slot.end_time if b_slot else None)
-            or (start_dt + timedelta(hours=1))
-        )
+        if getattr(b, "duration_minutes", None):
+            end_dt: datetime = start_dt + timedelta(minutes=int(b.duration_minutes))
+        else:
+            end_dt = (
+                meta.get("end_time")
+                or (b_slot.end_time if b_slot else None)
+                or (start_dt + timedelta(hours=1))
+            )
 
         # Infer ground code accurately via booking.ground_id, pitch.name, or pitch_id
         b_ground = _infer_booking_ground_code(b, turf_id=turf_id) or "MCGA"
@@ -1144,7 +1249,7 @@ async def list_crm_bookings(
         if target_ground and b_ground.upper() != target_ground.upper():
             continue
 
-        b_date = start_dt.date().isoformat()
+        b_date = _to_ist(start_dt).date().isoformat()
         if date and b_date != date:
             continue
 
@@ -1186,17 +1291,20 @@ async def list_crm_bookings(
         ground_name = _resolve_ground_name(b_ground)
         pitch_type = _resolve_pitch_type(b_ground, meta.get("pitch_type"))
 
-        duration_hrs = max(0.5, round((end_dt - start_dt).total_seconds() / 3600.0, 1))
-        canonical_rate = _canonical_ground_rate(b_ground, start_dt)
-        unit_rate = canonical_rate
-        if b_slot and b_slot.price and float(b_slot.price) > 0:
-            if float(b_slot.price) < tot:
-                unit_rate = float(b_slot.price)
-        if unit_rate > 0 and tot > 0:
-            computed_hrs = round(tot / unit_rate, 1)
-            if computed_hrs > duration_hrs:
-                duration_hrs = computed_hrs
-                end_dt = start_dt + timedelta(hours=duration_hrs)
+        if getattr(b, "duration_minutes", None):
+            duration_hrs = round(float(b.duration_minutes) / 60.0, 1)
+        else:
+            duration_hrs = max(0.5, round((end_dt - start_dt).total_seconds() / 3600.0, 1))
+            canonical_rate = _canonical_ground_rate(b_ground, start_dt)
+            unit_rate = float(b.unit_rate_snapshot) if getattr(b, "unit_rate_snapshot", None) else canonical_rate
+            if not getattr(b, "unit_rate_snapshot", None) and b_slot and b_slot.price and float(b_slot.price) > 0:
+                if float(b_slot.price) < tot:
+                    unit_rate = float(b_slot.price)
+            if unit_rate > 0 and tot > 0:
+                computed_hrs = round(tot / unit_rate, 1)
+                if computed_hrs > duration_hrs:
+                    duration_hrs = computed_hrs
+                    end_dt = start_dt + timedelta(hours=duration_hrs)
 
         source = _infer_booking_source(b, meta)
 
@@ -1223,7 +1331,7 @@ async def list_crm_bookings(
         )
         items.append((start_dt, detail))
 
-    # Also include in-memory metadata bookings that might not yet be in DB result
+    # Also include in-memory metadata bookings that might not yet be in DB result (e.g. HELD WhatsApp sessions)
     for b_id, meta in _BOOKING_EXT_METADATA.items():
         if b_id in seen_booking_ids:
             continue
@@ -1251,7 +1359,7 @@ async def list_crm_bookings(
         if target_ground and b_ground.upper() != target_ground.upper():
             continue
 
-        b_date = meta.get("date") or (b_st.date().isoformat() if b_st else "")
+        b_date = meta.get("date") or (_to_ist(b_st).date().isoformat() if b_st else "")
         if date and b_date != date:
             continue
 
@@ -1362,6 +1470,8 @@ async def cancel_crm_booking(
             inv = _get_whatsapp_inventory()
             if inv:
                 inv.release_lock_by_ref(booking.booking_ref)
+        if booking and booking.customer_phone:
+            _reset_whatsapp_session_for_phone(booking.customer_phone)
 
         meta = _BOOKING_EXT_METADATA.setdefault(str(b_uuid), {})
         meta["status"] = "Cancelled"
@@ -1411,25 +1521,34 @@ async def cancel_crm_booking(
 async def delete_crm_booking(
     booking_id: str,
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER", "MANAGER")),
+    _user = Depends(require_roles("OWNER")),
 ):
-    """Deletes/voids a CRM booking and restores the underlying slot to AVAILABLE."""
+    """Deletes/voids a CRM booking (restricted to OWNER) and restores all linked slots to AVAILABLE."""
     b_uuid = coerce_uuid(booking_id)
-    stmt = select(Booking).where(Booking.id == b_uuid)
+    stmt = select(Booking).where(Booking.id == b_uuid).with_for_update()
     res = await session.execute(stmt)
     booking = res.scalar_one_or_none()
 
     turf_id_str = ""
+    cust_phone = None
+    now_utc = datetime.now(timezone.utc)
+
     if booking:
         turf_id_str = str(booking.turf_id)
-        slot_stmt = select(Slot).where(Slot.id == booking.slot_id)
+        cust_phone = booking.customer_phone
+        slot_stmt = (
+            select(Slot)
+            .where(or_(Slot.id == booking.slot_id, Slot.booking_id == booking.id))
+            .with_for_update()
+        )
         slot_res = await session.execute(slot_stmt)
-        slot = slot_res.scalar_one_or_none()
-        if slot:
+        linked_slots = list(slot_res.scalars().all())
+        for slot in linked_slots:
             slot.status = SlotStatus.AVAILABLE.value
+            slot.booking_id = None
             slot.locked_by_user_id = None
             slot.hold_expires_at = None
-            slot.updated_at = datetime.now(timezone.utc)
+            slot.updated_at = now_utc
 
         booking.checkin_status = "CANCELLED"
         await session.commit()
@@ -1438,6 +1557,12 @@ async def delete_crm_booking(
             inv = _get_whatsapp_inventory()
             if inv:
                 inv.release_lock_by_ref(booking.booking_ref)
+
+    prev_meta = _BOOKING_EXT_METADATA.get(str(b_uuid)) or _BOOKING_EXT_METADATA.get(booking_id) or {}
+    if not cust_phone:
+        cust_phone = prev_meta.get("customer_phone")
+    if cust_phone:
+        _reset_whatsapp_session_for_phone(cust_phone)
 
     _BOOKING_EXT_METADATA.pop(str(b_uuid), None)
     _BOOKING_EXT_METADATA.pop(booking_id, None)
@@ -1533,21 +1658,7 @@ async def pay_crm_booking(
         }
     except SlotStateError as exc:
         if "not found" in str(exc).lower():
-            meta = _BOOKING_EXT_METADATA.setdefault(booking_id, {})
-            meta["status"] = "Completed"
-            meta["due_balance"] = 0.0
-            meta["settled_amount"] = float(settled_dec)
-            meta["settlement_mode"] = payload.payment_mode
-            meta["payment_status"] = "Fully Paid"
-            return {
-                "status": "completed",
-                "booking_id": booking_id,
-                "booking_ref": "#DEMO",
-                "due_balance": 0.0,
-                "settled_amount": float(settled_dec),
-                "settlement_mode": payload.payment_mode,
-                "payment_status": "Fully Paid",
-            }
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
         raise HTTPException(status_code=409, detail=str(exc))
 
 
@@ -1575,7 +1686,7 @@ async def live_availability_ping(
 
     now = datetime.now(timezone.utc)
     is_available = slot.status == SlotStatus.AVAILABLE.value or (
-        slot.status == SlotStatus.HELD.value and slot.hold_expires_at and slot.hold_expires_at < now
+        slot.status == SlotStatus.HELD.value and slot.hold_expires_at and _to_utc(slot.hold_expires_at) <= now
     )
 
     if not is_available:
@@ -1610,10 +1721,12 @@ async def checkin_match(
     pre_stmt = select(Booking).where(Booking.id == payload.booking_id)
     pre_res = await session.execute(pre_stmt)
     existing_booking = pre_res.scalar_one_or_none()
-    if existing_booking:
-        inferred_ground = _infer_booking_ground_code(existing_booking)
-        if inferred_ground:
-            assert_ground_access(current_user, inferred_ground)
+    if not existing_booking:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+
+    inferred_ground = _infer_booking_ground_code(existing_booking)
+    if inferred_ground:
+        assert_ground_access(current_user, inferred_ground)
 
     try:
         booking = await caretaker_checkin_match(session, payload.booking_id)
@@ -1631,8 +1744,7 @@ async def checkin_match(
         return {"status": "in_play", "booking_ref": booking.booking_ref}
     except SlotStateError as e:
         if "not found" in str(e).lower():
-            # Gracefully allow demo/unpersisted booking check-in
-            return {"status": "in_play", "booking_ref": "PB-803"}
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
         raise HTTPException(status_code=409, detail=str(e))
 
 
@@ -1659,17 +1771,19 @@ async def settle_match(
     pre_stmt = select(Booking).where(Booking.id == payload.booking_id)
     pre_res = await session.execute(pre_stmt)
     existing_booking = pre_res.scalar_one_or_none()
-    if existing_booking:
-        inferred_ground = _infer_booking_ground_code(existing_booking)
-        if inferred_ground:
-            assert_ground_access(current_user, inferred_ground)
-        if (current_user.role or "").upper() == "CARETAKER":
-            required_due = _quantize_money(existing_booking.balance_due or 0)
-            if settled_dec < required_due:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Caretakers cannot settle below balance_due (₹{required_due:.2f}).",
-                )
+    if not existing_booking:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+
+    inferred_ground = _infer_booking_ground_code(existing_booking)
+    if inferred_ground:
+        assert_ground_access(current_user, inferred_ground)
+    if (current_user.role or "").upper() == "CARETAKER":
+        required_due = _quantize_money(existing_booking.balance_due or 0)
+        if settled_dec < required_due:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Caretakers cannot settle below balance_due (₹{required_due:.2f}).",
+            )
 
     try:
         booking = await caretaker_settle_match(
@@ -1718,8 +1832,7 @@ async def settle_match(
         }
     except SlotStateError as e:
         if "not found" in str(e).lower():
-            # Gracefully allow demo settlement
-            return {"status": "completed", "booking_ref": "PB-802"}
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
         raise HTTPException(status_code=409, detail=str(e))
 
 
@@ -1847,7 +1960,7 @@ async def release_no_show_slot(
     session: AsyncSession = Depends(get_db),
     current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
-    """Locks the slot, marks it AVAILABLE and booking NO_SHOW_RELEASED, and broadcasts release."""
+    """Locks all linked slots, marks them AVAILABLE and booking NO_SHOW_RELEASED, and broadcasts release."""
     now = datetime.now(timezone.utc)
     s_uuid = coerce_uuid(payload.slot_id)
 
@@ -1862,12 +1975,15 @@ async def release_no_show_slot(
         b_res = await session.execute(b_stmt)
         booking = b_res.scalar_one_or_none()
     elif slot:
-        b_stmt = (
-            select(Booking)
-            .where(Booking.slot_id == slot.id)
-            .order_by(Booking.created_at.desc())
-            .with_for_update()
-        )
+        if getattr(slot, "booking_id", None):
+            b_stmt = select(Booking).where(Booking.id == slot.booking_id).with_for_update()
+        else:
+            b_stmt = (
+                select(Booking)
+                .where(Booking.slot_id == slot.id)
+                .order_by(Booking.created_at.desc())
+                .with_for_update()
+            )
         b_res = await session.execute(b_stmt)
         booking = b_res.scalars().first()
 
@@ -1878,8 +1994,24 @@ async def release_no_show_slot(
     elif slot:
         assert_ground_access(current_user, _infer_slot_ground_code(slot))
 
-    if slot:
+    # Release all linked slots atomically
+    if booking:
+        linked_stmt = (
+            select(Slot)
+            .where(or_(Slot.id == booking.slot_id, Slot.booking_id == booking.id, Slot.id == s_uuid))
+            .with_for_update()
+        )
+        linked_res = await session.execute(linked_stmt)
+        linked_slots = list(linked_res.scalars().all())
+        for l_slot in linked_slots:
+            l_slot.status = SlotStatus.AVAILABLE.value
+            l_slot.booking_id = None
+            l_slot.locked_by_user_id = None
+            l_slot.hold_expires_at = None
+            l_slot.updated_at = now
+    elif slot:
         slot.status = SlotStatus.AVAILABLE.value
+        slot.booking_id = None
         slot.locked_by_user_id = None
         slot.hold_expires_at = None
         slot.updated_at = now

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Optional, List, TYPE_CHECKING
 import sqlalchemy as sa
-from sqlalchemy import String, Numeric, ForeignKey, Index
+from sqlalchemy import String, Integer, Numeric, ForeignKey, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
 from backend.app.models.base import Base, GUID, TZDateTime, CheckinStatus
 
@@ -34,6 +34,8 @@ class Booking(Base):
     ground_id: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     customer_phone: Mapped[str] = mapped_column(String(20), nullable=False)
     customer_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    unit_rate_snapshot: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
     total_amount: Mapped[Decimal] = mapped_column(
         Numeric(10, 2), default=Decimal("1000.00"), nullable=False
     )
@@ -67,7 +69,11 @@ class Booking(Base):
     turf: Mapped["Turf"] = relationship("Turf", back_populates="bookings")
     pitch: Mapped["Pitch"] = relationship("Pitch", back_populates="bookings")
     court = synonym("pitch")
-    slot: Mapped["Slot"] = relationship("Slot", back_populates="bookings")
+    slot: Mapped["Slot"] = relationship(
+        "Slot",
+        back_populates="bookings",
+        foreign_keys=[slot_id],
+    )
     payments: Mapped[List["Payment"]] = relationship(
         "Payment", back_populates="booking", cascade="all, delete-orphan"
     )

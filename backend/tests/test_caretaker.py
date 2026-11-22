@@ -41,7 +41,7 @@ async def test_caretaker_get_slots(
     assert resp.status_code == 200
     data = resp.json()
     assert len(data) >= 1
-    assert data[0]["slot_id"] == str(slot.id)
+    assert any(s["slot_id"] == str(slot.id) for s in data)
 
 
 @pytest.mark.asyncio

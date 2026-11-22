@@ -48,8 +48,8 @@ class TurfEscrowLedger(Base):
     turf_id: Mapped[uuid.UUID] = mapped_column(
         GUID, ForeignKey("turfs.id", ondelete="RESTRICT"), nullable=False
     )
-    booking_id: Mapped[uuid.UUID] = mapped_column(
-        GUID, ForeignKey("bookings.id", ondelete="RESTRICT"), nullable=False
+    booking_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        GUID, ForeignKey("bookings.id", ondelete="RESTRICT"), nullable=True
     )
     total_collected: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     platform_fee: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("20.00"))
@@ -83,8 +83,8 @@ class AutoOffsetLedger(Base):
     turf_id: Mapped[uuid.UUID] = mapped_column(
         GUID, ForeignKey("turfs.id", ondelete="RESTRICT"), nullable=False
     )
-    booking_id: Mapped[uuid.UUID] = mapped_column(
-        GUID, ForeignKey("bookings.id", ondelete="RESTRICT"), nullable=False
+    booking_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        GUID, ForeignKey("bookings.id", ondelete="RESTRICT"), nullable=True
     )
     platform_fee_due: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("20.00"))
     offset_status: Mapped[str] = mapped_column(

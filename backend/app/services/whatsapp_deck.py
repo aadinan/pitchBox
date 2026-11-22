@@ -317,14 +317,16 @@ class LinkedInventoryManager:
             del self._locks[k]
         return len(to_delete)
 
-    def confirm_customer_holds(self, customer_phone: str) -> List[str]:
-        """Transitions all HELD locks for customer_phone to BOOKED."""
+    def confirm_customer_holds(self, customer_phone: str, booking_ref: Optional[str] = None) -> List[str]:
+        """Transitions all HELD locks for customer_phone to BOOKED and attaches booking_ref."""
         self._purge_expired()
         confirmed = []
         for k, v in self._locks.items():
             if v.get("owner_phone") == customer_phone and v.get("status") == "HELD":
                 v["status"] = "BOOKED"
                 v["expires_at"] = None
+                if booking_ref:
+                    v["booking_ref"] = booking_ref
                 confirmed.append(v["lock_id"])
         return confirmed
 

@@ -644,6 +644,8 @@ def get_genai_client():
 | `zoneinfo._common.ZoneInfoNotFoundError: 'No time zone found with key Asia/Kolkata'` on Windows | Windows Python lacks native IANA tz database unless `tzdata` package is installed | Use resilient fallback: `try: from zoneinfo import ZoneInfo; IST = ZoneInfo("Asia/Kolkata"); except Exception: from datetime import timezone, timedelta; IST = timezone(timedelta(hours=5, minutes=30), name="IST")` |
 | `cannot determine the MIME type` with `gemini-api generate -i <file>` | `gemini-api` CLI rejects non-standard config/systemd extensions without explicit MIME type | Pass `--mime-type text/plain` explicitly or pass target python/code files directly via `-i` |
 | Stateful session leakage across pytest cases | Engine constructor defaulted `sessions: Dict = SESSION_STORE`, sharing mutable state between test runs using identical phone numbers | Default parameter to `None` and assign `sessions if sessions is not None else SESSION_STORE`; inject `sessions={}` in test fixtures |
+| Premature regex cutoff when parsing `gemini-api` YAML output | Non-greedy code fence regex ````python\n(.*?)``` ` breaks on inline markdown backticks (e.g. `net_advance`) in python comments | Use `start_idx = text.find('```python\n') + len('```python\n')` and `end_idx = text.rfind('\n```')` to reliably capture the full source buffer |
+| `StopIteration` or empty mock rows in async tests with `AsyncMock(side_effect=[...])` | Reordering DB queries or executing unexpected subqueries consumes the side effect generator prematurely | Preserve canonical query order across repository methods and guard optional relational attribute lookups with `hasattr(Model, 'attr')` |
 
 ---
 

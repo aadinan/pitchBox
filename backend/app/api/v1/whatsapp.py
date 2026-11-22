@@ -17,6 +17,12 @@ import logging
 from datetime import datetime, timezone, timedelta, date as dt_date
 from typing import Optional, List, Dict, Any
 
+try:
+    from zoneinfo import ZoneInfo
+    IST = ZoneInfo("Asia/Kolkata")
+except Exception:
+    IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+
 from fastapi import APIRouter, Request, BackgroundTasks, Header, Query, HTTPException
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
@@ -150,21 +156,20 @@ class OmniStepBookingEngine:
                 res = await session.execute(stmt)
                 db_slots = res.scalars().all()
                 for s in db_slots:
-                    hour_str = s.start_time.strftime("%H:%M")
+                    from backend.app.api.v1.caretaker import _infer_slot_ground_code
+                    st_ist = s.start_time.astimezone(IST) if getattr(s.start_time, "tzinfo", None) else s.start_time
+                    hour_str = st_ist.strftime("%H:%M")
                     dur = max(60, int((s.end_time - s.start_time).total_seconds() / 60))
-                    p_str = str(s.pitch_id).upper()
-                    unit = "MCGA"
-                    if "MCGB" in p_str:
-                        unit = "MCGB"
-                    elif "MCGC" in p_str:
-                        unit = "MCGC"
-                    self.inventory.register_external_lock(
-                        date_str=date_str,
-                        start_time_24=hour_str,
-                        duration_minutes=dur,
-                        physical_unit=unit,
-                        status=s.status,
-                    )
+                    g_code = _infer_slot_ground_code(s, turf_id=DEFAULT_TURF_ID)
+                    units = ["MCGA", "MCGB"] if g_code == "FULL_7S" else [g_code]
+                    for unit in units:
+                        self.inventory.register_external_lock(
+                            date_str=date_str,
+                            start_time_24=hour_str,
+                            duration_minutes=dur,
+                            physical_unit=unit,
+                            status=s.status,
+                        )
         except Exception as e:
             logger.warning("WhatsApp DB slots sync notice: %s", e)
 
@@ -339,7 +344,7 @@ class OmniStepBookingEngine:
     ) -> Optional[dict]:
         """Called when payment webhook verifies settlement: confirms hold, marks PAID, and sends Match Pass."""
         session = self.get_session(sender)
-        self.inventory.confirm_customer_holds(sender)
+        self.inventory.confirm_customer_holds(sender, booking_ref=session.booking_ref)
         session.current_step = FunnelStep.PAID.value
 
         effective_client = client or WhatsAppClient(

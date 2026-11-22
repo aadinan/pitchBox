@@ -1,5 +1,7 @@
 """PitchBox Backend FastAPI Application Entrypoint."""
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timezone
 import logging
 from fastapi import FastAPI, Depends, status
 from fastapi.responses import JSONResponse
@@ -8,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
 from backend.app.core.config import settings
-from backend.app.core.database import get_db
+from backend.app.core.database import get_db, async_session_factory
 from backend.app.core.logging import (
     ObservabilityMiddleware,
     PIIMaskingFormatter,
@@ -27,6 +29,8 @@ from backend.app.api.v1.admin import (
     staff_router as admin_staff_router,
 )
 from backend.app.api.v1.auth import router as auth_router
+from backend.app.crud.booking import release_expired_holds
+from backend.app.services.overdue_ladder import OverdueLadderMonitor
 
 # Configure structured JSON logging with PII redaction
 root_logger = logging.getLogger()
@@ -38,12 +42,36 @@ root_logger.setLevel(logging.INFO)
 
 logger = logging.getLogger("pitchbox.backend")
 
+SWEEPER_INTERVAL_SECONDS = 30
+
+
+async def _background_sweeper() -> None:
+    """Periodic background worker releasing expired holds and evaluating the overdue ladder every 30s."""
+    logger.info("Background sweeper started (interval=%ds)", SWEEPER_INTERVAL_SECONDS)
+    while True:
+        try:
+            await asyncio.sleep(SWEEPER_INTERVAL_SECONDS)
+            async with async_session_factory() as db:
+                await release_expired_holds(db)
+                now_utc = datetime.now(timezone.utc)
+                await OverdueLadderMonitor.evaluate_overdue_matches(db, now_utc)
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.error("Error in background sweeper cycle: %s", exc, exc_info=True)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("PitchBox Backend starting [env=%s]", settings.ENVIRONMENT)
-    yield
-    logger.info("PitchBox Backend shutting down.")
+    sweeper_task = asyncio.create_task(_background_sweeper())
+    try:
+        yield
+    finally:
+        sweeper_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await sweeper_task
+        logger.info("PitchBox Backend shutting down.")
 
 
 app = FastAPI(

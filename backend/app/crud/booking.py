@@ -26,6 +26,7 @@ from backend.app.models.ledger import (
     AutoOffsetLedger,
     TurfBalance,
 )
+from backend.app.models.pitch import Pitch
 
 TWOPLACES = Decimal("0.01")
 ZERO = Decimal("0.00")
@@ -292,6 +293,7 @@ async def confirm_booking(
     - Linear advance token: ₹100/hr online advance.
     - Full fee: ₹20 platform fee logged into owner_auto_offset_ledger.
     - Pre-KYC escrow: records total collected, ₹20 platform fee, ₹80 owner share.
+    - Stores duration_minutes and unit_rate_snapshot on Booking and links unit slots.
     """
     now = datetime.now(timezone.utc)
 
@@ -321,12 +323,18 @@ async def confirm_booking(
         actual_advance = advance_dec
         balance_due = max(ZERO, to_money(total_price - actual_advance))
 
+    duration_minutes = 60
+    if slot.start_time and slot.end_time:
+        diff_mins = (slot.end_time - slot.start_time).total_seconds() / 60.0
+        if diff_mins > 0:
+            duration_minutes = max(1, int(round(diff_mins)))
+
     # 1. Update Slot to BOOKED
     slot.status = SlotStatus.BOOKED.value
     slot.hold_expires_at = None
     slot.updated_at = now
 
-    # 2. Create Booking
+    # 2. Create Booking with duration_minutes and unit_rate_snapshot
     booking = Booking(
         booking_ref=generate_booking_ref(customer_phone),
         turf_id=slot.turf_id,
@@ -336,6 +344,8 @@ async def confirm_booking(
         customer_name=customer_name,
         advance_paid=actual_advance,
         balance_due=balance_due,
+        duration_minutes=duration_minutes,
+        unit_rate_snapshot=total_price,
         payment_mode=payment_mode,
         checkin_status=CheckinStatus.PENDING.value,
         created_at=now,
@@ -343,6 +353,70 @@ async def confirm_booking(
     )
     session.add(booking)
     await session.flush()
+
+    # Link primary slot to booking
+    slot.booking_id = booking.id
+
+    # Link any coupled/composite unit slots for the same turf and overlapping time window
+    pitch = await session.get(Pitch, slot.pitch_id)
+    linked_pitch_ids: List[uuid.UUID] = []
+    if pitch:
+        if hasattr(Pitch, "parent_pitch_id"):
+            parent_col = getattr(Pitch, "parent_pitch_id")
+            if getattr(pitch, "parent_pitch_id", None):
+                linked_pitch_ids.append(getattr(pitch, "parent_pitch_id"))
+            child_stmt = select(Pitch.id).where(parent_col == pitch.id)
+            child_res = await session.execute(child_stmt)
+            linked_pitch_ids.extend(child_res.scalars().all())
+        elif (
+            getattr(pitch, "pitch_type", None) in ("7s", "9s", "11s")
+            or "full" in (getattr(pitch, "name", "") or "").lower()
+        ):
+            child_stmt = select(Pitch.id).where(
+                Pitch.turf_id == pitch.turf_id,
+                Pitch.id != pitch.id,
+            )
+            child_res = await session.execute(child_stmt)
+            linked_pitch_ids.extend(child_res.scalars().all())
+
+    linked_conditions = [
+        Slot.booking_id == booking.id,
+    ]
+    if slot.locked_by_user_id and slot.start_time and slot.end_time:
+        linked_conditions.append(
+            and_(
+                Slot.turf_id == slot.turf_id,
+                Slot.locked_by_user_id == slot.locked_by_user_id,
+                Slot.start_time >= slot.start_time,
+                Slot.end_time <= slot.end_time,
+                Slot.status.in_([SlotStatus.HELD.value, SlotStatus.AVAILABLE.value]),
+            )
+        )
+    if linked_pitch_ids and slot.start_time and slot.end_time:
+        linked_conditions.append(
+            and_(
+                Slot.turf_id == slot.turf_id,
+                Slot.pitch_id.in_(linked_pitch_ids),
+                Slot.start_time < slot.end_time,
+                Slot.end_time > slot.start_time,
+                Slot.status.in_([SlotStatus.HELD.value, SlotStatus.AVAILABLE.value]),
+            )
+        )
+
+    linked_slots_stmt = (
+        select(Slot)
+        .where(
+            Slot.id != slot.id,
+            or_(*linked_conditions),
+        )
+        .with_for_update()
+    )
+    linked_slots_res = await session.execute(linked_slots_stmt)
+    for l_slot in linked_slots_res.scalars().all():
+        l_slot.booking_id = booking.id
+        l_slot.status = SlotStatus.BOOKED.value
+        l_slot.hold_expires_at = None
+        l_slot.updated_at = now
 
     # 3. Create Payment Transaction Record
     payment = Payment(
@@ -476,6 +550,7 @@ async def execute_tiered_cancellation(
     - > 24 hours: Full net advance (₹80/hr) as 30-day voucher. Slot freed.
     - 12 - 24 hours: 50% net credit (₹40/hr) as 30-day voucher; ₹40 retained by owner. Slot freed.
     - < 12 hours: 0% refund. Advance forfeited to owner. Slot freed + Flash Fill flag.
+    Also reverses any associated TurfEscrowLedger rows and frees all linked unit slots.
     """
     if not current_time:
         current_time = datetime.now(timezone.utc)
@@ -496,6 +571,37 @@ async def execute_tiered_cancellation(
 
     if booking.checkin_status in ("CANCELLED", "FORFEITED", "COMPLETED", "NO_SHOW"):
         raise SlotStateError(f"Booking {booking_id} is already {booking.checkin_status}.")
+
+    # Lock and free all linked slots associated with this booking
+    linked_slots_stmt = (
+        select(Slot)
+        .where(
+            or_(
+                Slot.id == booking.slot_id,
+                Slot.booking_id == booking.id,
+            )
+        )
+        .with_for_update()
+    )
+    linked_slots_res = await session.execute(linked_slots_stmt)
+    all_booking_slots = linked_slots_res.scalars().all()
+    for s in all_booking_slots:
+        s.status = SlotStatus.AVAILABLE.value
+        s.locked_by_user_id = None
+        s.hold_expires_at = None
+        s.booking_id = None
+        s.updated_at = current_time
+
+    # Mark any TurfEscrowLedger rows for this booking as REVERSED_CANCELLED
+    escrow_stmt = (
+        select(TurfEscrowLedger)
+        .where(TurfEscrowLedger.booking_id == booking.id)
+        .with_for_update()
+    )
+    escrow_res = await session.execute(escrow_stmt)
+    for escrow_row in escrow_res.scalars().all():
+        escrow_row.settlement_status = "REVERSED_CANCELLED"
+        escrow_row.settled_at = current_time
 
     hours_to_kickoff = (slot.start_time - current_time).total_seconds() / 3600.0
     advance_paid = to_money(booking.advance_paid)
@@ -523,10 +629,6 @@ async def execute_tiered_cancellation(
             created_at=current_time,
         )
         session.add(voucher)
-        slot.status = SlotStatus.AVAILABLE.value
-        slot.locked_by_user_id = None
-        slot.hold_expires_at = None
-        slot.updated_at = current_time
         booking.checkin_status = "CANCELLED"
         booking.updated_at = current_time
 
@@ -556,10 +658,6 @@ async def execute_tiered_cancellation(
             created_at=current_time,
         )
         session.add(voucher)
-        slot.status = SlotStatus.AVAILABLE.value
-        slot.locked_by_user_id = None
-        slot.hold_expires_at = None
-        slot.updated_at = current_time
         booking.checkin_status = "CANCELLED"
         booking.updated_at = current_time
 
@@ -583,10 +681,6 @@ async def execute_tiered_cancellation(
 
     # Tier 3: < 12 Hours (100% of net advance forfeited to owner)
     else:
-        slot.status = SlotStatus.AVAILABLE.value
-        slot.locked_by_user_id = None
-        slot.hold_expires_at = None
-        slot.updated_at = current_time
         booking.checkin_status = "FORFEITED"
         booking.updated_at = current_time
 
@@ -612,7 +706,7 @@ async def caretaker_checkin_match(
     session: AsyncSession,
     booking_id: uuid.UUID,
 ) -> Booking:
-    """Caretaker taps [⚽ On Ground] at T0, transitioning slot to IN_PLAY."""
+    """Caretaker taps [⚽ On Ground] at T0, transitioning all linked slots to IN_PLAY."""
     now = datetime.now(timezone.utc)
     stmt = (
         select(Booking, Slot)
@@ -626,10 +720,24 @@ async def caretaker_checkin_match(
         raise SlotStateError(f"Booking {booking_id} not found.")
 
     booking, slot = row
-    slot.status = SlotStatus.IN_PLAY.value
+
+    linked_slots_stmt = (
+        select(Slot)
+        .where(
+            or_(
+                Slot.id == booking.slot_id,
+                Slot.booking_id == booking.id,
+            )
+        )
+        .with_for_update()
+    )
+    linked_slots_res = await session.execute(linked_slots_stmt)
+    for s in linked_slots_res.scalars().all():
+        s.status = SlotStatus.IN_PLAY.value
+        s.updated_at = now
+
     booking.checkin_status = CheckinStatus.ON_GROUND.value
     booking.checkin_at = now
-    slot.updated_at = now
     booking.updated_at = now
 
     await session.commit()
@@ -657,15 +765,32 @@ async def caretaker_settle_match(
         raise SlotStateError(f"Booking {booking_id} not found.")
 
     booking, slot = row
+
+    if booking.settled_at is not None:
+        raise SlotStateError(f"Booking {booking_id} is already settled.")
+
     settled_dec = to_money(settled_amount)
 
-    slot.status = SlotStatus.COMPLETED.value
+    linked_slots_stmt = (
+        select(Slot)
+        .where(
+            or_(
+                Slot.id == booking.slot_id,
+                Slot.booking_id == booking.id,
+            )
+        )
+        .with_for_update()
+    )
+    linked_slots_res = await session.execute(linked_slots_stmt)
+    for s in linked_slots_res.scalars().all():
+        s.status = SlotStatus.COMPLETED.value
+        s.updated_at = now
+
     booking.settled_at = now
     booking.payment_mode = payment_mode
     booking.settlement_mode = payment_mode
     booking.settled_amount = settled_dec
     booking.balance_due = ZERO
-    slot.updated_at = now
     booking.updated_at = now
 
     await session.commit()

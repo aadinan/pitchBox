@@ -412,7 +412,11 @@ def _append_expense(turf_id: uuid.UUID, record: dict) -> None:
     _write_expenses(turf_id, existing)
 
 
-def _read_partners(turf_id: uuid.UUID) -> List[dict]:
+def _read_partners(
+    turf_id: uuid.UUID,
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+) -> List[dict]:
     file_path = _get_partners_file(turf_id)
     default_single = [{"id": "p-1", "partner_name": "Primary Owner", "name": "Primary Owner", "ownership_pct": 100.0, "equity_pct": 100.0, "holding_cash": 0.0, "status": "Active"}]
     demo_turfs = {
@@ -437,17 +441,53 @@ def _read_partners(turf_id: uuid.UUID) -> List[dict]:
         data = json.loads(content)
         if isinstance(data, list) and len(data) > 0:
             return data
-        if isinstance(data, dict) and isinstance(data.get("partners"), list) and len(data["partners"]) > 0:
-            return data["partners"]
+        if isinstance(data, dict):
+            versions = data.get("versions")
+            if isinstance(versions, dict) and versions:
+                if year is not None and month is not None:
+                    target_key = f"{year:04d}-{month:02d}"
+                    if target_key in versions:
+                        return versions[target_key]
+                    prior_keys = sorted(k for k in versions.keys() if k <= target_key)
+                    if prior_keys:
+                        return versions[prior_keys[-1]]
+                latest_keys = sorted(versions.keys())
+                if latest_keys and isinstance(versions[latest_keys[-1]], list):
+                    return versions[latest_keys[-1]]
+            if isinstance(data.get("partners"), list) and len(data["partners"]) > 0:
+                return data["partners"]
         return default_partners
     except (json.JSONDecodeError, OSError) as exc:
         logger.warning("Failed reading partners file %s: %s", file_path, exc)
         return default_partners
 
 
-def _write_partners(turf_id: uuid.UUID, partners: List[dict]) -> None:
+def _write_partners(
+    turf_id: uuid.UUID,
+    partners: List[dict],
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+) -> None:
     file_path = _get_partners_file(turf_id)
-    file_path.write_text(json.dumps(partners, indent=2), encoding="utf-8")
+    now = datetime.now(timezone.utc)
+    eff_year = year or now.year
+    eff_month = month or now.month
+    period_key = f"{eff_year:04d}-{eff_month:02d}"
+
+    store: Dict[str, Any] = {"partners": partners, "versions": {}}
+    if file_path.exists():
+        try:
+            existing = json.loads(file_path.read_text(encoding="utf-8").strip() or "{}")
+            if isinstance(existing, dict):
+                store["versions"] = existing.get("versions", {})
+            elif isinstance(existing, list) and existing:
+                store["versions"]["0000-00"] = existing
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    store["partners"] = partners
+    store["versions"][period_key] = partners
+    file_path.write_text(json.dumps(store, indent=2), encoding="utf-8")
 
 
 def _read_staff_holdings(turf_id: uuid.UUID) -> List[dict]:
@@ -744,14 +784,23 @@ async def create_cash_handover_request(
     derived_from_staff = current_user.name
     amt_dec = _q2(payload.amount)
 
-    staff_found = False
+    staff_entry = None
     for s in holdings:
         if s["staff_name"].lower() == derived_from_staff.lower():
-            staff_found = True
-            s["pending_handover"] = float(_q2(_q2(s.get("pending_handover", 0.0)) + amt_dec))
+            staff_entry = s
             break
 
-    if not staff_found:
+    if staff_entry is not None:
+        cash_in_hand = _q2(staff_entry.get("cash_in_hand", 0.0))
+        pending_handover = _q2(staff_entry.get("pending_handover", 0.0))
+        available_cash = max(Decimal("0.00"), cash_in_hand - pending_handover)
+        if amt_dec > available_cash:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Requested handover amount (₹{amt_dec:.2f}) exceeds available cash in hand (₹{available_cash:.2f}).",
+            )
+        staff_entry["pending_handover"] = float(_q2(pending_handover + amt_dec))
+    else:
         holdings.append({
             "staff_name": derived_from_staff,
             "role": current_user.role.title(),
@@ -982,7 +1031,7 @@ async def list_turf_vouchers(
 async def create_turf_voucher(
     payload: CreateVoucherRequest,
     session: AsyncSession = Depends(get_db),
-    _user=Depends(require_roles("OWNER", "MANAGER")),
+    _user=Depends(require_roles("OWNER")),
 ):
     """Creates a new single-venue store credit voucher."""
     now = datetime.now(timezone.utc)
@@ -1176,41 +1225,69 @@ async def get_partner_profit_split(
     _user = Depends(require_roles("OWNER")),
 ):
     """Computes monthly gross revenue, approved expenses, capped PitchBox fee, and partner profit splits."""
+    excluded_booking_statuses = {"HELD", "CANCELLED", "FORFEITED", "NO_SHOW", "NO_SHOW_RELEASED"}
+    excluded_escrow_statuses = {"REVERSED_CANCELLED", "OFFSET_RECOVERED", "CANCELLED", "FORFEITED"}
+
     escrow_stmt = select(EscrowLedger).where(EscrowLedger.turf_id == turf_id)
     escrow_res = await session.execute(escrow_stmt)
     escrow_rows = escrow_res.scalars().all()
-
-    advances_total = Decimal("0.00")
-    raw_platform_fee = Decimal("0.00")
-    for r in escrow_rows:
-        created_dt = getattr(r, "created_at", None)
-        if created_dt is None or (created_dt.month == month and created_dt.year == year):
-            advances_total += _q2(r.total_collected)
-            raw_platform_fee += _q2(r.platform_fee)
 
     bookings_stmt = select(Booking).where(Booking.turf_id == turf_id)
     bookings_res = await session.execute(bookings_stmt)
     bookings = bookings_res.scalars().all()
 
+    invalid_booking_ids = {
+        getattr(b, "id", None)
+        for b in bookings
+        if (getattr(b, "checkin_status", "") or "").upper() in excluded_booking_statuses
+        or (getattr(b, "status", "") or "").upper() in excluded_booking_statuses
+    } - {None}
+
+    advances_total = Decimal("0.00")
+    filtered_escrow_rows = []
+    for r in escrow_rows:
+        settlement_status = (getattr(r, "settlement_status", "") or "").upper()
+        if settlement_status in excluded_escrow_statuses:
+            continue
+        if getattr(r, "booking_id", None) in invalid_booking_ids:
+            continue
+        created_dt = getattr(r, "created_at", None)
+        if created_dt is None or (created_dt.month == month and created_dt.year == year):
+            advances_total += _q2(getattr(r, "total_collected", Decimal("0.00")))
+            filtered_escrow_rows.append(r)
+
+    raw_platform_fee = sum(
+        (
+            _q2(getattr(r, "platform_fee", 0.0))
+            for r in filtered_escrow_rows
+            if getattr(r, "platform_fee", None) is not None
+        ),
+        Decimal("0.00"),
+    )
+    if raw_platform_fee > Decimal("0.00"):
+        platform_fee = _q2(min(raw_platform_fee, MONTHLY_PLATFORM_FEE_CAP_DEC))
+    else:
+        platform_fee = Decimal("0.00")
+
     settlement_total = Decimal("0.00")
-    booked_hours = 0
     for b in bookings:
         b_dt = getattr(b, "settled_at", None) or getattr(b, "created_at", None)
         if b_dt is not None and (b_dt.month != month or b_dt.year != year):
             continue
-        if getattr(b, "settled_at", None) is not None and getattr(b, "checkin_status", "") not in ("CANCELLED", "FORFEITED"):
-            booked_hours += 1
+        checkin_status = (getattr(b, "checkin_status", "") or "").upper()
+        booking_status = (getattr(b, "status", "") or "").upper()
+        if checkin_status in excluded_booking_statuses or booking_status in excluded_booking_statuses:
+            continue
+        if getattr(b, "settled_at", None) is not None:
             settled_amt = _q2(getattr(b, "settled_amount", None) or getattr(b, "balance_due", Decimal("0.00")) or Decimal("0.00"))
             settlement_total += settled_amt
 
     gross_revenue = _q2(advances_total + settlement_total)
-    computed_fee = max(raw_platform_fee, _q2(Decimal(booked_hours) * PLATFORM_FEE_PER_HOUR_DEC))
-    platform_fee = _q2(min(computed_fee, MONTHLY_PLATFORM_FEE_CAP_DEC))
 
     raw_expenses = _read_expenses(turf_id)
     total_expenses = Decimal("0.00")
     for item in raw_expenses:
-        if item.get("approval_status", "APPROVED") == "REJECTED":
+        if item.get("approval_status") != "APPROVED":
             continue
         try:
             exp_date = date.fromisoformat(item["expense_date"])
@@ -1220,9 +1297,9 @@ async def get_partner_profit_split(
             total_expenses += _q2(item.get("amount", 0.0))
 
     total_expenses = _q2(total_expenses)
-    net_profit = _q2(gross_revenue - total_expenses)
+    net_profit = _q2(gross_revenue - total_expenses - platform_fee)
 
-    partner_configs = _read_partners(turf_id)
+    partner_configs = _read_partners(turf_id, year=year, month=month)
     temp_shares = []
     for p in partner_configs:
         name = str(p.get("partner_name") or p.get("name") or "Partner")
@@ -1257,6 +1334,11 @@ async def get_partner_profit_split(
         remainder_exp = _q2(total_expenses - total_exp_allocated)
         if remainder_exp != Decimal("0.00"):
             temp_shares[0]["expense_share"] = _q2(temp_shares[0]["expense_share"] + remainder_exp)
+
+        total_fee_allocated = sum((item["fee_share"] for item in temp_shares), Decimal("0.00"))
+        remainder_fee = _q2(platform_fee - total_fee_allocated)
+        if remainder_fee != Decimal("0.00"):
+            temp_shares[0]["fee_share"] = _q2(temp_shares[0]["fee_share"] + remainder_fee)
 
     partners: List[PartnerShare] = []
     for item in temp_shares:
@@ -1584,31 +1666,38 @@ async def remove_user(
 @router.get("/partners")
 async def list_partners(
     turf_id: Optional[uuid.UUID] = Query(default=None, description="Target Turf UUID"),
+    month: Optional[int] = Query(default=None, ge=1, le=12, description="Effective month (1-12)"),
+    year: Optional[int] = Query(default=None, ge=2000, le=2100, description="Effective year"),
     _user = Depends(require_roles("OWNER")),
 ):
-    """Returns partner configurations for the specified turf (OWNER only)."""
+    """Returns partner configurations for the specified turf and period (OWNER only)."""
     target_turf_id = turf_id or DEFAULT_TURF_ID
-    return _read_partners(target_turf_id)
+    return _read_partners(target_turf_id, year=year, month=month)
 
 
 @router.post("/partners")
 async def update_partners(
     payload: Union[List[PartnerAllocationItem], Dict[str, Any]] = Body(...),
     turf_id: Optional[uuid.UUID] = Query(default=None, description="Target Turf UUID"),
+    month: Optional[int] = Query(default=None, ge=1, le=12, description="Effective month (1-12)"),
+    year: Optional[int] = Query(default=None, ge=2000, le=2100, description="Effective year"),
     _user = Depends(require_roles("OWNER")),
 ):
     """Validates and updates partner configurations in per-turf storage (OWNER only)."""
     target_turf_id = turf_id or DEFAULT_TURF_ID
+    eff_month = month
+    eff_year = year
     net_distributable = None
 
     if isinstance(payload, dict):
         if "turf_id" in payload and payload["turf_id"]:
             target_turf_id = coerce_uuid(payload["turf_id"])
+        eff_month = eff_month or payload.get("effective_month") or payload.get("month")
+        eff_year = eff_year or payload.get("effective_year") or payload.get("year")
         net_distributable = payload.get("net_distributable")
         raw_items = payload.get("allocations") or payload.get("partners") or []
         items = []
         for r_item in raw_items:
-            # Map test keys if needed
             p_name = r_item.get("partner_name") or r_item.get("partner") or r_item.get("name")
             p_pct = r_item.get("ownership_pct") or r_item.get("share_pct") or r_item.get("equity_pct")
             p_cash = r_item.get("holding_cash", 0.0)
@@ -1672,7 +1761,7 @@ async def update_partners(
             detail=f"Total ownership percentage must sum to 100%, got {total_pct}%",
         )
 
-    _write_partners(target_turf_id, normalized_partners)
+    _write_partners(target_turf_id, normalized_partners, year=eff_year, month=eff_month)
 
     allocations_out = [
         {
@@ -1687,6 +1776,8 @@ async def update_partners(
     return {
         "status": "success",
         "turf_id": str(target_turf_id),
+        "effective_month": eff_month,
+        "effective_year": eff_year,
         "partners": normalized_partners,
         "allocations": allocations_out,
     }

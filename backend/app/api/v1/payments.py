@@ -15,6 +15,12 @@ import logging
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Literal, List, Dict, Any, Union
 from datetime import datetime, timezone, timedelta
+try:
+    from zoneinfo import ZoneInfo
+    IST = ZoneInfo("Asia/Kolkata")
+except Exception:
+    IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+
 from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request, status
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
@@ -57,7 +63,7 @@ router = APIRouter(
 # Public webhook router (authenticated exclusively via HMAC-SHA256 gateway signature)
 public_router = APIRouter(prefix="/payments", tags=["Payments"])
 
-# Staff router allowing Caretakers, Managers, and Owners to log counter collections
+# Staff router allowing Caretakers, Managers, and Owners to log counter collections & generate UPI QR orders
 staff_router = APIRouter(
     prefix="/payments",
     tags=["Payments"],
@@ -67,8 +73,6 @@ staff_router = APIRouter(
 # ============================================================================
 # CLEAN OPERATIONAL STORE FOR PAYMENTS & DAILY REGISTER RECONCILIATION
 # ============================================================================
-_TODAY_STR = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-
 _PAYMENT_RECORDS_STORE: List[Dict[str, Any]] = []
 _DAILY_REGISTER_OUTFLOWS: List[Dict[str, Any]] = []
 
@@ -125,12 +129,14 @@ def record_settlement_payment(
     collected_by_user: UserAuthProfile,
     txn_ref: Optional[str] = None,
     notes: str = "Match balance settlement",
+    turf_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     """Records a PENDING_APPROVAL payment entry attributed to the authenticated staff member."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(IST)
     amt_dec = to_money(amount)
     record: Dict[str, Any] = {
         "payment_id": f"PAY-{900 + len(_PAYMENT_RECORDS_STORE) + 1}",
+        "turf_id": str(turf_id or DEFAULT_TURF_ID),
         "booking_ref": (booking_ref or "").strip().upper(),
         "customer_name": (customer_name or "Walk-in Squad").strip(),
         "customer_phone": (customer_phone or "").strip(),
@@ -156,8 +162,8 @@ class PaymentApprovalUpdateRequest(BaseModel):
     reviewer_note: Optional[str] = None
 
 
-@router.post("/order", response_model=CreateOrderResponse, status_code=status.HTTP_200_OK)
-@router.post("/create-order", response_model=CreateOrderResponse, status_code=status.HTTP_201_CREATED)
+@staff_router.post("/order", response_model=CreateOrderResponse, status_code=status.HTTP_200_OK)
+@staff_router.post("/create-order", response_model=CreateOrderResponse, status_code=status.HTTP_201_CREATED)
 async def create_payment_order(
     payload: CreateOrderRequest,
     session: AsyncSession = Depends(get_db),
@@ -219,6 +225,24 @@ async def create_payment_order(
         upi_intent_string=upi_intent,
         hold_expires_at=hold_expiry,
     )
+
+
+def _is_whatsapp_session_hold_expired(sess: Any, booking_engine: Any, now_utc: datetime) -> bool:
+    """Checks if a WhatsApp session hold has expired based on session timer or inventory locks."""
+    hold_exp = getattr(sess, "hold_expires_at", None)
+    if hold_exp is not None and hold_exp <= now_utc:
+        return True
+    held_ids = set(getattr(sess, "held_slot_ids", None) or [])
+    if held_ids:
+        held_locks = [
+            v for v in booking_engine.inventory._locks.values()
+            if v.get("lock_id") in held_ids
+            and v.get("status") == "HELD"
+            and (not v.get("expires_at") or v["expires_at"] > now_utc)
+        ]
+        if not held_locks:
+            return True
+    return False
 
 
 @public_router.post("/webhook")
@@ -291,45 +315,117 @@ async def payment_gateway_webhook(
                 "message": "Transaction already processed",
             }
 
+        now_utc = datetime.now(timezone.utc)
+
         # Check if this txn_ref belongs to an active WhatsApp session awaiting settlement
+        matching_wa_phone = None
+        matching_wa_sess = None
         try:
             from backend.app.api.v1.whatsapp import BOOKING_ENGINE
             for phone, sess in list(BOOKING_ENGINE.sessions.items()):
                 if getattr(sess, "pending_txn_ref", None) == txn_ref:
-                    # Validate payment amount is sufficient
-                    req_amt = sess.total_amount if (is_full or getattr(sess, "pending_paid_full", False)) else sess.advance_amount
-                    if float(amount_paid) < float(req_amt) - 0.01:
-                        logger.warning("Underpaid WhatsApp payment webhook: %s < %s for txn %s", amount_paid, req_amt, txn_ref)
-                        raise HTTPException(
-                            status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=f"Underpayment: paid {amount_paid}, required {req_amt}",
-                        )
-                    base_url = settings.BASE_URL.rstrip("/")
-                    await BOOKING_ENGINE.confirm_payment_and_dispatch_pass(
-                        sender=phone,
-                        txn_ref=txn_ref,
-                        paid_full=is_full or getattr(sess, "pending_paid_full", False),
-                        base_url=base_url,
-                    )
-                    new_pmt = Payment(
-                        id=uuid.uuid4(),
-                        booking_id=None,
-                        amount=amount_paid,
-                        payment_type="ADVANCE" if not (is_full or getattr(sess, "pending_paid_full", False)) else "FULL",
-                        status="SUCCESS",
-                        gateway="UPI_WEBHOOK",
-                        transaction_id=txn_ref,
-                    )
-                    session.add(new_pmt)
-                    await session.commit()
-                    return {
-                        "status": "confirmed",
-                        "channel": "WHATSAPP",
-                        "booking_ref": sess.booking_ref,
-                        "txn_ref": txn_ref,
-                    }
+                    matching_wa_phone = phone
+                    matching_wa_sess = sess
+                    break
         except Exception as e:
             logger.warning("Error checking WhatsApp session for payment webhook: %s", e)
+
+        if matching_wa_sess is not None and matching_wa_phone is not None:
+            paid_full_flag = is_full or getattr(matching_wa_sess, "pending_paid_full", False)
+            req_amt = to_money(
+                matching_wa_sess.total_amount if paid_full_flag else matching_wa_sess.advance_amount
+            )
+            if amount_paid < req_amt:
+                logger.warning(
+                    "Underpaid WhatsApp payment webhook: %s < %s for txn %s",
+                    amount_paid, req_amt, txn_ref,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Underpayment: paid {amount_paid}, required {req_amt}",
+                )
+
+            # Check if WhatsApp session hold has expired
+            if _is_whatsapp_session_hold_expired(matching_wa_sess, BOOKING_ENGINE, now_utc):
+                turf_id_val = getattr(matching_wa_sess, "turf_id", None) or DEFAULT_TURF_ID
+                voucher = await handle_late_webhook(
+                    session=session,
+                    turf_id=turf_id_val,
+                    customer_phone=matching_wa_phone,
+                    advance_amount=amount_paid,
+                    validity_days=90,
+                    transaction_id=txn_ref,
+                )
+                return {
+                    "status": "voucher_issued",
+                    "voucher_id": str(voucher.id),
+                    "amount": float(to_money(voucher.amount)),
+                    "expires_at": voucher.expires_at.isoformat(),
+                    "txn_ref": txn_ref,
+                }
+
+            # If no slot_id_str is present, settle atomically in DB before dispatching WhatsApp pass
+            if not slot_id_str:
+                turf_id_val = getattr(matching_wa_sess, "turf_id", None) or DEFAULT_TURF_ID
+                hours_dec = Decimal(str(max(1, getattr(matching_wa_sess, "duration_hours", 1) or 1)))
+                platform_fee = to_money(Decimal("20.00") * hours_dec)
+                owner_share = (
+                    max(ZERO, to_money(amount_paid - platform_fee))
+                    if paid_full_flag
+                    else to_money(Decimal("80.00") * hours_dec)
+                )
+
+                new_pmt = Payment(
+                    id=uuid.uuid4(),
+                    booking_id=None,
+                    amount=amount_paid,
+                    payment_mode=PaymentMode.UPI_ADVANCE.value,
+                    status=PaymentStatus.COMPLETED.value,
+                    transaction_id=txn_ref,
+                )
+                session.add(new_pmt)
+
+                escrow_entry = TurfEscrowLedger(
+                    turf_id=turf_id_val,
+                    booking_id=None,
+                    total_collected=amount_paid,
+                    turf_owner_share=owner_share,
+                    platform_fee=platform_fee,
+                    settlement_status="PENDING_KYC",
+                )
+                session.add(escrow_entry)
+
+                tb_stmt = select(TurfBalance).where(TurfBalance.turf_id == turf_id_val).with_for_update()
+                tb_res = await session.execute(tb_stmt)
+                tb = tb_res.scalar_one_or_none()
+                if tb:
+                    tb.balance = to_money((tb.balance or ZERO) + owner_share)
+                    tb.platform_revenue = to_money((tb.platform_revenue or ZERO) + platform_fee)
+                else:
+                    tb = TurfBalance(
+                        turf_id=turf_id_val,
+                        balance=owner_share,
+                        platform_revenue=platform_fee,
+                        platform_dues=ZERO,
+                    )
+                    session.add(tb)
+
+                await session.commit()
+
+                base_url = settings.BASE_URL.rstrip("/")
+                await BOOKING_ENGINE.confirm_payment_and_dispatch_pass(
+                    sender=matching_wa_phone,
+                    txn_ref=txn_ref,
+                    paid_full=paid_full_flag,
+                    base_url=base_url,
+                    persist_db=False,
+                )
+                return {
+                    "status": "confirmed",
+                    "channel": "WHATSAPP",
+                    "booking_ref": matching_wa_sess.booking_ref,
+                    "txn_ref": txn_ref,
+                }
 
         if not slot_id_str:
             return {"status": "ignored", "reason": "No slot_id in notes"}
@@ -344,12 +440,25 @@ async def payment_gateway_webhook(
         if not slot:
             raise HTTPException(status_code=404, detail="Slot not found")
 
-        now = datetime.now(timezone.utc)
+        # Validate amount_paid against required advance or full slot price
+        slot_duration_hrs = Decimal("1")
+        if slot.start_time and slot.end_time and slot.end_time > slot.start_time:
+            diff_hrs = Decimal(str((slot.end_time - slot.start_time).total_seconds() / 3600.0))
+            if diff_hrs >= Decimal("1"):
+                slot_duration_hrs = diff_hrs.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+
+        required_amount = to_money(slot.price) if is_full else to_money(Decimal("100.00") * slot_duration_hrs)
+        if amount_paid < required_amount:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Underpayment: paid {amount_paid}, required {required_amount}",
+            )
+
         # Golden Match Pass Recovery: If hold expired or slot is already occupied
         is_late = False
         if slot.status in ("BOOKED", "IN_PLAY", "CANCELLED_CREDITED", "CANCELLED_PARTIAL", "FORFEITED"):
             is_late = True
-        elif slot.status == "HELD" and slot.hold_expires_at and slot.hold_expires_at < now:
+        elif slot.status == "HELD" and slot.hold_expires_at and slot.hold_expires_at <= now_utc:
             is_late = True
 
         if is_late:
@@ -379,6 +488,21 @@ async def payment_gateway_webhook(
             is_full_payment=is_full,
             transaction_id=txn_ref,
         )
+
+        if matching_wa_sess is not None and matching_wa_phone is not None:
+            try:
+                from backend.app.api.v1.whatsapp import BOOKING_ENGINE
+                matching_wa_sess.booking_ref = booking.booking_ref
+                base_url = settings.BASE_URL.rstrip("/")
+                await BOOKING_ENGINE.confirm_payment_and_dispatch_pass(
+                    sender=matching_wa_phone,
+                    txn_ref=txn_ref,
+                    paid_full=is_full or getattr(matching_wa_sess, "pending_paid_full", False),
+                    base_url=base_url,
+                    persist_db=False,
+                )
+            except Exception as wa_err:
+                logger.warning("Failed to dispatch WhatsApp pass after slot confirmation: %s", wa_err)
 
         # Emit Real-time WebSocket Broadcast (<300ms) to Caretaker PWA
         await ws_manager.broadcast_event(
@@ -562,7 +686,6 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
     matching_phone = None
     try:
         from backend.app.api.v1.whatsapp import BOOKING_ENGINE
-        # Normalize customer_phone to E.164 for phone-based fallback lookup
         _norm_phone = _raw_cust_phone.strip()
         if _norm_phone and not _norm_phone.startswith("+"):
             _norm_phone = f"+91{_norm_phone}" if len(_norm_phone) == 10 else f"+{_norm_phone}"
@@ -636,25 +759,40 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
 
     # Branch 1: Link is PAID
     if link_status == "PAID":
+        # Validate required payment amount before confirming
+        if matching_session is not None:
+            paid_full_flag = is_full_payment or getattr(matching_session, "pending_paid_full", False)
+            req_amt = to_money(
+                matching_session.total_amount if paid_full_flag else matching_session.advance_amount
+            )
+            if req_amt > ZERO and amount_paid < req_amt:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Underpayment: paid {amount_paid}, required {req_amt}",
+                )
+        elif slot is not None:
+            req_amt = to_money(slot.price) if is_full_payment else to_money(Decimal("100.00") * Decimal(str(hours)))
+            if amount_paid < req_amt:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Underpayment: paid {amount_paid}, required {req_amt}",
+                )
+
         is_late = False
         if slot:
             if slot.status in ("BOOKED", "IN_PLAY", "CANCELLED_CREDITED", "CANCELLED_PARTIAL", "FORFEITED"):
                 is_late = True
-            elif slot.status == "HELD" and slot.hold_expires_at and slot.hold_expires_at < now_utc:
+            elif slot.status == "HELD" and slot.hold_expires_at and slot.hold_expires_at <= now_utc:
                 is_late = True
-        elif matching_session:
-            held_locks = [
-                v for v in BOOKING_ENGINE.inventory._locks.values()
-                if v.get("owner_phone") == matching_phone
-                and v.get("status") in ("HELD", "BOOKED")
-                and (not v.get("expires_at") or v["expires_at"] > now_utc)
-            ]
-            if not held_locks:
+
+        if not is_late and matching_session:
+            from backend.app.api.v1.whatsapp import BOOKING_ENGINE
+            if _is_whatsapp_session_hold_expired(matching_session, BOOKING_ENGINE, now_utc):
                 is_late = True
 
         # Late Webhook Handler: Issue Credit Voucher & avoid double-booking
         if is_late:
-            turf_id_val = slot.turf_id if slot else (matching_session.turf_id if matching_session else DEFAULT_TURF_ID)
+            turf_id_val = slot.turf_id if slot else (getattr(matching_session, "turf_id", None) or DEFAULT_TURF_ID)
             voucher = await handle_late_webhook(
                 session=session,
                 turf_id=turf_id_val,
@@ -705,8 +843,11 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
             )
             booking_ref = booking.booking_ref
             bal_due = float(to_money(booking.balance_due))
+            if matching_session is not None:
+                matching_session.booking_ref = booking_ref
         else:
             booking_ref = (matching_session.booking_ref if matching_session else booking_id_note) or f"#PB-{txn_ref[:6]}"
+            turf_id_val = (getattr(matching_session, "turf_id", None) if matching_session else None) or DEFAULT_TURF_ID
             new_pmt = Payment(
                 id=uuid.uuid4(),
                 booking_id=None,
@@ -719,24 +860,41 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
 
             # Credit TurfBalance & EscrowLedger
             hours_dec = Decimal(str(hours))
-            platform_fee = Decimal("20.00") * hours_dec
+            platform_fee = to_money(Decimal("20.00") * hours_dec)
             if is_full_payment:
-                owner_share = max(ZERO, amount_paid - platform_fee)
+                owner_share = max(ZERO, to_money(amount_paid - platform_fee))
             else:
-                owner_share = Decimal("80.00") * hours_dec
-            tb_stmt = select(TurfBalance).where(TurfBalance.turf_id == DEFAULT_TURF_ID)
+                owner_share = to_money(Decimal("80.00") * hours_dec)
+
+            escrow_entry = TurfEscrowLedger(
+                turf_id=turf_id_val,
+                booking_id=None,
+                total_collected=amount_paid,
+                turf_owner_share=owner_share,
+                platform_fee=platform_fee,
+                settlement_status="PENDING_KYC",
+            )
+            session.add(escrow_entry)
+
+            tb_stmt = select(TurfBalance).where(TurfBalance.turf_id == turf_id_val).with_for_update()
             tb_res = await session.execute(tb_stmt)
             tb = tb_res.scalar_one_or_none()
             if tb:
-                tb.balance = (tb.balance or Decimal("0.00")) + owner_share
-                tb.platform_revenue = (tb.platform_revenue or Decimal("0.00")) + platform_fee
+                tb.balance = to_money((tb.balance or Decimal("0.00")) + owner_share)
+                tb.platform_revenue = to_money((tb.platform_revenue or Decimal("0.00")) + platform_fee)
+            else:
+                tb = TurfBalance(
+                    turf_id=turf_id_val,
+                    balance=owner_share,
+                    platform_revenue=platform_fee,
+                    platform_dues=ZERO,
+                )
+                session.add(tb)
             await session.commit()
 
         # ---- WhatsApp: Confirm session hold + dispatch Match Pass text & Light-Theme PNG ----
         base_url = settings.BASE_URL.rstrip("/")
         if matching_phone and matching_session:
-            # Full engine path: confirms INVENTORY_MANAGER hold, sets PAID step,
-            # sends Match Ticket text + hosted Match Pass PNG via confirm_payment_and_dispatch_pass
             logger.info(
                 "Cashfree PAID: dispatching Match Pass via BOOKING_ENGINE | phone=%r | booking_ref=%r | txn_ref=%r",
                 matching_phone, booking_ref, txn_ref,
@@ -746,6 +904,7 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
                 txn_ref=txn_ref,
                 paid_full=is_full_payment or getattr(matching_session, "pending_paid_full", False),
                 base_url=base_url,
+                persist_db=False if slot is not None else True,
             )
         else:
             # Fallback path: session was not found in memory (server restarted between hold & payment,
@@ -932,10 +1091,14 @@ async def _fetch_combined_payment_records(session: AsyncSession) -> List[Dict[st
             raw_cat = getattr(pmt, "payment_type", None) or "ADVANCE"
             payment_category = raw_cat.value if hasattr(raw_cat, "value") else str(raw_cat)
 
-            created_dt = getattr(pmt, "created_at", None) or datetime.now(timezone.utc)
+            created_dt = getattr(pmt, "created_at", None) or datetime.now(IST)
             if isinstance(created_dt, datetime):
-                created_iso = created_dt.isoformat()
-                date_str = created_dt.strftime("%Y-%m-%d")
+                if created_dt.tzinfo is not None:
+                    created_ist = created_dt.astimezone(IST)
+                else:
+                    created_ist = created_dt.replace(tzinfo=timezone.utc).astimezone(IST)
+                created_iso = created_ist.isoformat()
+                date_str = created_ist.strftime("%Y-%m-%d")
             else:
                 created_iso = str(created_dt)
                 date_str = created_iso[:10]
@@ -947,10 +1110,12 @@ async def _fetch_combined_payment_records(session: AsyncSession) -> List[Dict[st
             customer_name = getattr(booking, "customer_name", None) or "Online Customer"
             customer_phone = getattr(booking, "customer_phone", None) or ""
             ground_id = (getattr(booking, "ground_id", None) or "MCGA").strip().upper()
+            rec_turf_id = str(getattr(booking, "turf_id", None) or DEFAULT_TURF_ID)
             gateway_label = getattr(pmt, "gateway", None) or "Online Gateway"
 
             combined.append({
                 "payment_id": pmt_id,
+                "turf_id": rec_turf_id,
                 "booking_ref": str(booking_ref).strip().upper(),
                 "customer_name": str(customer_name).strip(),
                 "customer_phone": str(customer_phone).strip(),
@@ -1022,10 +1187,11 @@ async def create_offline_payment(
 ):
     """Logs a counter/walk-in payment (`payment_add.php`) and places it in the approval queue."""
     assert_ground_access(current_user, payload.ground_id)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(IST)
     amt_dec = to_money(payload.amount)
     new_record: Dict[str, Any] = {
         "payment_id": f"PAY-{900 + len(_PAYMENT_RECORDS_STORE) + 1}",
+        "turf_id": str(DEFAULT_TURF_ID),
         "booking_ref": payload.booking_ref.strip().upper(),
         "customer_name": payload.customer_name.strip(),
         "customer_phone": payload.customer_phone.strip(),
@@ -1147,18 +1313,23 @@ async def reject_payment_alias(
 async def get_master_daily_register(
     register_date: Optional[str] = Query(default=None),
     ground_id: Optional[str] = Query(default="ALL"),
+    turf_id: Optional[uuid.UUID] = Query(default=None),
     session: AsyncSession = Depends(get_db),
 ):
     """Returns the Master Daily Cash Book (`daily_book.php`) with Opening, Credits, Debits, and Closing balance."""
-    target_date = register_date or _TODAY_STR
+    target_date = register_date or datetime.now(IST).date().isoformat()
     opening_balance = to_money(Decimal("0.00"))
     all_records = await _fetch_combined_payment_records(session)
 
     credits_list: List[Dict[str, Any]] = []
     for rec in all_records:
+        if turf_id is not None and str(rec.get("turf_id", DEFAULT_TURF_ID)) != str(turf_id):
+            continue
         if ground_id and ground_id != "ALL" and rec["ground_id"] != ground_id:
             continue
-        if rec["approval_status"] == "REJECTED":
+        if rec.get("date") != target_date:
+            continue
+        if rec.get("approval_status") != "APPROVED":
             continue
         amt_dec = to_money(rec["amount"])
         credits_list.append({
@@ -1176,10 +1347,95 @@ async def get_master_daily_register(
         })
 
     debits_list: List[Dict[str, Any]] = []
+    seen_debit_ids = set()
+
     for out in _DAILY_REGISTER_OUTFLOWS:
-        if ground_id and ground_id != "ALL" and out["ground_id"] != ground_id:
+        if turf_id is not None and str(out.get("turf_id", DEFAULT_TURF_ID)) != str(turf_id):
             continue
+        if ground_id and ground_id != "ALL" and out.get("ground_id") != ground_id:
+            continue
+        if out.get("date") and out.get("date") != target_date:
+            continue
+        if out.get("approval_status", "APPROVED") != "APPROVED":
+            continue
+        entry_id = out.get("entry_id") or out.get("id")
+        if entry_id:
+            seen_debit_ids.add(entry_id)
         debits_list.append(out)
+
+    # Pull APPROVED CASH expenses and APPROVED cash handovers from finance store
+    try:
+        from backend.app.api.v1.admin import _read_expenses, _read_handovers
+        eff_turf_id = turf_id or DEFAULT_TURF_ID
+
+        for exp in _read_expenses(eff_turf_id):
+            exp_id = exp.get("expense_id") or exp.get("id")
+            if exp_id in seen_debit_ids:
+                continue
+            if turf_id is not None and str(exp.get("turf_id", DEFAULT_TURF_ID)) != str(turf_id):
+                continue
+            exp_ground = exp.get("ground_id", "MCGA")
+            if ground_id and ground_id != "ALL" and exp_ground != ground_id:
+                continue
+            exp_date = exp.get("expense_date") or exp.get("date")
+            if exp_date != target_date:
+                continue
+            if exp.get("approval_status") != "APPROVED":
+                continue
+            if str(exp.get("payment_mode", "CASH")).upper() != "CASH":
+                continue
+            amt_dec = to_money(exp.get("amount", 0))
+            created_at_str = str(exp.get("created_at", ""))
+            debits_list.append({
+                "entry_id": exp_id,
+                "ground_id": exp_ground,
+                "entry_type": "DEBIT",
+                "category": f"EXPENSE ({exp.get('category', 'General')})",
+                "description": exp.get("description") or exp.get("title") or "Operational Expense",
+                "payment_mode": "CASH",
+                "staff_name": exp.get("recorded_by") or exp.get("paid_by") or "Staff",
+                "amount": float(amt_dec),
+                "approval_status": "APPROVED",
+                "date": exp_date,
+                "timestamp": created_at_str[11:16] if "T" in created_at_str else "12:00",
+            })
+            if exp_id:
+                seen_debit_ids.add(exp_id)
+
+        for ho in _read_handovers(eff_turf_id):
+            ho_id = ho.get("handover_id") or ho.get("id")
+            if ho_id in seen_debit_ids:
+                continue
+            if turf_id is not None and str(ho.get("turf_id", DEFAULT_TURF_ID)) != str(turf_id):
+                continue
+            ho_ground = ho.get("ground_id", "MCGA")
+            if ground_id and ground_id != "ALL" and ho_ground != ground_id:
+                continue
+            created_at_str = str(ho.get("created_at") or ho.get("timestamp") or "")
+            ho_date = ho.get("date") or created_at_str[:10]
+            if ho_date != target_date:
+                continue
+            ho_status = str(ho.get("approval_status") or ho.get("status") or "").upper()
+            if ho_status != "APPROVED":
+                continue
+            amt_dec = to_money(ho.get("amount", 0))
+            debits_list.append({
+                "entry_id": ho_id,
+                "ground_id": ho_ground,
+                "entry_type": "DEBIT",
+                "category": "CASH_HANDOVER",
+                "description": f"Handover to {ho.get('to_recipient', 'Manager')} ({ho.get('notes', '')})".strip(),
+                "payment_mode": "CASH",
+                "staff_name": ho.get("from_staff") or ho.get("handed_over_by") or "Caretaker",
+                "amount": float(amt_dec),
+                "approval_status": "APPROVED",
+                "date": ho_date,
+                "timestamp": created_at_str[11:16] if "T" in created_at_str else "18:00",
+            })
+            if ho_id:
+                seen_debit_ids.add(ho_id)
+    except Exception as exc:
+        logger.warning("Failed to merge expenses/handovers into daily register: %s", exc)
 
     total_credits = sum((to_money(c["amount"]) for c in credits_list), ZERO)
     total_debits = sum((to_money(d["amount"]) for d in debits_list), ZERO)

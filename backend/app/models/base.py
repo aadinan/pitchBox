@@ -108,4 +108,14 @@ class CheckinStatus(str, Enum):
     PENDING = "PENDING"
     ON_GROUND = "ON_GROUND"
     IN_TRANSIT = "IN_TRANSIT"
+
+
+class LedgerEntryType(str, Enum):
+    """Ledger transaction entry types."""
+    CREDIT = "CREDIT"
+    DEBIT = "DEBIT"
+    ADVANCE_CREDIT = "ADVANCE_CREDIT"
+    FULL_PAYMENT = "FULL_PAYMENT"
+    OFFSET_RECOVERY = "OFFSET_RECOVERY"
+    REFUND_REVERSAL = "REFUND_REVERSAL"
     COMPLETED = "COMPLETED"
