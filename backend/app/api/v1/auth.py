@@ -5,7 +5,7 @@ Provides:
 - GET  /api/v1/auth/me: Returns verified user profile and role permissions.
 """
 import logging
-from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
@@ -13,11 +13,11 @@ from pydantic import BaseModel, Field
 from backend.app.core.config import settings
 from backend.app.services.auth_service import (
     UserAuthProfile,
+    create_access_token,
     get_current_user,
     get_staff_by_mobile,
-    verify_password,
     hash_password,
-    create_access_token,
+    verify_password,
 )
 
 logger = logging.getLogger(__name__)
@@ -69,11 +69,25 @@ async def login(payload: LoginRequest):
             detail="Your staff account has been suspended. Please contact the owner.",
         )
 
-    # Issue JWT token
+    role_upper = staff["role"].upper()
+    turf_id = staff.get("turf_id")
+    if turf_id is None and role_upper != "SUPER_ADMIN":
+        from backend.app.core.config import DEFAULT_TURF_ID
+        turf_id = str(DEFAULT_TURF_ID)
+
+    customer_id = staff.get("customer_id") or "cust_demo_001"
+    is_demo = bool(staff.get("is_demo", False))
+    must_reset_password = bool(staff.get("must_reset_password", False))
+
+    # Issue JWT token with multi-tenant claims
     token_data = {
         "sub": staff["id"],
+        "customer_id": customer_id,
+        "turf_id": turf_id,
+        "role": role_upper,
+        "is_demo": is_demo,
+        "assigned_grounds": staff.get("assigned_grounds", []),
         "mobile": staff["mobile"],
-        "role": staff["role"].upper(),
         "name": staff["name"],
     }
     access_token = create_access_token(token_data)
@@ -82,11 +96,15 @@ async def login(payload: LoginRequest):
         id=staff["id"],
         name=staff["name"],
         mobile=staff["mobile"],
-        role=staff["role"].upper(),
+        role=role_upper,
         assigned_grounds=staff.get("assigned_grounds", []),
         permissions=staff.get("permissions", {}),
         status=staff.get("status", "Active"),
         last_active=staff.get("last_active"),
+        customer_id=customer_id,
+        turf_id=turf_id,
+        is_demo=is_demo,
+        must_reset_password=must_reset_password,
     )
 
     return TokenResponse(

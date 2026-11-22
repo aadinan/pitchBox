@@ -39,3 +39,7 @@ build-backend = "setuptools.build_meta"
 pythonpath = [".", "backend"]
 asyncio_mode = "auto"
 testpaths = ["tests", "backend/tests"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.params.Depends", "fastapi.Query", "Depends", "Query"]
+

@@ -4,25 +4,66 @@ Provides:
 1. Argon2 password hashing via `pwdlib[argon2]` (no plain text storage).
 2. Cryptographically signed JWT token creation and validation via `PyJWT` (explicit HS256).
 3. Staff user store seeded with default demo credentials:
-   - Owner: 9999999999 / owner123 (role="OWNER")
-   - Manager: 8888888888 / manager123 (role="MANAGER")
-   - Caretaker: 7777777777 / caretaker123 (role="CARETAKER")
-4. FastAPI route dependency guards (`get_current_user`, `require_roles`).
+   - Super Admin: 9000000000 / superadmin123 (role="SUPER_ADMIN")
+   - Owner: 9999999999 / owner123 (role="OWNER", is_demo=True)
+   - Manager: 8888888888 / manager123 (role="MANAGER", is_demo=True)
+   - Caretaker: 7777777777 / caretaker123 (role="CARETAKER", is_demo=True)
+4. FastAPI route dependency guards (`get_current_user`, `require_roles`, `resolve_tenant_scope`).
 """
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+import os
+import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Dict, List, Literal, Optional, Any
+from typing import Any
 
 import jwt
 from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib import PasswordHash
+from pwdlib.exceptions import PwdlibError
 
-from backend.app.core.config import DEFAULT_TURF_ID, settings
+from backend.app.core.config import DEFAULT_TURF_ID, DEFAULT_TURF_ID_STR, settings
+from backend.app.models.staff import (
+    StaffUserPublic,
+    StaffUserRecord,
+    StaffUserUpsertRequest,
+    UserAuthProfile,
+    UserRole,
+)
 from backend.app.services.ground_registry import ground_registry
+
+DEFAULT_DEMO_TURF_ID_STR: str = DEFAULT_TURF_ID_STR
+
+__all__ = [
+    "DEFAULT_DEMO_TURF_ID_STR",
+    "DEFAULT_TURF_ID",
+    "DEFAULT_TURF_ID_STR",
+    "StaffUserPublic",
+    "StaffUserRecord",
+    "StaffUserUpsertRequest",
+    "UserAuthProfile",
+    "UserRole",
+    "assert_ground_access",
+    "assert_turf_access",
+    "create_access_token",
+    "decode_access_token",
+    "delete_staff_user",
+    "get_current_user",
+    "get_optional_current_user",
+    "get_staff_by_id",
+    "get_staff_by_mobile",
+    "get_staff_user_by_id",
+    "hash_password",
+    "list_staff_public",
+    "load_staff_records",
+    "require_roles",
+    "resolve_tenant_scope",
+    "save_staff_records",
+    "upsert_staff_user",
+    "verify_password",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -34,71 +75,6 @@ _oauth2_scheme = HTTPBearer(auto_error=False)
 
 DATA_DIR = Path("data")
 STAFF_FILE = DATA_DIR / "staff_users.json"
-
-
-# ==========================================
-# Pydantic Schemas
-# ==========================================
-
-class UserAuthProfile(BaseModel):
-    id: str
-    name: str
-    mobile: str
-    role: str
-    assigned_grounds: List[str] = Field(default_factory=list)
-    permissions: Dict[str, bool] = Field(default_factory=dict)
-    status: str = "Active"
-    last_active: Optional[str] = None
-    turf_id: Optional[str] = None
-
-
-class StaffUserRecord(BaseModel):
-    id: str
-    name: str
-    mobile: str
-    role: str
-    assigned_grounds: List[str] = Field(default_factory=list)
-    permissions: Dict[str, bool] = Field(default_factory=dict)
-    status: str = "Active"
-    last_active: str = "Just now"
-    hashed_password: str
-    turf_id: Optional[str] = None
-
-
-class StaffUserPublic(BaseModel):
-    id: str
-    name: str
-    mobile: str
-    role: str
-    assigned_grounds: List[str] = Field(default_factory=list)
-    permissions: Dict[str, bool] = Field(default_factory=dict)
-    status: str = "Active"
-    last_active: str = "Just now"
-    turf_id: Optional[str] = None
-
-
-class StaffUserUpsertRequest(BaseModel):
-    """Strict Pydantic schema for creating or updating staff accounts.
-    Forbids extra fields (e.g. hashed_password) and restricts role to valid staff roles.
-    """
-    model_config = ConfigDict(extra="forbid")
-
-    id: Optional[str] = Field(default=None, max_length=64)
-    name: str = Field(..., min_length=1, max_length=100)
-    mobile: str = Field(..., min_length=7, max_length=20)
-    role: Literal["OWNER", "MANAGER", "CARETAKER"] = "CARETAKER"
-    assigned_grounds: List[str] = Field(default_factory=lambda: ["MCGA"])
-    permissions: Dict[str, bool] = Field(default_factory=dict)
-    status: Literal["Active", "Suspended"] = "Active"
-    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
-    turf_id: Optional[str] = None
-
-    @field_validator("role", mode="before")
-    @classmethod
-    def normalize_role(cls, v: Any) -> Any:
-        if isinstance(v, str):
-            return v.strip().upper()
-        return v
 
 
 # ==========================================
@@ -114,19 +90,33 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verifies a plaintext password against an Argon2 hash."""
     try:
         return _pwd_hasher.verify(plain_password, hashed_password)
-    except Exception:
+    except (ValueError, TypeError, RuntimeError, KeyError, PwdlibError):
+        return False
+    except Exception:  # noqa: BLE001
         return False
 
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
-    """Encodes a payload into a signed JWT access token with expiration."""
+def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:
+    """Encodes a payload into a signed JWT access token with expiration and multi-tenant claims."""
     to_encode = data.copy()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if expires_delta:
         expire = now + expires_delta
     else:
         expire = now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode.update({"iat": now, "exp": expire})
+
+    # Ensure standard multi-tenant claims default cleanly if omitted
+    if "customer_id" not in to_encode:
+        to_encode["customer_id"] = "cust_demo_001"
+    if "turf_id" not in to_encode:
+        role = str(to_encode.get("role", "")).upper()
+        to_encode["turf_id"] = None if role == "SUPER_ADMIN" else str(DEFAULT_TURF_ID)
+    if "is_demo" not in to_encode:
+        to_encode["is_demo"] = False
+    if "assigned_grounds" not in to_encode:
+        to_encode["assigned_grounds"] = []
+
     token = jwt.encode(
         to_encode,
         settings.JWT_SECRET,
@@ -156,7 +146,7 @@ def _clean_mobile(mobile: str) -> str:
     return cleaned
 
 
-_DEFAULT_STAFF: List[dict] = [
+_DEFAULT_STAFF: list[dict] = [
     {
         "id": "usr-owner-001",
         "name": "Arjun Nair (Owner)",
@@ -164,7 +154,10 @@ _DEFAULT_STAFF: List[dict] = [
         "role": "OWNER",
         "assigned_grounds": ["MCGA", "MCGB", "MCGC"],
         "status": "Active",
+        "customer_id": "cust_demo_001",
         "turf_id": str(DEFAULT_TURF_ID),
+        "is_demo": True,
+        "must_reset_password": False,
         "permissions": {
             "checkIn": True,
             "settleBalance": True,
@@ -181,7 +174,10 @@ _DEFAULT_STAFF: List[dict] = [
         "role": "MANAGER",
         "assigned_grounds": ["MCGA", "MCGB", "MCGC"],
         "status": "Active",
+        "customer_id": "cust_demo_001",
         "turf_id": str(DEFAULT_TURF_ID),
+        "is_demo": True,
+        "must_reset_password": False,
         "permissions": {
             "checkIn": True,
             "settleBalance": True,
@@ -198,7 +194,10 @@ _DEFAULT_STAFF: List[dict] = [
         "role": "CARETAKER",
         "assigned_grounds": ["MCGA", "MCGB"],
         "status": "Active",
+        "customer_id": "cust_demo_001",
         "turf_id": str(DEFAULT_TURF_ID),
+        "is_demo": True,
+        "must_reset_password": False,
         "permissions": {
             "checkIn": True,
             "settleBalance": True,
@@ -210,52 +209,148 @@ _DEFAULT_STAFF: List[dict] = [
     },
 ]
 
+_SUPER_ADMIN_HASH_CACHE: dict[str, str] = {}
 
-_STAFF_CACHE: Optional[List[dict]] = None
+
+def _get_super_admin_seed() -> dict | None:
+    """Resolves the Super Admin seed record from settings/env or dev/test fallback."""
+    env_mode = (settings.ENVIRONMENT or "").strip().lower()
+    raw_mobile = getattr(settings, "SUPER_ADMIN_MOBILE", None) or os.getenv("SUPER_ADMIN_MOBILE")
+    raw_password = getattr(settings, "SUPER_ADMIN_PASSWORD", None) or os.getenv("SUPER_ADMIN_PASSWORD")
+
+    if not raw_mobile or not raw_password:
+        if env_mode in ("test", "development", "dev", "local"):
+            raw_mobile = raw_mobile or "9000000000"
+            raw_password = raw_password or "superadmin123"
+        else:
+            return None
+
+    cleaned_mobile = _clean_mobile(str(raw_mobile))
+    pwd_str = str(raw_password)
+    if pwd_str not in _SUPER_ADMIN_HASH_CACHE:
+        _SUPER_ADMIN_HASH_CACHE[pwd_str] = hash_password(pwd_str)
+
+    return {
+        "id": "usr-superadmin-001",
+        "name": "Super Admin (PitchBox HQ)",
+        "mobile": cleaned_mobile,
+        "role": "SUPER_ADMIN",
+        "customer_id": "cust_pitchbox_hq",
+        "turf_id": None,
+        "is_demo": False,
+        "must_reset_password": False,
+        "assigned_grounds": ["*"],
+        "permissions": {
+            "superAdmin": True,
+            "viewFinance": True,
+            "manageTenants": True,
+            "checkIn": True,
+            "settleBalance": True,
+            "approvePayments": True,
+        },
+        "status": "Active",
+        "last_active": "Just now",
+        "hashed_password": _SUPER_ADMIN_HASH_CACHE[pwd_str],
+    }
+
+
+def _merge_super_admin(records: list[dict]) -> list[dict]:
+    """Ensures the Super Admin account is present and synced in the staff list if configured."""
+    sa_seed = _get_super_admin_seed()
+    if not sa_seed:
+        return [dict(r) for r in records]
+
+    sa_mobile = _clean_mobile(sa_seed["mobile"])
+    found = False
+    merged = []
+    for r in records:
+        rec = dict(r)
+        if rec.get("id") == sa_seed["id"] or _clean_mobile(rec.get("mobile", "")) == sa_mobile:
+            found = True
+            rec["hashed_password"] = sa_seed["hashed_password"]
+            rec["role"] = "SUPER_ADMIN"
+            rec["customer_id"] = sa_seed.get("customer_id", "cust_pitchbox_hq")
+            rec["turf_id"] = sa_seed.get("turf_id")
+            rec["permissions"] = sa_seed.get("permissions", rec.get("permissions", {}))
+        merged.append(rec)
+
+    if not found:
+        merged.insert(0, dict(sa_seed))
+    return merged
+
+
+_STAFF_CACHE: list[dict] | None = None
 _STAFF_CACHE_MTIME: float = 0.0
 
 
-def load_staff_records() -> List[dict]:
+def load_staff_records() -> list[dict]:
     """Loads staff accounts from JSON storage with in-memory mtime-invalidated caching,
-    auto-seeding defaults ONLY in development/test.
+    auto-seeding defaults in development/test.
     """
     global _STAFF_CACHE, _STAFF_CACHE_MTIME
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    allow_seed = (settings.ENVIRONMENT or "").strip().lower() == "test"
+    env_mode = (settings.ENVIRONMENT or "").strip().lower()
+    allow_seed = env_mode in ("test", "development", "dev", "local")
 
     if not STAFF_FILE.exists():
         _STAFF_CACHE = None
         _STAFF_CACHE_MTIME = 0.0
         if allow_seed:
-            save_staff_records(_DEFAULT_STAFF)
-            return [dict(u) for u in _DEFAULT_STAFF]
+            seeded = _merge_super_admin(_DEFAULT_STAFF)
+            save_staff_records(seeded)
+            return [dict(u) for u in seeded]
         logger.warning(
             "staff_users.json missing in '%s' environment; skipping default credential seeding.",
             settings.ENVIRONMENT,
         )
-        return []
+        sa = _get_super_admin_seed()
+        return [dict(sa)] if sa else []
 
     try:
         current_mtime = STAFF_FILE.stat().st_mtime
         if _STAFF_CACHE is not None and current_mtime == _STAFF_CACHE_MTIME:
-            return [dict(u) for u in _STAFF_CACHE]
+            merged_cache = _merge_super_admin(_STAFF_CACHE)
+            if merged_cache != _STAFF_CACHE:
+                save_staff_records(merged_cache)
+            return [dict(u) for u in merged_cache]
 
         data = json.loads(STAFF_FILE.read_text(encoding="utf-8"))
         if isinstance(data, list) and len(data) > 0:
-            _STAFF_CACHE = [dict(u) for u in data]
+            modified = False
+            for r in data:
+                if r.get("id") in ("usr-owner-001", "usr-manager-002", "usr-caretaker-003"):
+                    if "customer_id" not in r:
+                        r["customer_id"] = "cust_demo_001"
+                        modified = True
+                    if not r.get("turf_id"):
+                        r["turf_id"] = str(DEFAULT_TURF_ID)
+                        modified = True
+                    if "is_demo" not in r:
+                        r["is_demo"] = True
+                        modified = True
+                    if "must_reset_password" not in r:
+                        r["must_reset_password"] = False
+                        modified = True
+            merged = _merge_super_admin(data)
+            if modified or merged != data:
+                save_staff_records(merged)
+                return [dict(u) for u in merged]
+            _STAFF_CACHE = [dict(u) for u in merged]
             _STAFF_CACHE_MTIME = current_mtime
             return [dict(u) for u in _STAFF_CACHE]
-    except Exception as e:
+    except (OSError, json.JSONDecodeError, ValueError) as e:
         logger.warning("Failed to parse staff_users.json: %s.", e)
 
     if allow_seed:
-        save_staff_records(_DEFAULT_STAFF)
-        return [dict(u) for u in _DEFAULT_STAFF]
-    return []
+        seeded = _merge_super_admin(_DEFAULT_STAFF)
+        save_staff_records(seeded)
+        return [dict(u) for u in seeded]
+    sa = _get_super_admin_seed()
+    return [dict(sa)] if sa else []
 
 
-def save_staff_records(records: List[dict]) -> None:
+def save_staff_records(records: list[dict]) -> None:
     """Persists staff records to JSON storage and updates the in-memory cache."""
     global _STAFF_CACHE, _STAFF_CACHE_MTIME
 
@@ -268,7 +363,7 @@ def save_staff_records(records: List[dict]) -> None:
         _STAFF_CACHE_MTIME = 0.0
 
 
-def get_staff_by_mobile(mobile: str) -> Optional[dict]:
+def get_staff_by_mobile(mobile: str) -> dict | None:
     """Finds a staff member by normalized mobile number."""
     cleaned = _clean_mobile(mobile)
     if not cleaned or len(cleaned) < 7:
@@ -280,7 +375,7 @@ def get_staff_by_mobile(mobile: str) -> Optional[dict]:
     return None
 
 
-def get_staff_by_id(user_id: str) -> Optional[dict]:
+def get_staff_by_id(user_id: str) -> dict | None:
     """Finds a staff member by unique user ID."""
     for staff in load_staff_records():
         if staff.get("id") == user_id:
@@ -288,7 +383,10 @@ def get_staff_by_id(user_id: str) -> Optional[dict]:
     return None
 
 
-def list_staff_public() -> List[StaffUserPublic]:
+get_staff_user_by_id = get_staff_by_id
+
+
+def list_staff_public() -> list[StaffUserPublic]:
     """Returns all staff accounts without sensitive hashed passwords."""
     records = load_staff_records()
     results = []
@@ -303,12 +401,16 @@ def list_staff_public() -> List[StaffUserPublic]:
                 permissions=r.get("permissions", {}),
                 status=r.get("status", "Active"),
                 last_active=r.get("last_active", "Recently"),
+                customer_id=r.get("customer_id", "cust_demo_001"),
+                turf_id=r.get("turf_id"),
+                is_demo=bool(r.get("is_demo", False)),
+                must_reset_password=bool(r.get("must_reset_password", False)),
             )
         )
     return results
 
 
-_VALID_STAFF_ROLES = {"OWNER", "MANAGER", "CARETAKER"}
+_VALID_STAFF_ROLES = {"SUPER_ADMIN", "OWNER", "MANAGER", "CARETAKER"}
 
 
 def upsert_staff_user(user_data: dict) -> dict:
@@ -324,17 +426,31 @@ def upsert_staff_user(user_data: dict) -> dict:
     if role_val is not None:
         normalized_role = str(role_val).strip().upper()
         if normalized_role not in _VALID_STAFF_ROLES:
-            raise ValueError(f"Invalid staff role '{role_val}'. Must be one of: OWNER, MANAGER, CARETAKER.")
+            raise ValueError(
+                f"Invalid staff role '{role_val}'. Must be one of: SUPER_ADMIN, OWNER, MANAGER, CARETAKER."
+            )
     else:
         normalized_role = "CARETAKER"
 
     existing_idx = None
     for idx, r in enumerate(records):
-        if (user_id and r.get("id") == user_id) or (cleaned_mobile and _clean_mobile(r.get("mobile", "")) == cleaned_mobile):
+        if (user_id and r.get("id") == user_id) or (
+            cleaned_mobile and _clean_mobile(r.get("mobile", "")) == cleaned_mobile
+        ):
             existing_idx = idx
             break
 
-    allowed_update_fields = {"name", "mobile", "assigned_grounds", "permissions", "status"}
+    allowed_update_fields = {
+        "name",
+        "mobile",
+        "assigned_grounds",
+        "permissions",
+        "status",
+        "customer_id",
+        "turf_id",
+        "is_demo",
+        "must_reset_password",
+    }
 
     if existing_idx is not None:
         rec = records[existing_idx]
@@ -354,6 +470,7 @@ def upsert_staff_user(user_data: dict) -> dict:
             raise ValueError("Password is required when creating a new staff account.")
 
         new_id = user_id or f"usr-{int(datetime.now().timestamp())}"
+        default_turf = None if normalized_role == "SUPER_ADMIN" else str(DEFAULT_TURF_ID)
         new_rec = {
             "id": new_id,
             "name": user_data.get("name", "Staff Member"),
@@ -362,6 +479,10 @@ def upsert_staff_user(user_data: dict) -> dict:
             "assigned_grounds": user_data.get("assigned_grounds", ["MCGA"]),
             "status": user_data.get("status", "Active"),
             "permissions": user_data.get("permissions", {}),
+            "customer_id": user_data.get("customer_id") or "cust_demo_001",
+            "turf_id": user_data.get("turf_id") or default_turf,
+            "is_demo": bool(user_data.get("is_demo", False)),
+            "must_reset_password": bool(user_data.get("must_reset_password", False)),
             "last_active": "Just now",
             "hashed_password": hash_password(str(raw_password)),
         }
@@ -385,7 +506,7 @@ def delete_staff_user(user_id: str) -> bool:
 # ==========================================
 
 async def get_current_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_oauth2_scheme),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_oauth2_scheme),
 ) -> UserAuthProfile:
     """Validates the Authorization Bearer JWT and returns the verified user profile."""
     if not credentials or not credentials.credentials:
@@ -404,18 +525,20 @@ async def get_current_user(
             detail="Token has expired",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    except (jwt.PyJWTError, Exception) as exc:
+    except (jwt.PyJWTError, ValueError) as exc:
         logger.debug("JWT decode failure: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
             headers={"WWW-Authenticate": "Bearer"},
-        )
+        ) from exc
 
     user_id = payload.get("sub")
     mobile = payload.get("mobile")
 
-    staff = (get_staff_by_id(user_id) if user_id else None) or (get_staff_by_mobile(mobile) if mobile else None)
+    staff = (get_staff_by_id(user_id) if user_id else None) or (
+        get_staff_by_mobile(mobile) if mobile else None
+    )
     if not staff:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -429,22 +552,37 @@ async def get_current_user(
             detail="Account is suspended. Contact facility administrator.",
         )
 
+    role_upper = staff["role"].upper()
+    customer_id = staff.get("customer_id") or payload.get("customer_id") or "cust_demo_001"
+
+    turf_id = staff.get("turf_id") or payload.get("turf_id")
+    if turf_id is None and role_upper != "SUPER_ADMIN":
+        turf_id = str(DEFAULT_TURF_ID)
+
+    is_demo = bool(staff.get("is_demo", payload.get("is_demo", False)))
+    must_reset_password = bool(
+        staff.get("must_reset_password", payload.get("must_reset_password", False))
+    )
+
     return UserAuthProfile(
         id=staff["id"],
         name=staff["name"],
         mobile=staff["mobile"],
-        role=staff["role"].upper(),
-        assigned_grounds=staff.get("assigned_grounds", []),
+        role=role_upper,
+        assigned_grounds=staff.get("assigned_grounds", payload.get("assigned_grounds", [])),
         permissions=staff.get("permissions", {}),
         status=staff.get("status", "Active"),
         last_active=staff.get("last_active"),
-        turf_id=staff.get("turf_id"),
+        customer_id=customer_id,
+        turf_id=turf_id,
+        is_demo=is_demo,
+        must_reset_password=must_reset_password,
     )
 
 
 async def get_optional_current_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_oauth2_scheme),
-) -> Optional[UserAuthProfile]:
+    credentials: HTTPAuthorizationCredentials | None = Depends(_oauth2_scheme),
+) -> UserAuthProfile | None:
     """Returns the verified staff user if a valid Bearer JWT is supplied, otherwise None."""
     if not credentials or not credentials.credentials:
         return None
@@ -454,13 +592,45 @@ async def get_optional_current_user(
         return None
 
 
-def assert_turf_access(current_user: UserAuthProfile, turf_id: Optional[Any]) -> None:
-    """Enforces turf_id scope for CARETAKER accounts.
+def resolve_tenant_scope(
+    current_user: UserAuthProfile = Depends(get_current_user),
+    requested_turf_id: str | uuid.UUID | None = None,
+) -> str:
+    """Enforces strict multi-tenant isolation.
+    - SUPER_ADMIN: Can access any specified turf_id; defaults to demo turf if omitted.
+    - OWNER, MANAGER, CARETAKER: Must match current_user.turf_id; raises 403 Forbidden ('Cross-tenant access denied') if mismatched.
+    """
+    user_role = (current_user.role or "").upper().replace(" ", "_")
 
-    OWNER and MANAGER roles have full facility access.
-    CARETAKER accounts must be restricted to their authorized turf_id if configured.
+    if user_role == "SUPER_ADMIN":
+        if requested_turf_id is not None and str(requested_turf_id).strip():
+            return str(requested_turf_id).strip()
+        return str(DEFAULT_TURF_ID)
+
+    user_turf_id = current_user.turf_id or str(DEFAULT_TURF_ID)
+    user_turf_str = str(user_turf_id).strip().lower()
+
+    if requested_turf_id is not None and str(requested_turf_id).strip():
+        req_turf_str = str(requested_turf_id).strip().lower()
+        if req_turf_str != user_turf_str:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-tenant access denied",
+            )
+        return str(requested_turf_id).strip()
+
+    return str(user_turf_id).strip()
+
+
+def assert_turf_access(current_user: UserAuthProfile, turf_id: Any | None) -> None:
+    """Enforces turf_id scope for tenant-bound accounts.
+
+    SUPER_ADMIN has cross-tenant access.
+    CARETAKER accounts are restricted to their authorized turf_id if configured.
     """
     user_role = current_user.role.upper().replace(" ", "_")
+    if user_role == "SUPER_ADMIN":
+        return
     if user_role != "CARETAKER":
         return
     if turf_id is None:
@@ -478,12 +648,18 @@ def assert_turf_access(current_user: UserAuthProfile, turf_id: Optional[Any]) ->
 def assert_ground_access(current_user: UserAuthProfile, ground_code: str) -> None:
     """Enforces assigned_grounds scope for CARETAKER accounts.
 
-    OWNER and MANAGER roles have full facility access.
+    SUPER_ADMIN, OWNER, and MANAGER roles have full facility access.
     CARETAKER accounts must be explicitly assigned to every physical ground unit
     covered by `ground_code` (for example, FULL_7S requires both MCGA and MCGB).
     """
     user_role = current_user.role.upper().replace(" ", "_")
+    if user_role == "SUPER_ADMIN":
+        return
     if user_role != "CARETAKER":
+        return
+
+    assigned_raw = current_user.assigned_grounds or []
+    if "*" in assigned_raw:
         return
 
     norm_code = ground_registry.normalize_code(ground_code)
@@ -495,7 +671,7 @@ def assert_ground_access(current_user: UserAuthProfile, ground_code: str) -> Non
     else:
         required_units = {norm_code}
 
-    assigned = {ground_registry.normalize_code(c) for c in (current_user.assigned_grounds or [])}
+    assigned = {ground_registry.normalize_code(c) for c in assigned_raw}
     if "FULL_7S" in assigned:
         assigned.update({"MCGA", "MCGB"})
 
@@ -507,13 +683,19 @@ def assert_ground_access(current_user: UserAuthProfile, ground_code: str) -> Non
 
 
 def require_roles(*allowed_roles: str):
-    """Enforces that the authenticated user possesses one of the specified roles."""
+    """Enforces that the authenticated user possesses one of the specified roles.
+    SUPER_ADMIN has universal platform bypass across all role guards.
+    """
     def role_checker(current_user: UserAuthProfile = Depends(get_current_user)) -> UserAuthProfile:
         user_role = current_user.role.upper().replace(" ", "_")
         normalized_allowed = [r.upper().replace(" ", "_") for r in allowed_roles]
 
-        # OWNER and SUPER_ADMIN are considered equivalent top-tier roles
-        if "OWNER" in normalized_allowed and user_role in ("OWNER", "SUPER_ADMIN", "ADMIN"):
+        # SUPER_ADMIN has universal platform access
+        if user_role == "SUPER_ADMIN":
+            return current_user
+
+        # OWNER and ADMIN are considered equivalent top-tier tenant roles
+        if "OWNER" in normalized_allowed and user_role in ("OWNER", "ADMIN"):
             return current_user
 
         if user_role in normalized_allowed:

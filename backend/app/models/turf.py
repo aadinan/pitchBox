@@ -2,11 +2,13 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional, List, TYPE_CHECKING
-from sqlalchemy import String, Numeric, Text
+import sqlalchemy as sa
+from sqlalchemy import String, Numeric, Text, Boolean, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
 from backend.app.models.base import Base, GUID, TZDateTime
 
 if TYPE_CHECKING:
+    from backend.app.models.customer import Customer
     from backend.app.models.pitch import Pitch
     from backend.app.models.slot import Slot
     from backend.app.models.booking import Booking
@@ -19,11 +21,26 @@ class Turf(Base):
     __tablename__ = "turfs"
 
     id: Mapped[uuid.UUID] = mapped_column(GUID, primary_key=True, default=uuid.uuid4)
+    customer_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("customers.id", ondelete="CASCADE"),
+        nullable=False,
+        default="cust_demo_001",
+        server_default="cust_demo_001",
+        index=True,
+    )
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     phone: Mapped[str] = mapped_column(String(20), nullable=False)
     hourly_rate_standard: Mapped[float] = mapped_column(Numeric(10, 2), default=800.00)
     hourly_rate_prime: Mapped[float] = mapped_column(Numeric(10, 2), default=1200.00)
     rules_markdown: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    is_demo: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=sa.text("false"), nullable=False
+    )
+    whatsapp_phone_number_id: Mapped[Optional[str]] = mapped_column(
+        String(64), unique=True, index=True, nullable=True
+    )
+    waba_access_token_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TZDateTime, default=lambda: datetime.now(timezone.utc)
     )
@@ -37,6 +54,9 @@ class Turf(Base):
     phone_number = synonym("phone")
 
     # Relationships
+    customer: Mapped[Optional["Customer"]] = relationship(
+        "Customer", back_populates="turfs"
+    )
     pitches: Mapped[List["Pitch"]] = relationship(
         "Pitch", back_populates="turf", cascade="all, delete-orphan"
     )

@@ -5,10 +5,10 @@ enforcing type safety and default connection parameters for PostgreSQL 16
 over local Unix domain socket with test overrides.
 """
 import uuid
-from typing import List, Optional, Any
-from pydantic import Field, AliasChoices, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing import Any
 
+from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_TURF_ID: uuid.UUID = uuid.UUID("11111111-2222-3333-4444-555555555555")
 DEFAULT_TURF_ID_STR: str = "11111111-2222-3333-4444-555555555555"
@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     PORT: int = Field(default=8000, description="Service listening port")
     HOST: str = Field(default="0.0.0.0", description="Service bind interface")
     BASE_URL: str = Field(default="http://localhost:8000", description="Base application URL")
-    CORS_ORIGINS: List[str] = Field(
+    CORS_ORIGINS: list[str] = Field(
         default=[
             "http://localhost:3000",
             "http://localhost:5173",
@@ -85,6 +85,14 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(
         default=480,
         description="Access token expiration in minutes (8-hour shift session)",
+    )
+    SUPER_ADMIN_MOBILE: str | None = Field(
+        default=None,
+        description="Bootstrap super admin mobile number (E.164 or 10-digit format)",
+    )
+    SUPER_ADMIN_PASSWORD: str | None = Field(
+        default=None,
+        description="Bootstrap super admin plaintext password for initial seeding",
     )
 
     # Database Configuration
@@ -186,7 +194,7 @@ class Settings(BaseSettings):
 
     # Offsite Backups
     R2_BUCKET_NAME: str = Field(default="pitchbox-backups", description="Cloudflare R2 backup bucket name")
-    R2_ENDPOINT_URL: Optional[str] = Field(default=None, description="Cloudflare R2 S3 API endpoint URL")
+    R2_ENDPOINT_URL: str | None = Field(default=None, description="Cloudflare R2 S3 API endpoint URL")
 
     # Cashfree Payments Configuration
     CASHFREE_ENV: str = Field(
@@ -215,7 +223,7 @@ class Settings(BaseSettings):
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
-    def parse_cors_origins(cls, v: Any) -> List[str]:
+    def parse_cors_origins(cls, v: Any) -> list[str]:
         if isinstance(v, str):
             raw = v.strip()
             if not raw:

@@ -17,6 +17,14 @@ class TurfBalance(Base):
     __tablename__ = "turf_balances"
 
     id: Mapped[uuid.UUID] = mapped_column(GUID, primary_key=True, default=uuid.uuid4)
+    customer_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("customers.id", ondelete="CASCADE"),
+        nullable=False,
+        default="cust_demo_001",
+        server_default="cust_demo_001",
+        index=True,
+    )
     turf_id: Mapped[uuid.UUID] = mapped_column(
         GUID, ForeignKey("turfs.id", ondelete="CASCADE"), unique=True, nullable=False
     )
@@ -39,12 +47,24 @@ class TurfBalance(Base):
     # Relationships
     turf: Mapped["Turf"] = relationship("Turf", back_populates="balance")
 
+    __table_args__ = (
+        Index("idx_turf_balances_customer_turf", "customer_id", "turf_id"),
+    )
+
 
 class TurfEscrowLedger(Base):
     """Pre-KYC Escrow and Payout Split Ledger."""
     __tablename__ = "turf_escrow_ledger"
 
     id: Mapped[uuid.UUID] = mapped_column(GUID, primary_key=True, default=uuid.uuid4)
+    customer_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("customers.id", ondelete="CASCADE"),
+        nullable=False,
+        default="cust_demo_001",
+        server_default="cust_demo_001",
+        index=True,
+    )
     turf_id: Mapped[uuid.UUID] = mapped_column(
         GUID, ForeignKey("turfs.id", ondelete="RESTRICT"), nullable=False
     )
@@ -72,6 +92,7 @@ class TurfEscrowLedger(Base):
 
     __table_args__ = (
         Index("idx_escrow_turf_status", "turf_id", "settlement_status"),
+        Index("idx_turf_escrow_ledger_customer_turf", "customer_id", "turf_id"),
     )
 
 

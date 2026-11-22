@@ -21,6 +21,14 @@ class Booking(Base):
     __tablename__ = "bookings"
 
     id: Mapped[uuid.UUID] = mapped_column(GUID, primary_key=True, default=uuid.uuid4)
+    customer_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("customers.id", ondelete="CASCADE"),
+        nullable=False,
+        default="cust_demo_001",
+        server_default="cust_demo_001",
+        index=True,
+    )
     booking_ref: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
     turf_id: Mapped[uuid.UUID] = mapped_column(
         GUID, ForeignKey("turfs.id", ondelete="RESTRICT"), nullable=False
@@ -96,4 +104,5 @@ class Booking(Base):
             ),
         ),
         Index("idx_bookings_lookup", "turf_id", "slot_id", "customer_phone", "created_at"),
+        Index("idx_bookings_customer_turf", "customer_id", "turf_id"),
     )
