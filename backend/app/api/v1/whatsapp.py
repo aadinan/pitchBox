@@ -9,6 +9,7 @@ Supports both:
    - Non-Destructive FAQ Intercept ("What are stud rules?" -> Answers FAQ while preserving active hold & session state)
 """
 import asyncio
+import hmac
 import httpx
 import math
 import time
@@ -23,7 +24,7 @@ try:
 except Exception:
     IST = timezone(timedelta(hours=5, minutes=30), name="IST")
 
-from fastapi import APIRouter, Request, BackgroundTasks, Header, Query, HTTPException
+from fastapi import APIRouter, Request, BackgroundTasks, Header, Query, HTTPException, Depends
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,6 +51,7 @@ from backend.app.services.gemini_parser import OmniStepParser, OmniExtractedPara
 from backend.app.services.gemini_audio import get_audio_parser
 from backend.app.services.upi_qr import build_upi_payload
 from backend.app.services.websocket_manager import ws_manager
+from backend.app.services.auth_service import require_roles
 from backend.app.crud.booking import reserve_slot_atomic
 
 logger = logging.getLogger("pitchbox.whatsapp")
@@ -78,7 +80,7 @@ def _get_sender_lock(sender: str) -> asyncio.Lock:
     return _SENDER_LOCKS[sender]
 
 
-def _is_duplicate_message(msg_id: str) -> bool:
+def _is_duplicate_message(msg_id: str, mark: bool = True) -> bool:
     if not msg_id or msg_id == "unknown_id":
         return False
     now = time.time()
@@ -89,8 +91,15 @@ def _is_duplicate_message(msg_id: str) -> bool:
             del _PROCESSED_MSG_IDS[k]
     if msg_id in _PROCESSED_MSG_IDS:
         return True
-    _PROCESSED_MSG_IDS[msg_id] = now
+    if mark:
+        _PROCESSED_MSG_IDS[msg_id] = now
     return False
+
+
+def _mark_message_processed(msg_id: str) -> None:
+    """Marks message as successfully processed."""
+    if msg_id and msg_id != "unknown_id":
+        _PROCESSED_MSG_IDS[msg_id] = time.time()
 
 
 def get_or_create_session(phone: str) -> BookingSessionState:
@@ -1061,7 +1070,9 @@ async def process_single_whatsapp_message(
                     sender,
                     msg_type,
                 )
+            _mark_message_processed(msg_id)
         except Exception as ex:
+            _PROCESSED_MSG_IDS.pop(msg_id, None)
             logger.error("Error processing WhatsApp message from %s: %s", sender, ex, exc_info=True)
 
 
@@ -1102,7 +1113,10 @@ class TriagePreviewRequest(BaseModel):
 
 
 @router.post("/triage-preview")
-async def preview_whatsapp_triage(payload: TriagePreviewRequest):
+async def preview_whatsapp_triage(
+    payload: TriagePreviewRequest,
+    _user = Depends(require_roles("OWNER", "MANAGER")),
+):
     """Executes sub-5ms Jev triage on raw user input and returns deterministic categorization."""
     t0 = time.perf_counter()
     intent, guidance = JevTriageEngine.classify_text(payload.message)
@@ -1134,7 +1148,7 @@ async def verify_webhook_handshake(
 ):
     """Meta Webhook Verification Handshake."""
     valid_token = getattr(settings, "META_VERIFY_TOKEN", None) or getattr(settings, "META_WEBHOOK_VERIFY_TOKEN", None)
-    if hub_mode == "subscribe" and hub_verify_token and valid_token and hub_verify_token == valid_token:
+    if hub_mode == "subscribe" and hub_verify_token and valid_token and hmac.compare_digest(hub_verify_token, valid_token):
         return hub_challenge or ""
     raise HTTPException(status_code=403, detail="Verification token mismatch")
 

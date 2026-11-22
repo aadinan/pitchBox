@@ -35,7 +35,7 @@ from backend.app.models.base import SlotStatus, PaymentStatus, PaymentMode
 from backend.app.models.slot import Slot
 from backend.app.models.booking import Booking
 from backend.app.models.payment import Payment
-from backend.app.models.ledger import TurfBalance
+from backend.app.models.ledger import TurfBalance, TurfEscrowLedger
 from backend.app.crud.booking import (
     confirm_booking,
     handle_late_webhook,

@@ -1,10 +1,13 @@
 """PitchBox Test Suite Fixtures and In-Memory Database Configuration."""
+import os
+os.environ.setdefault("ENVIRONMENT", "test")
+
 import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-from server.db.models import Base
-from server.db.session import get_db
-from server.main import app
+from backend.app.models.base import Base
+from backend.app.core.database import get_db
+from backend.app.main import app
 
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 

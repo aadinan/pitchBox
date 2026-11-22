@@ -13,11 +13,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, or_
 
 from backend.app.core.config import settings
 from backend.app.core.database import get_db
 from backend.app.core.security import verify_match_pass_signature, mask_phone_number
+from backend.app.models.booking import Booking
 from backend.app.models.turf import Turf
 from backend.app.models.pitch import Pitch
 from backend.app.models.slot import Slot
@@ -27,6 +28,13 @@ from backend.app.services.whatsapp_deck import GROUND_CATALOG, GroundId
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Schedule Grid & Public Availability"])
+
+_INACTIVE_PASS_STATUSES = frozenset({
+    "CANCELLED",
+    "FORFEITED",
+    "NO_SHOW",
+    "NO_SHOW_RELEASED",
+})
 
 
 class PublicSlotItem(BaseModel):
@@ -46,6 +54,17 @@ def map_to_public_status(raw_status: str) -> Literal["AVAILABLE", "BOOKED", "HEL
     if normalized in ("AVAILABLE", "HELD", "BLOCKED"):
         return normalized  # type: ignore[return-value]
     return "BOOKED"
+
+
+def _first_not_none(obj: object, *attrs: str):
+    """Returns the first non-None attribute value from obj across candidate attribute names."""
+    if obj is None:
+        return None
+    for attr in attrs:
+        val = getattr(obj, attr, None)
+        if val is not None:
+            return val
+    return None
 
 
 @router.get("/public/availability", response_model=List[PublicSlotItem])
@@ -275,67 +294,165 @@ async def get_match_pass_image(
     booking_ref_or_id: Optional[str] = None,
     booking_ref: Optional[str] = Query(None),
     sig: Optional[str] = Query(None, description="HMAC-SHA256 signature for booking_ref"),
-    venue_name: Optional[str] = Query(None),
-    ground: Optional[str] = Query(None),
-    date_str: Optional[str] = Query(None, alias="date"),
-    start_time: Optional[str] = Query(None),
-    end_time: Optional[str] = Query(None),
-    captain: Optional[str] = Query(None),
-    mobile: Optional[str] = Query(None),
-    total: Optional[float] = Query(None),
-    paid: Optional[float] = Query(None),
-    due: Optional[float] = Query(None),
-    txn: Optional[str] = Query(None),
     session: AsyncSession = Depends(get_db),
 ):
     """Generates and returns an 800x900 PNG shareable Match Pass graphic with QR verification block in < 30ms.
-    Protected by an HMAC-SHA256 ?sig= query signature over booking_ref and masks captain phone PII.
+    Protected by an HMAC-SHA256 ?sig= query signature over booking_ref, derived strictly from PostgreSQL,
+    and masks captain phone PII.
     """
     ref_lookup = booking_ref_or_id or booking_ref
     if not ref_lookup:
         raise HTTPException(status_code=400, detail="booking_ref is required")
     clean_ref = ref_lookup.replace("#", "").strip()
 
-    if not verify_match_pass_signature(clean_ref, sig, settings.JWT_SECRET):
+    if not verify_match_pass_signature(clean_ref, sig, settings.SECRET_KEY):
         raise HTTPException(status_code=403, detail="Invalid or missing match-pass signature")
 
-    from backend.app.api.v1.caretaker import _BOOKING_EXT_METADATA
-    meta = None
-    for k, v in _BOOKING_EXT_METADATA.items():
-        if k == clean_ref or v.get("booking_ref") == clean_ref or v.get("booking_ref") == f"#{clean_ref}":
-            meta = v
-            break
+    # Strictly load Booking from PostgreSQL by booking_ref, #booking_ref, or UUID
+    lookup_conditions = [
+        Booking.booking_ref == clean_ref,
+        Booking.booking_ref == f"#{clean_ref}",
+    ]
+    try:
+        booking_uuid = uuid.UUID(clean_ref)
+        lookup_conditions.append(Booking.id == booking_uuid)
+    except ValueError:
+        pass
 
-    v_name = venue_name or (meta.get("venue_name") if meta else None) or "GreenPlay Sports Arena"
-    g_name = ground or (meta.get("ground_id") if meta else None) or (meta.get("pitch_type") if meta else None) or "Box Cricket Arena (MCGC)"
-    m_date = date_str or (meta.get("date") if meta else None) or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    stmt_booking = select(Booking).where(or_(*lookup_conditions)).limit(1)
+    res_booking = await session.execute(stmt_booking)
+    booking = res_booking.scalar_one_or_none()
 
-    s_time = start_time or (meta.get("start_time") if meta else None) or "09:00 PM"
-    e_time = end_time or (meta.get("end_time") if meta else None) or "12:00 AM"
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
 
-    capt_name = captain or (meta.get("customer_name") if meta else None) or "Captain Squad"
-    raw_phone = mobile or (meta.get("customer_phone") if meta else None) or "9876543210"
-    capt_phone = mask_phone_number(raw_phone)
+    raw_checkin_status = booking.checkin_status
+    normalized_checkin_status = (
+        str(raw_checkin_status.value)
+        if hasattr(raw_checkin_status, "value")
+        else str(raw_checkin_status or "")
+    ).upper()
+    if normalized_checkin_status in _INACTIVE_PASS_STATUSES:
+        raise HTTPException(status_code=404, detail="Booking is no longer active")
 
-    tot_fee = total if total is not None else (float(meta.get("total_amount", 3000.0)) if meta else 3000.0)
-    paid_online = paid if paid is not None else (float(meta.get("advance_paid", 300.0)) if meta else 300.0)
-    bal_due = due if due is not None else (float(meta.get("due_balance", 2700.0)) if meta else max(0.0, tot_fee - paid_online))
-    txn_ref = txn or (meta.get("txn_ref") if meta else None) or f"PBX{clean_ref}"
+    # Load associated Slot, Pitch, and Turf strictly from PostgreSQL
+    slot: Optional[Slot] = None
+    slot_id = getattr(booking, "slot_id", None)
+    if slot_id:
+        slot = await session.get(Slot, slot_id)
+    elif hasattr(Slot, "booking_id"):
+        res_slot = await session.execute(
+            select(Slot).where(Slot.booking_id == booking.id).limit(1)
+        )
+        slot = res_slot.scalar_one_or_none()
+
+    pitch: Optional[Pitch] = None
+    pitch_id = getattr(booking, "pitch_id", None) or (getattr(slot, "pitch_id", None) if slot else None)
+    if pitch_id:
+        pitch = await session.get(Pitch, pitch_id)
+
+    turf: Optional[Turf] = None
+    turf_id = (
+        getattr(booking, "turf_id", None)
+        or (getattr(slot, "turf_id", None) if slot else None)
+        or (getattr(pitch, "turf_id", None) if pitch else None)
+    )
+    if turf_id:
+        turf = await session.get(Turf, turf_id)
+
+    db_booking_ref = (getattr(booking, "booking_ref", None) or clean_ref).replace("#", "").strip()
+
+    v_name = (turf.name if turf and turf.name else None) or "GreenPlay Sports Arena"
+    g_name = (
+        (pitch.name if pitch and getattr(pitch, "name", None) else None)
+        or (getattr(pitch, "pitch_type", None) if pitch else None)
+        or (getattr(slot, "pitch_type", None) if slot else None)
+        or getattr(booking, "pitch_type", None)
+        or "Main Court"
+    )
+
+    slot_start = getattr(slot, "start_time", None) if slot else getattr(booking, "start_time", None)
+    slot_end = getattr(slot, "end_time", None) if slot else getattr(booking, "end_time", None)
+    if isinstance(slot_start, datetime):
+        m_date = slot_start.strftime("%Y-%m-%d")
+        s_time = slot_start.strftime("%I:%M %p")
+        if isinstance(slot_end, datetime):
+            e_time = slot_end.strftime("%I:%M %p")
+        else:
+            e_time = (slot_start + timedelta(hours=1)).strftime("%I:%M %p")
+    else:
+        raw_date = getattr(booking, "match_date", None) or getattr(booking, "date", None)
+        if isinstance(raw_date, (datetime, date)):
+            m_date = raw_date.strftime("%Y-%m-%d")
+        else:
+            m_date = str(raw_date) if raw_date else datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        s_time = str(slot_start) if slot_start else "00:00"
+        e_time = str(slot_end) if slot_end else "01:00"
+
+    capt_name = (
+        getattr(booking, "customer_name", None)
+        or getattr(booking, "captain_name", None)
+        or getattr(booking, "player_name", None)
+        or "Captain"
+    )
+    raw_phone = (
+        getattr(booking, "customer_phone", None)
+        or getattr(booking, "captain_phone", None)
+        or getattr(booking, "player_phone", None)
+        or getattr(booking, "phone", None)
+        or ""
+    )
+    capt_phone = mask_phone_number(str(raw_phone))
+
+    raw_total = _first_not_none(booking, "total_amount", "total_fee", "amount")
+    if raw_total is None:
+        raw_total = _first_not_none(slot, "hourly_rate", "price")
+    if raw_total is None:
+        raw_total = _first_not_none(turf, "hourly_rate_standard")
+    tot_fee = float(raw_total) if raw_total is not None else 0.0
+
+    raw_paid = _first_not_none(
+        booking,
+        "advance_paid",
+        "paid_amount",
+        "amount_paid",
+        "deposit_paid",
+        "paid_online",
+    )
+    paid_online = float(raw_paid) if raw_paid is not None else 0.0
+
+    raw_due = _first_not_none(
+        booking,
+        "balance_due",
+        "due_balance",
+        "remaining_balance",
+        "balance_amount",
+    )
+    bal_due = float(raw_due) if raw_due is not None else max(0.0, tot_fee - paid_online)
+
+    txn_ref = (
+        getattr(booking, "razorpay_payment_id", None)
+        or getattr(booking, "payment_reference", None)
+        or getattr(booking, "txn_ref", None)
+        or getattr(booking, "upi_ref", None)
+        or getattr(booking, "transaction_id", None)
+        or f"PBX{db_booking_ref}"
+    )
 
     buffer, elapsed_ms = await run_in_threadpool(
         PILScheduleGridRenderer.generate_match_pass_image,
-        venue_name=v_name,
-        booking_ref=clean_ref,
-        ground_name=g_name,
+        venue_name=str(v_name),
+        booking_ref=db_booking_ref,
+        ground_name=str(g_name),
         match_date=m_date,
         start_time=s_time,
         end_time=e_time,
-        captain_name=capt_name,
+        captain_name=str(capt_name),
         captain_phone=capt_phone,
         total_fee=tot_fee,
         paid_online=paid_online,
         balance_due=bal_due,
-        txn_ref=txn_ref,
+        txn_ref=str(txn_ref),
     )
 
     return Response(

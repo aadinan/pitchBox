@@ -78,7 +78,7 @@ if [[ -d "${PG_CONF_DIR}" ]]; then
     # Configure local peer/trust/scram access on Unix socket for pitchbox_user
     PG_HBA="${PG_CONF_DIR}/pg_hba.conf"
     if ! grep -q "${DB_USER}" "${PG_HBA}"; then
-        sed -i "/^# TYPE/a local   ${DB_NAME}      ${DB_USER}                                trust" "${PG_HBA}"
+        sed -i "/^# TYPE/a local   ${DB_NAME}      ${DB_USER}                                scram-sha-256" "${PG_HBA}"
     fi
 fi
 
@@ -127,13 +127,13 @@ systemctl enable pitchbox-api.service
 systemctl restart pitchbox-api.service
 
 # Generate fallback self-signed certs if Let's Encrypt certs don't exist yet so nginx starts cleanly
-LE_LIVE_DIR="/etc/letsencrypt/live/pitchbox.in"
+LE_LIVE_DIR="/etc/letsencrypt/live/boxmypitch.in"
 if [[ ! -f "${LE_LIVE_DIR}/fullchain.pem" ]]; then
     mkdir -p "${LE_LIVE_DIR}"
     openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
         -keyout "${LE_LIVE_DIR}/privkey.pem" \
         -out "${LE_LIVE_DIR}/fullchain.pem" \
-        -subj "/CN=pitchbox.in"
+        -subj "/CN=boxmypitch.in"
 fi
 
 cp "${APP_DIR}/deploy/nginx-pitchbox.conf" /etc/nginx/sites-available/pitchbox

@@ -75,12 +75,14 @@ def verify_payment_signature(
 verify_payment_gateway_signature = verify_payment_signature
 
 
-def generate_match_pass_signature(booking_ref: str, secret: str) -> str:
-    """Generates a deterministic HMAC-SHA256 signature for a match-pass URL."""
+def generate_match_pass_signature(booking_ref: str, secret: Optional[str] = None) -> str:
+    """Generates a domain-separated HMAC-SHA256 signature for a match-pass URL."""
+    from backend.app.core.config import settings
     clean_ref = (booking_ref or "").strip().lstrip("#").upper()
+    sec = secret if secret is not None else settings.SECRET_KEY
     return hmac.new(
-        key=secret.encode("utf-8"),
-        msg=f"match-pass:{clean_ref}".encode("utf-8"),
+        key=sec.encode("utf-8"),
+        msg=b"match-pass-v1:" + clean_ref.encode("utf-8"),
         digestmod=hashlib.sha256,
     ).hexdigest()
 
@@ -88,13 +90,35 @@ def generate_match_pass_signature(booking_ref: str, secret: str) -> str:
 def verify_match_pass_signature(
     booking_ref: str,
     signature: Optional[str],
-    secret: str,
+    secret: Optional[str] = None,
 ) -> bool:
     """Validates a match-pass URL ?sig= query parameter using constant-time comparison."""
-    if not booking_ref or not signature or not secret:
+    from backend.app.core.config import settings
+    if not booking_ref or not signature:
         return False
-    expected = generate_match_pass_signature(booking_ref, secret)
-    return hmac.compare_digest(signature.strip().lower(), expected.lower())
+    clean_ref = (booking_ref or "").strip().lstrip("#").upper()
+    sig_clean = signature.strip().lower()
+
+    sec = secret if secret is not None else settings.SECRET_KEY
+    expected = generate_match_pass_signature(clean_ref, sec)
+    if hmac.compare_digest(sig_clean, expected.lower()):
+        return True
+
+    # Support domain-separated and legacy signatures across SECRET_KEY and JWT_SECRET
+    for candidate_sec in (settings.SECRET_KEY, settings.JWT_SECRET):
+        if not candidate_sec:
+            continue
+        cand_expected = generate_match_pass_signature(clean_ref, candidate_sec)
+        if hmac.compare_digest(sig_clean, cand_expected.lower()):
+            return True
+        legacy_expected = hmac.new(
+            key=candidate_sec.encode("utf-8"),
+            msg=f"match-pass:{clean_ref}".encode("utf-8"),
+            digestmod=hashlib.sha256,
+        ).hexdigest()
+        if hmac.compare_digest(sig_clean, legacy_expected.lower()):
+            return True
+    return False
 
 
 def mask_phone_number(phone: Optional[str]) -> str:

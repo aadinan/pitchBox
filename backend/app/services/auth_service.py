@@ -21,7 +21,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pwdlib import PasswordHash
 
-from backend.app.core.config import settings
+from backend.app.core.config import DEFAULT_TURF_ID, settings
 from backend.app.services.ground_registry import ground_registry
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,7 @@ class UserAuthProfile(BaseModel):
     permissions: Dict[str, bool] = Field(default_factory=dict)
     status: str = "Active"
     last_active: Optional[str] = None
+    turf_id: Optional[str] = None
 
 
 class StaffUserRecord(BaseModel):
@@ -61,6 +62,7 @@ class StaffUserRecord(BaseModel):
     status: str = "Active"
     last_active: str = "Just now"
     hashed_password: str
+    turf_id: Optional[str] = None
 
 
 class StaffUserPublic(BaseModel):
@@ -72,6 +74,7 @@ class StaffUserPublic(BaseModel):
     permissions: Dict[str, bool] = Field(default_factory=dict)
     status: str = "Active"
     last_active: str = "Just now"
+    turf_id: Optional[str] = None
 
 
 class StaffUserUpsertRequest(BaseModel):
@@ -88,6 +91,7 @@ class StaffUserUpsertRequest(BaseModel):
     permissions: Dict[str, bool] = Field(default_factory=dict)
     status: Literal["Active", "Suspended"] = "Active"
     password: Optional[str] = Field(default=None, min_length=6, max_length=128)
+    turf_id: Optional[str] = None
 
     @field_validator("role", mode="before")
     @classmethod
@@ -160,6 +164,7 @@ _DEFAULT_STAFF: List[dict] = [
         "role": "OWNER",
         "assigned_grounds": ["MCGA", "MCGB", "MCGC"],
         "status": "Active",
+        "turf_id": str(DEFAULT_TURF_ID),
         "permissions": {
             "checkIn": True,
             "settleBalance": True,
@@ -176,6 +181,7 @@ _DEFAULT_STAFF: List[dict] = [
         "role": "MANAGER",
         "assigned_grounds": ["MCGA", "MCGB", "MCGC"],
         "status": "Active",
+        "turf_id": str(DEFAULT_TURF_ID),
         "permissions": {
             "checkIn": True,
             "settleBalance": True,
@@ -192,6 +198,7 @@ _DEFAULT_STAFF: List[dict] = [
         "role": "CARETAKER",
         "assigned_grounds": ["MCGA", "MCGB"],
         "status": "Active",
+        "turf_id": str(DEFAULT_TURF_ID),
         "permissions": {
             "checkIn": True,
             "settleBalance": True,
@@ -215,7 +222,7 @@ def load_staff_records() -> List[dict]:
     global _STAFF_CACHE, _STAFF_CACHE_MTIME
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    allow_seed = (settings.ENVIRONMENT or "").strip().lower() in ("development", "test")
+    allow_seed = (settings.ENVIRONMENT or "").strip().lower() == "test"
 
     if not STAFF_FILE.exists():
         _STAFF_CACHE = None
@@ -431,6 +438,7 @@ async def get_current_user(
         permissions=staff.get("permissions", {}),
         status=staff.get("status", "Active"),
         last_active=staff.get("last_active"),
+        turf_id=staff.get("turf_id"),
     )
 
 
@@ -444,6 +452,27 @@ async def get_optional_current_user(
         return await get_current_user(credentials)
     except HTTPException:
         return None
+
+
+def assert_turf_access(current_user: UserAuthProfile, turf_id: Optional[Any]) -> None:
+    """Enforces turf_id scope for CARETAKER accounts.
+
+    OWNER and MANAGER roles have full facility access.
+    CARETAKER accounts must be restricted to their authorized turf_id if configured.
+    """
+    user_role = current_user.role.upper().replace(" ", "_")
+    if user_role != "CARETAKER":
+        return
+    if turf_id is None:
+        return
+    user_turf = getattr(current_user, "turf_id", None)
+    if not user_turf:
+        return
+    if str(turf_id).strip().lower() != str(user_turf).strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: Caretaker account does not have access to turf '{turf_id}'.",
+        )
 
 
 def assert_ground_access(current_user: UserAuthProfile, ground_code: str) -> None:

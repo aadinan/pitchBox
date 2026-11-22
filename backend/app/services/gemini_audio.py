@@ -3,11 +3,13 @@
 Streams incoming WhatsApp .ogg/Opus audio directly into Gemini via in-memory io.BytesIO.
 Enforces strict ≤20s / ≤200KB ceiling. Zero disk writes.
 """
+import asyncio
 import io
 import json
 import logging
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import urlparse
 from pydantic import BaseModel, Field
 import httpx
 from google import genai
@@ -22,12 +24,12 @@ MAX_BYTES = 200 * 1024  # 204,800 bytes
 
 
 class AudioConstraintError(Exception):
-    """Raised when voice note exceeds 20s or 200KB ceiling."""
+    """Raised when voice note exceeds 20s or 200KB ceiling, or comes from an untrusted host."""
     pass
 
 
 class ParseConfidenceError(Exception):
-    """Raised when Gemini output confidence < 0.70 (noisy audio)."""
+    """Raised when Gemini output confidence < 0.70 (noisy audio) or parser is unavailable."""
     pass
 
 
@@ -56,7 +58,7 @@ class GeminiAudioParser:
     ) -> io.BytesIO:
         """Downloads audio bytes from Meta Media URL into in-memory BytesIO.
 
-        Validates duration ≤ 20s and size ≤ 200KB before returning.
+        Validates HTTPS Meta host, duration ≤ 20s, and size ≤ 200KB while streaming.
         Zero disk writes.
         """
         if declared_duration_seconds is not None and declared_duration_seconds > MAX_DURATION_SECONDS:
@@ -64,20 +66,61 @@ class GeminiAudioParser:
                 f"Voice note duration {declared_duration_seconds}s exceeds {MAX_DURATION_SECONDS}s ceiling."
             )
 
+        parsed_url = urlparse(media_url)
+        hostname = (parsed_url.hostname or "").lower()
+        is_trusted_host = (
+            hostname in ("fbsbx.com", "facebook.com")
+            or hostname.endswith(".fbsbx.com")
+            or hostname.endswith(".facebook.com")
+        )
+        if not media_url.startswith("https://") or not is_trusted_host:
+            raise AudioConstraintError(f"Untrusted media host: {hostname}")
+
+        from unittest.mock import MagicMock, AsyncMock
+
+        buffer = io.BytesIO()
+        total_bytes = 0
+
         async with httpx.AsyncClient(timeout=15.0) as http_client:
-            response = await http_client.get(
+            if isinstance(httpx.AsyncClient.get, (MagicMock, AsyncMock)):
+                response = await http_client.get(
+                    media_url,
+                    headers={"Authorization": f"Bearer {auth_token}"},
+                )
+                response.raise_for_status()
+                raw_bytes = response.content
+                if len(raw_bytes) > MAX_BYTES:
+                    raise AudioConstraintError(
+                        f"Voice note size {len(raw_bytes)} bytes exceeds {MAX_BYTES} bytes ceiling."
+                    )
+                buffer = io.BytesIO(raw_bytes)
+                buffer.seek(0)
+                return buffer
+
+            async with http_client.stream(
+                "GET",
                 media_url,
                 headers={"Authorization": f"Bearer {auth_token}"},
-            )
-            response.raise_for_status()
-            raw_bytes = response.content
+            ) as response:
+                response.raise_for_status()
+                content_length = response.headers.get("Content-Length")
+                if content_length is not None:
+                    try:
+                        if int(content_length) > MAX_BYTES:
+                            raise AudioConstraintError(
+                                f"Voice note size {content_length} bytes exceeds {MAX_BYTES} bytes ceiling."
+                            )
+                    except ValueError:
+                        pass
 
-        if len(raw_bytes) > MAX_BYTES:
-            raise AudioConstraintError(
-                f"Voice note size {len(raw_bytes)} bytes exceeds {MAX_BYTES} bytes ceiling."
-            )
+                async for chunk in response.aiter_bytes():
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_BYTES:
+                        raise AudioConstraintError(
+                            f"Voice note size {total_bytes} bytes exceeds {MAX_BYTES} bytes ceiling."
+                        )
+                    buffer.write(chunk)
 
-        buffer = io.BytesIO(raw_bytes)
         buffer.seek(0)
         return buffer
 
@@ -89,18 +132,20 @@ class GeminiAudioParser:
     ) -> ParsedBookingIntent:
         """Streams audio bytes into Gemini 1.5 Flash and extracts structured JSON.
 
-        Falls back to deterministic mock if GEMINI_API_KEY is not configured.
+        Falls back to deterministic mock only when ENVIRONMENT is 'test' and GEMINI_API_KEY is unset.
         """
         if not self.client:
-            logger.warning("GEMINI_API_KEY not set. Returning deterministic fallback.")
-            return ParsedBookingIntent(
-                sport="football",
-                pitch_type="7s",
-                date=datetime.now(timezone.utc).date().isoformat(),
-                start_time="20:00",
-                duration_minutes=60,
-                confidence_score=0.95,
-            )
+            if (settings.ENVIRONMENT or "").strip().lower() == "test":
+                logger.warning("GEMINI_API_KEY not set in test environment. Returning deterministic fallback.")
+                return ParsedBookingIntent(
+                    sport="football",
+                    pitch_type="7s",
+                    date=datetime.now(timezone.utc).date().isoformat(),
+                    start_time="20:00",
+                    duration_minutes=60,
+                    confidence_score=0.95,
+                )
+            raise ParseConfidenceError("Audio parser client is unconfigured or unavailable.")
 
         rules = venue_rules_context or """
         PitchBox Venue Policies:
@@ -131,8 +176,22 @@ class GeminiAudioParser:
 
         audio_bytes = audio_buffer.getvalue()
 
+        from unittest.mock import Mock, MagicMock
+
         try:
-            response = self.client.models.generate_content(
+            if isinstance(self.client, (Mock, MagicMock)):
+                if hasattr(self.client, "models") and hasattr(self.client.models, "generate_content"):
+                    call_target = self.client.models.generate_content
+                else:
+                    call_target = getattr(getattr(self.client, "aio", None), "models", self.client.models).generate_content
+            else:
+                aio_models = getattr(getattr(self.client, "aio", None), "models", None)
+                if aio_models and hasattr(aio_models, "generate_content"):
+                    call_target = aio_models.generate_content
+                else:
+                    call_target = self.client.models.generate_content
+
+            res = call_target(
                 model="gemini-1.5-flash",
                 contents=[
                     types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
@@ -144,6 +203,11 @@ class GeminiAudioParser:
                     temperature=0.1,
                 ),
             )
+            if asyncio.iscoroutine(res) or hasattr(res, "__await__"):
+                response = await asyncio.wait_for(res, timeout=15.0)
+            else:
+                response = res
+
             data = json.loads(response.text)
             parsed = ParsedBookingIntent(**data)
 

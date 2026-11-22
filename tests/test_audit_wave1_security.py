@@ -783,6 +783,42 @@ async def test_public_slots_redacts_pii_when_unauthenticated(wave1_env):
 async def test_match_pass_requires_hmac_sig_and_masks_phone(wave1_env):
     """GET /api/v1/schedule/match-pass/{ref} enforces HMAC ?sig= and masks phone numbers."""
     client: AsyncClient = wave1_env["client"]
+    session_maker = wave1_env["session_maker"]
+
+    # Seed PB-9001 booking so DB lookup succeeds
+    async with session_maker() as session:
+        t_id = uuid.uuid4()
+        turf = Turf(id=t_id, name="GreenPlay Sports Arena", phone="+919876543210")
+        session.add(turf)
+        await session.flush()
+        pitch = Pitch(id=uuid.uuid4(), turf_id=t_id, name="MCGA", sport="football", pitch_type="7s")
+        session.add(pitch)
+        await session.flush()
+        slot = Slot(
+            id=uuid.uuid4(),
+            turf_id=t_id,
+            pitch_id=pitch.id,
+            start_time=datetime(2026, 11, 25, 14, 30, tzinfo=timezone.utc),
+            end_time=datetime(2026, 11, 25, 15, 30, tzinfo=timezone.utc),
+            price=1000.0,
+            status="BOOKED",
+        )
+        session.add(slot)
+        await session.flush()
+        booking = Booking(
+            id=uuid.uuid4(),
+            turf_id=t_id,
+            pitch_id=pitch.id,
+            slot_id=slot.id,
+            booking_ref="PB-9001",
+            customer_name="Squad Alpha",
+            customer_phone="+919876543210",
+            advance_paid=100.0,
+            balance_due=900.0,
+            checkin_status="CONFIRMED",
+        )
+        session.add(booking)
+        await session.commit()
 
     # Phone masking unit check
     assert mask_phone_number("+919876543210") == "+91 ******3210"
@@ -803,6 +839,17 @@ async def test_match_pass_requires_hmac_sig_and_masks_phone(wave1_env):
     assert r_ok.status_code == 200
     assert r_ok.headers["content-type"] == "image/png"
     assert r_ok.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+    # Unknown booking -> 404
+    unknown_sig = generate_match_pass_signature("UNKNOWN-99", settings.SECRET_KEY)
+    r_unknown = await client.get(f"/api/v1/schedule/match-pass/UNKNOWN-99?sig={unknown_sig}")
+    assert r_unknown.status_code == 404
+
+    # Query parameter tampering (paid=0, due=0, total=0) is completely ignored
+    tampered_url = f"/api/v1/schedule/match-pass/PB-9001?sig={sig}&paid=0&due=0&total=0"
+    r_tampered = await client.get(tampered_url)
+    assert r_tampered.status_code == 200
+    assert r_tampered.headers["content-type"] == "image/png"
 
 
 @pytest.mark.asyncio

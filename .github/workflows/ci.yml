@@ -56,9 +56,23 @@ jobs:
     runs-on: ubuntu-latest
     needs: code-quality-and-security
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pitchbox_user
+          POSTGRES_PASSWORD: pitchbox_test_password
+          POSTGRES_DB: pitchbox_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
       ENVIRONMENT: test
-      DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+      DATABASE_URL: "postgresql+asyncpg://pitchbox_user:pitchbox_test_password@localhost:5432/pitchbox_test"
       TEST_DATABASE_URL: "sqlite+aiosqlite:///:memory:"
       PYTHONPATH: "."
     steps:
@@ -75,7 +89,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest pytest-asyncio httpx aiosqlite pyjwt "pwdlib[argon2]" python-multipart qrcode prometheus-client
+          pip install pytest pytest-asyncio httpx aiosqlite pyjwt "pwdlib[argon2]" python-multipart qrcode prometheus-client alembic asyncpg
+
+      - name: Run Database Migrations
+        run: |
+          alembic upgrade head
 
       - name: Execute Pytest Suite
         run: |

@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PitchBox — Dynamic Cost & Scaled Economics Engine</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Plus Jakarta Sans', sans-serif;
+    }
+    code, .font-mono {
+      font-family: 'JetBrains Mono', monospace;
+    }
+    input[type=range] {
+      accent-color: #10b981;
+    }
+    .glass-card {
+      background: rgba(17, 24, 39, 0.85);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .metric-gradient {
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.15) 0%, rgba(99, 102, 241, 0.15) 100%);
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased selection:bg-emerald-500 selection:text-white pb-16">
+
+  <!-- Header & Navigation -->
+  <header class="border-b border-slate-800/80 bg-slate-900/90 backdrop-blur sticky top-0 z-50">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="h-10 w-10 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center shadow-lg shadow-emerald-500/20 text-slate-950 font-extrabold text-xl">
+          ⚡
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-xl font-bold tracking-tight text-white">PitchBox Cost & Scaling Simulator</h1>
+            <span class="text-xs px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-medium">v2.0 Dynamic</span>
+          </div>
+          <p class="text-xs text-slate-400">Deterministic Hybrid Architecture • Fixed, Running & Upscaling Unit Economics</p>
+        </div>
+      </div>
+
+      <!-- Quick Preset Buttons -->
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-xs font-semibold text-slate-400 mr-1 uppercase tracking-wider">Presets:</span>
+        <button onclick="applyPreset(1, 5, 20)" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">1 Pilot Turf</button>
+        <button onclick="applyPreset(10, 8, 20)" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">10 Venues</button>
+        <button onclick="applyPreset(50, 10, 20)" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">50 Regional</button>
+        <button onclick="applyPreset(200, 12, 20)" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">200 Metro</button>
+        <button onclick="applyPreset(1000, 15, 20)" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow-sm transition">1,000 National</button>
+        <button onclick="resetDefaults()" class="px-2.5 py-1.5 rounded-lg text-xs text-slate-400 hover:text-white bg-slate-800/50 hover:bg-slate-800 transition" title="Reset All">↺</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 space-y-8">
+
+    <!-- Top KPI Grid -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="glass-card rounded-2xl p-5 border border-emerald-500/20 metric-gradient relative overflow-hidden">
+        <div class="text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-1">Monthly Gross Revenue</div>
+        <div class="text-3xl font-extrabold text-white font-mono" id="kpi-revenue">₹0</div>
+        <div class="mt-2 text-xs text-slate-300 flex items-center justify-between">
+          <span>Based on Commission/hr:</span>
+          <span class="font-bold text-emerald-300 font-mono" id="kpi-comm-rate">₹20</span>
+        </div>
+      </div>
+
+      <div class="glass-card rounded-2xl p-5 border border-rose-500/20 relative overflow-hidden">
+        <div class="text-xs font-semibold uppercase tracking-wider text-rose-400 mb-1">Total Monthly OpEx</div>
+        <div class="text-3xl font-extrabold text-white font-mono" id="kpi-total-opex">₹0</div>
+        <div class="mt-2 text-xs text-slate-400 flex items-center justify-between">
+          <span>Fixed + Running Cost</span>
+          <span class="font-mono text-slate-300" id="kpi-cost-per-booking">₹0.00 / bk</span>
+        </div>
+      </div>
+
+      <div class="glass-card rounded-2xl p-5 border border-teal-500/20 relative overflow-hidden">
+        <div class="text-xs font-semibold uppercase tracking-wider text-teal-400 mb-1">Net Monthly Profit</div>
+        <div class="text-3xl font-extrabold text-emerald-400 font-mono" id="kpi-net-profit">₹0</div>
+        <div class="mt-2 text-xs text-slate-400 flex items-center justify-between">
+          <span>Net Contribution Margin:</span>
+          <span class="font-bold text-emerald-300 font-mono" id="kpi-margin-pct">0%</span>
+        </div>
+      </div>
+
+      <div class="glass-card rounded-2xl p-5 border border-indigo-500/20 relative overflow-hidden">
+        <div class="text-xs font-semibold uppercase tracking-wider text-indigo-400 mb-1">Breakeven Threshold</div>
+        <div class="text-3xl font-extrabold text-indigo-300 font-mono" id="kpi-breakeven-bookings">0</div>
+        <div class="mt-2 text-xs text-slate-400 flex items-center justify-between">
+          <span>Bookings needed / month</span>
+          <span class="font-mono text-indigo-200" id="kpi-breakeven-venues">0 Venues</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Dynamic Controls & Interactive Breakdown -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+
+      <!-- LEFT: Dynamic Configuration Controls (5 Cols) -->
+      <section class="lg:col-span-5 space-y-6">
+
+        <!-- 1. Scale Drivers Card -->
+        <div class="glass-card rounded-2xl p-6 space-y-5">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <h2 class="font-bold text-base text-white flex items-center gap-2">
+              <span class="text-emerald-400">🏟️</span> Scale & Volume Drivers
+            </h2>
+            <span class="text-xs bg-slate-800 text-slate-300 px-2 py-0.5 rounded font-mono" id="badge-total-bookings">0 Bookings/mo</span>
+          </div>
+
+          <!-- Total Active Venues -->
+          <div class="space-y-2">
+            <div class="flex justify-between items-center text-sm">
+              <label class="font-medium text-slate-300">Active Turf Venues</label>
+              <div class="flex items-center gap-2">
+                <input type="number" id="num-venues-input" min="1" max="5000" value="10" oninput="syncVenueInput(this.value)" class="w-20 px-2 py-1 text-right text-sm font-mono bg-slate-900 border border-slate-700 rounded-lg text-emerald-400 focus:outline-none focus:border-emerald-500 font-bold">
+                <span class="text-xs text-slate-500">turfs</span>
+              </div>
+            </div>
+            <input type="range" id="num-venues-slider" min="1" max="1000" step="1" value="10" oninput="syncVenueSlider(this.value)" class="w-full h-2 bg-slate-800 rounded-lg cursor-pointer">
+            <div class="flex justify-between text-[11px] text-slate-500 font-mono">
+              <span>1</span>
+              <span>100</span>
+              <span>500</span>
+              <span>1,000+</span>
+            </div>
+          </div>
+
+          <!-- Daily Bookings per Venue -->
+          <div class="space-y-2">
+            <div class="flex justify-between items-center text-sm">
+              <label class="font-medium text-slate-300">Daily Bookings per Venue</label>
+              <span class="font-mono font-bold text-emerald-400 text-sm" id="val-daily-bookings">8 / day</span>
+            </div>
+            <input type="range" id="daily-bookings-slider" min="1" max="30" step="1" value="8" oninput="updateAll()" class="w-full h-2 bg-slate-800 rounded-lg cursor-pointer">
+            <div class="flex justify-between text-[11px] text-slate-500 font-mono">
+              <span>1 (Sluggish)</span>
+              <span>8 (Normal)</span>
+              <span>15 (Busy)</span>
+              <span>30 (Max Cap)</span>
+            </div>
+          </div>
+
+          <!-- Average Duration per Booking -->
+          <div class="space-y-2">
+            <div class="flex justify-between items-center text-sm">
+              <label class="font-medium text-slate-300">Avg Duration per Booking</label>
+              <span class="font-mono font-bold text-emerald-400 text-sm" id="val-avg-duration">1.5 hrs</span>
+            </div>
+            <input type="range" id="avg-duration-slider" min="1.0" max="4.0" step="0.5" value="1.5" oninput="updateAll()" class="w-full h-2 bg-slate-800 rounded-lg cursor-pointer">
+          </div>
+
+          <!-- Platform Take-Rate per Hour -->
+          <div class="space-y-2">
+            <div class="flex justify-between items-center text-sm">
+              <label class="font-medium text-slate-300">PitchBox Commission / Hour</label>
+              <span class="font-mono font-bold text-emerald-400 text-sm" id="val-commission">₹20 / hr</span>
+            </div>
+            <input type="range" id="commission-slider" min="5" max="50" step="1" value="20" oninput="updateAll()" class="w-full h-2 bg-slate-800 rounded-lg cursor-pointer">
+            <div class="flex justify-between text-[11px] text-slate-500 font-mono">
+              <span>₹5</span>
+              <span>₹20 (Standard)</span>
+              <span>₹35</span>
+              <span>₹50</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. AI & Interaction Traffic Distribution -->
+        <div class="glass-card rounded-2xl p-6 space-y-5">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <h2 class="font-bold text-base text-white flex items-center gap-2">
+              <span class="text-indigo-400">🤖</span> WhatsApp & AI Inference Mix
+            </h2>
+            <span class="text-xs text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 px-2 py-0.5 rounded font-mono">Gemini 1.5 Flash</span>
+          </div>
+
+          <!-- Deterministic Button Percentage -->
+          <div class="space-y-2">
+            <div class="flex justify-between items-center text-sm">
+              <label class="font-medium text-slate-300">Deterministic Button/UI Ratio (0 Tokens)</label>
+              <span class="font-mono font-bold text-emerald-400 text-sm" id="val-btn-ratio">80%</span>
+            </div>
+            <input type="range" id="btn-ratio-slider" min="50" max="95" step="1" value="80" oninput="updateAll()" class="w-full h-2 bg-slate-800 rounded-lg cursor-pointer">
+            <p class="text-[11px] text-slate-400">Jev Triage routes structured list clicks & dynamic buttons directly to PIL image grid without triggering LLM calls.</p>
+          </div>
+
+          <!-- Voice Note vs Text Split of remaining -->
+          <div class="space-y-2">
+            <div class="flex justify-between items-center text-sm">
+              <label class="font-medium text-slate-300">Voice Note (Opus Audio) Share of AI</label>
+              <span class="font-mono font-bold text-amber-400 text-sm" id="val-voice-ratio">25%</span>
+            </div>
+            <input type="range" id="voice-ratio-slider" min="5" max="60" step="5" value="25" oninput="updateAll()" class="w-full h-2 bg-slate-800 rounded-lg cursor-pointer">
+            <p class="text-[11px] text-slate-400">Native audio in-memory streaming directly to Gemini Flash without external speech-to-text API latency.</p>
+          </div>
+        </div>
+
+        <!-- 3. Infrastructure & Sizing Overrides -->
+        <div class="glass-card rounded-2xl p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <h2 class="font-bold text-base text-white flex items-center gap-2">
+              <span class="text-amber-400">⚙️</span> Infrastructure Unit Costs
+            </h2>
+            <span class="text-xs text-slate-400 font-mono">Tunable Parameters</span>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3 text-xs">
+            <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
+              <div class="text-slate-400">Meta WA Fee / Conv</div>
+              <div class="font-mono font-bold text-slate-100 text-sm mt-1">₹0.125</div>
+              <div class="text-[10px] text-slate-500 mt-0.5">First 1k/mo free</div>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
+              <div class="text-slate-400">Flash In Token / 1M</div>
+              <div class="font-mono font-bold text-slate-100 text-sm mt-1">$0.075 <span class="text-slate-500 font-normal">(~₹6.25)</span></div>
+              <div class="text-[10px] text-slate-500 mt-0.5">Audio/Text combined</div>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
+              <div class="text-slate-400">Flash Out Token / 1M</div>
+              <div class="font-mono font-bold text-slate-100 text-sm mt-1">$0.300 <span class="text-slate-500 font-normal">(~₹25.00)</span></div>
+              <div class="text-[10px] text-slate-500 mt-0.5">Structured JSON format</div>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
+              <div class="text-slate-400">Absorbed PG MDR</div>
+              <div class="font-mono font-bold text-slate-100 text-sm mt-1">₹2.36 / trans</div>
+              <div class="text-[10px] text-slate-500 mt-0.5">UPI micro-advance token</div>
+            </div>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- RIGHT: Interactive Cost Decomposition & Upscaling Engine (7 Cols) -->
+      <section class="lg:col-span-7 space-y-6">
+
+        <!-- Breakdown Visual Bar Chart -->
+        <div class="glass-card rounded-2xl p-6 space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="font-bold text-base text-white">Monthly Expense Composition</h3>
+            <span class="text-xs text-slate-400 font-mono" id="pct-fixed-vs-running">Fixed: 0% | Running: 0%</span>
+          </div>
+
+          <!-- Proportional Bar -->
+          <div class="h-6 w-full rounded-xl overflow-hidden flex bg-slate-800 border border-slate-700/50">
+            <div id="bar-vps" class="bg-indigo-500 transition-all duration-300" style="width: 25%" title="VPS Hosting"></div>
+            <div id="bar-wa" class="bg-emerald-500 transition-all duration-300" style="width: 35%" title="Meta WhatsApp"></div>
+            <div id="bar-ai" class="bg-amber-500 transition-all duration-300" style="width: 10%" title="Gemini AI"></div>
+            <div id="bar-storage" class="bg-teal-500 transition-all duration-300" style="width: 15%" title="R2 Storage & Sentry"></div>
+            <div id="bar-mdr" class="bg-rose-500 transition-all duration-300" style="width: 15%" title="PG Transaction Fee"></div>
+          </div>
+
+          <!-- Legend -->
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-300">
+            <div class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-indigo-500"></span> VPS Hosting</div>
+            <div class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-emerald-500"></span> Meta WhatsApp API</div>
+            <div class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-amber-500"></span> Gemini 1.5 Flash AI</div>
+            <div class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-teal-500"></span> Backups & Observability</div>
+            <div class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-rose-500"></span> Absorbed PG MDR</div>
+          </div>
+        </div>
+
+        <!-- Detailed Cost Tables: Fixed vs Running -->
+        <div class="glass-card rounded-2xl p-6 space-y-6">
+          <h3 class="font-bold text-base text-white border-b border-slate-800 pb-3 flex items-center justify-between">
+            <span>Detailed Cost Breakdown</span>
+            <span class="text-xs text-emerald-400 font-mono font-normal">Calculated in Real-Time</span>
+          </h3>
+
+          <!-- Sub-Section 1: Fixed Base Costs -->
+          <div class="space-y-3">
+            <div class="flex items-center justify-between">
+              <h4 class="text-xs font-bold uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
+                <span>🏢</span> Fixed Monthly Base Costs (Independent of Hourly Bookings)
+              </h4>
+              <span class="font-mono text-xs font-bold text-indigo-300" id="subtotal-fixed">₹0 / mo</span>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-xs">
+                <thead>
+                  <tr class="text-slate-400 border-b border-slate-800">
+                    <th class="py-2">Line Item</th>
+                    <th class="py-2">Tier / Provisioning Sizing</th>
+                    <th class="py-2 text-right">Cost (₹/mo)</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-800/60 font-mono">
+                  <tr>
+                    <td class="py-2.5 text-slate-200 font-sans font-medium">VPS / Cloud Compute</td>
+                    <td class="py-2.5 text-slate-400" id="calc-vps-spec">1 vCPU, 2GB RAM (Hetzner / Lightsail)</td>
+                    <td class="py-2.5 text-right text-slate-100" id="calc-vps-cost">₹450</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 text-slate-200 font-sans font-medium">Domain, SSL & Cloudflare DNS</td>
+                    <td class="py-2.5 text-slate-400">Custom Domain + Edge Cache + SSL termination</td>
+                    <td class="py-2.5 text-right text-slate-100" id="calc-domain-cost">₹100</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 text-slate-200 font-sans font-medium">Offsite Disaster Recovery (Cloudflare R2)</td>
+                    <td class="py-2.5 text-slate-400" id="calc-r2-spec">14-Day Rolling WAL + Gzip pg_dump</td>
+                    <td class="py-2.5 text-right text-slate-100" id="calc-r2-cost">₹0</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 text-slate-200 font-sans font-medium">Sentry Error Tracking & Observability</td>
+                    <td class="py-2.5 text-slate-400" id="calc-sentry-spec">Developer Tier (Included)</td>
+                    <td class="py-2.5 text-right text-slate-100" id="calc-sentry-cost">₹0</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Sub-Section 2: Running / Variable Costs -->
+          <div class="space-y-3 pt-2">
+            <div class="flex items-center justify-between">
+              <h4 class="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                <span>🔄</span> Running / Variable Operational Costs (Volume Dependent)
+              </h4>
+              <span class="font-mono text-xs font-bold text-emerald-300" id="subtotal-running">₹0 / mo</span>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-xs">
+                <thead>
+                  <tr class="text-slate-400 border-b border-slate-800">
+                    <th class="py-2">Line Item</th>
+                    <th class="py-2">Volume & Formula</th>
+                    <th class="py-2 text-right">Cost (₹/mo)</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-800/60 font-mono">
+                  <tr>
+                    <td class="py-2.5 text-slate-200 font-sans font-medium">Meta WhatsApp Cloud API</td>
+                    <td class="py-2.5 text-slate-400" id="calc-wa-formula">0 billable convs × ₹0.125</td>
+                    <td class="py-2.5 text-right text-slate-100" id="calc-wa-cost">₹0</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 text-slate-200 font-sans font-medium">Google Gemini 1.5 Flash AI</td>
+                    <td class="py-2.5 text-slate-400" id="calc-ai-formula">0 LLM turns (text + voice note)</td>
+                    <td class="py-2.5 text-right text-slate-100" id="calc-ai-cost">₹0</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 text-slate-200 font-sans font-medium">Payment Gateway Fee (Absorbed)</td>
+                    <td class="py-2.5 text-slate-400" id="calc-pg-formula">0 advance deposits × ₹2.36</td>
+                    <td class="py-2.5 text-right text-slate-100" id="calc-pg-cost">₹0</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 text-slate-200 font-sans font-medium">PIL Schedule Rendering & WebSockets</td>
+                    <td class="py-2.5 text-slate-400">Zero Cloud GPUs • In-memory CPU execution</td>
+                    <td class="py-2.5 text-right text-slate-400">₹0 <span class="text-[10px] text-slate-500 font-sans">(Included in VPS)</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Upscaling Trajectory Matrix (From Pilot to National) -->
+        <div class="glass-card rounded-2xl p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div>
+              <h3 class="font-bold text-base text-white">Upscaling Horizon & Milestone Benchmarks</h3>
+              <p class="text-xs text-slate-400">How PitchBox economics evolve as you scale across India</p>
+            </div>
+            <span class="text-xs px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 font-mono">Autonomous Scale</span>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs font-mono">
+              <thead>
+                <tr class="text-slate-400 border-b border-slate-800 font-sans">
+                  <th class="py-2 font-semibold">Milestone Stage</th>
+                  <th class="py-2 font-semibold">Turfs</th>
+                  <th class="py-2 font-semibold">Bookings/Mo</th>
+                  <th class="py-2 font-semibold">OpEx</th>
+                  <th class="py-2 font-semibold">Revenue</th>
+                  <th class="py-2 font-semibold text-right">Net Margin</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-800/60">
+                <tr id="row-tier-pilot" class="hover:bg-slate-900/50 transition">
+                  <td class="py-2.5 text-slate-200 font-sans font-medium">Stage 1: Pilot Launch</td>
+                  <td class="py-2.5 text-emerald-400">3 Venues</td>
+                  <td class="py-2.5 text-slate-300">720</td>
+                  <td class="py-2.5 text-slate-400">₹720</td>
+                  <td class="py-2.5 text-slate-200">₹21,600</td>
+                  <td class="py-2.5 text-right text-emerald-400 font-bold">96.7%</td>
+                </tr>
+                <tr id="row-tier-growth" class="hover:bg-slate-900/50 transition">
+                  <td class="py-2.5 text-slate-200 font-sans font-medium">Stage 2: City Cluster</td>
+                  <td class="py-2.5 text-emerald-400">25 Venues</td>
+                  <td class="py-2.5 text-slate-300">6,000</td>
+                  <td class="py-2.5 text-slate-400">₹2,480</td>
+                  <td class="py-2.5 text-slate-200">₹180,000</td>
+                  <td class="py-2.5 text-right text-emerald-400 font-bold">98.6%</td>
+                </tr>
+                <tr id="row-tier-regional" class="hover:bg-slate-900/50 transition">
+                  <td class="py-2.5 text-slate-200 font-sans font-medium">Stage 3: Regional Hub</td>
+                  <td class="py-2.5 text-emerald-400">100 Venues</td>
+                  <td class="py-2.5 text-slate-300">24,000</td>
+                  <td class="py-2.5 text-slate-400">₹8,920</td>
+                  <td class="py-2.5 text-slate-200">₹720,000</td>
+                  <td class="py-2.5 text-right text-emerald-400 font-bold">98.8%</td>
+                </tr>
+                <tr id="row-tier-national" class="hover:bg-slate-900/50 transition">
+                  <td class="py-2.5 text-slate-200 font-sans font-medium">Stage 4: National Scale</td>
+                  <td class="py-2.5 text-emerald-400">650 Venues</td>
+                  <td class="py-2.5 text-slate-300">156,000</td>
+                  <td class="py-2.5 text-slate-400">₹36,450</td>
+                  <td class="py-2.5 text-slate-200">₹4,680,000</td>
+                  <td class="py-2.5 text-right text-emerald-400 font-bold">99.2%</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="p-4 rounded-xl bg-slate-900/80 border border-slate-800 text-xs text-slate-400 space-y-1.5 font-sans">
+            <div class="font-bold text-slate-200 flex items-center gap-1.5">
+              <span>💡</span> Key Upscaling Invariant:
+            </div>
+            <p>Because <strong class="text-emerald-300">80% of booking interactions bypass generative LLMs</strong> via deterministic WhatsApp buttons, and schedule grids are rendered in <strong class="text-emerald-300">&lt;30ms CPU time</strong> using Python Pillow, viral traffic spikes do not trigger horizontal auto-scaling cloud cost shocks.</p>
+          </div>
+        </div>
+
+      </section>
+    </div>
+
+    <!-- Export & Print Action Footer -->
+    <footer class="pt-6 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
+      <div>
+        <p>PitchBox Dynamic Operational & Financial Modeling Specification • Auto-Calculated for Local & Cloud VPS</p>
+      </div>
+      <div class="flex items-center gap-3">
+        <button onclick="window.print()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold border border-slate-700 transition flex items-center gap-2">
+          <span>🖨️</span> Print / Export PDF
+        </button>
+        <button onclick="exportJSON()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition flex items-center gap-2 shadow-sm">
+          <span>💾</span> Download JSON Spec
+        </button>
+      </div>
+    </footer>
+
+  </main>
+
+  <script>
+    // State Variables
+    let venues = 10;
+    let dailyBookingsPerVenue = 8;
+    let avgDurationHours = 1.5;
+    let commissionPerHour = 20;
+    let deterministicButtonRatio = 80; // %
+    let voiceNoteRatio = 25; // % of AI turns
+
+    function formatINR(val) {
+      val = Math.round(val);
+      return '₹' + val.toLocaleString('en-IN');
+    }
+
+    function syncVenueSlider(val) {
+      venues = parseInt(val) || 1;
+      document.getElementById('num-venues-input').value = venues;
+      updateAll();
+    }
+
+    function syncVenueInput(val) {
+      venues = parseInt(val) || 1;
+      document.getElementById('num-venues-slider').value = Math.min(venues, 1000);
+      updateAll();
+    }
+
+    function applyPreset(v, d, c) {
+      venues = v;
+      dailyBookingsPerVenue = d;
+      commissionPerHour = c;
+      document.getElementById('num-venues-slider').value = Math.min(v, 1000);
+      document.getElementById('num-venues-input').value = v;
+      document.getElementById('daily-bookings-slider').value = d;
+      document.getElementById('commission-slider').value = c;
+      updateAll();
+    }
+
+    function resetDefaults() {
+      applyPreset(10, 8, 20);
+      document.getElementById('avg-duration-slider').value = 1.5;
+      document.getElementById('btn-ratio-slider').value = 80;
+      document.getElementById('voice-ratio-slider').value = 25;
+      updateAll();
+    }
+
+    function updateAll() {
+      // Read slider values
+      venues = parseInt(document.getElementById('num-venues-input').value) || 1;
+      dailyBookingsPerVenue = parseInt(document.getElementById('daily-bookings-slider').value) || 1;
+      avgDurationHours = parseFloat(document.getElementById('avg-duration-slider').value) || 1.5;
+      commissionPerHour = parseInt(document.getElementById('commission-slider').value) || 20;
+      deterministicButtonRatio = parseInt(document.getElementById('btn-ratio-slider').value) || 80;
+      voiceNoteRatio = parseInt(document.getElementById('voice-ratio-slider').value) || 25;
+
+      // Update text labels
+      document.getElementById('val-daily-bookings').textContent = dailyBookingsPerVenue + ' / day';
+      document.getElementById('val-avg-duration').textContent = avgDurationHours.toFixed(1) + ' hrs';
+      document.getElementById('val-commission').textContent = '₹' + commissionPerHour + ' / hr';
+      document.getElementById('val-btn-ratio').textContent = deterministicButtonRatio + '%';
+      document.getElementById('val-voice-ratio').textContent = voiceNoteRatio + '%';
+      document.getElementById('kpi-comm-rate').textContent = '₹' + commissionPerHour;
+
+      // 1. Scale Volume Calculations
+      const monthlyBookings = venues * dailyBookingsPerVenue * 30;
+      const monthlyHours = monthlyBookings * avgDurationHours;
+      document.getElementById('badge-total-bookings').textContent = monthlyBookings.toLocaleString('en-IN') + ' Bookings/mo';
+
+      // 2. Fixed Infrastructure Sizing (Adaptive based on venues & concurrency)
+      let vpsCost = 450;
+      let vpsSpec = "1 vCPU, 2GB RAM (Hetzner / Lightsail)";
+      let r2Cost = 0;
+      let r2Spec = "Cloudflare R2 (10GB Free Tier)";
+      let sentryCost = 0;
+      let sentrySpec = "Developer Tier (Included)";
+      let domainCost = 100;
+
+      if (venues <= 3) {
+        vpsCost = 450;
+        vpsSpec = "1 vCPU, 2GB RAM (Hetzner CX22)";
+      } else if (venues <= 25) {
+        vpsCost = 850;
+        vpsSpec = "2 vCPU, 4GB RAM (Hetzner CX32)";
+        r2Cost = 35;
+        r2Spec = "Daily R2 Backups + WAL (~25GB)";
+      } else if (venues <= 100) {
+        vpsCost = 2400;
+        vpsSpec = "4 vCPU, 8GB RAM + Dedicated PostgreSQL";
+        r2Cost = 120;
+        r2Spec = "R2 Encrypted Cluster Archive (~80GB)";
+        sentryCost = 800;
+        sentrySpec = "Team Observability Tier";
+      } else if (venues <= 300) {
+        vpsCost = 6500;
+        vpsSpec = "8 vCPU, 16GB RAM Cluster + PgBouncer";
+        r2Cost = 350;
+        r2Spec = "High-Retention Cloud Storage (~250GB)";
+        sentryCost = 1800;
+        sentrySpec = "Business Monitoring Tier";
+        domainCost = 250;
+      } else {
+        vpsCost = 16500;
+        vpsSpec = "Multi-AZ Load Balanced Cluster + Read Replicas";
+        r2Cost = 850;
+        r2Spec = "Geo-Redundant Object Storage";
+        sentryCost = 3200;
+        sentrySpec = "Enterprise Observability";
+        domainCost = 500;
+      }
+
+      const totalFixedCost = vpsCost + domainCost + r2Cost + sentryCost;
+
+      // 3. Running / Variable Cost Calculations
+      // A) Meta WhatsApp Cloud API
+      // 1 free conversation per booking session average. Free tier has 1000 service convos.
+      const billableWAConversations = Math.max(0, monthlyBookings - 1000);
+      const waRateINR = 0.125; // User-initiated Service Conversation rate in India
+      const waCost = billableWAConversations * waRateINR;
+
+      // B) Gemini 1.5 Flash AI Tokens
+      // Non-deterministic share:
+      const aiTrafficRatio = (100 - deterministicButtonRatio) / 100.0;
+      const aiBookings = monthlyBookings * aiTrafficRatio;
+      const voiceShare = voiceNoteRatio / 100.0;
+      const textShare = 1.0 - voiceShare;
+
+      // Rates (USD to INR @ 83.5)
+      // Flash Input: $0.075 / 1M = 0.000075 USD / 1k = ₹0.00626 / 1k tokens
+      // Flash Output: $0.300 / 1M = 0.000300 USD / 1k = ₹0.02505 / 1k tokens
+      const textCostPerTurn = (450/1000 * 0.00626) + (60/1000 * 0.02505); // ~₹0.0043
+      const voiceCostPerTurn = (650/1000 * 0.00626) + (80/1000 * 0.02505); // ~₹0.0060
+
+      const turnsPerAIBooking = 2.2;
+      const avgAICostPerBooking = (textShare * textCostPerTurn + voiceShare * voiceCostPerTurn) * turnsPerAIBooking;
+      const totalAICost = aiBookings * avgAICostPerBooking;
+
+      // C) Payment Gateway MDR / Transaction Cost (₹2.36 absorbed per booking on advance)
+      const pgMDRRate = 2.36;
+      const pgCost = monthlyBookings * pgMDRRate;
+
+      const totalRunningCost = waCost + totalAICost + pgCost;
+      const totalMonthlyOpEx = totalFixedCost + totalRunningCost;
+
+      // 4. Revenue & Margin
+      const grossRevenue = monthlyHours * commissionPerHour;
+      const netProfit = grossRevenue - totalMonthlyOpEx;
+      const marginPct = grossRevenue > 0 ? ((netProfit / grossRevenue) * 100) : 0;
+      const costPerBooking = monthlyBookings > 0 ? (totalMonthlyOpEx / monthlyBookings) : 0;
+
+      // 5. Breakeven
+      // Fixed cost / (Revenue per booking - Running cost per booking)
+      const revenuePerBooking = avgDurationHours * commissionPerHour;
+      const runningCostPerBooking = monthlyBookings > 0 ? (totalRunningCost / monthlyBookings) : 2.5;
+      const contributionPerBooking = Math.max(1, revenuePerBooking - runningCostPerBooking);
+      const breakevenBookings = Math.ceil(totalFixedCost / contributionPerBooking);
+      const breakevenVenues = Math.max(1, Math.ceil(breakevenBookings / (dailyBookingsPerVenue * 30)));
+
+      // 6. Update DOM Elements
+      document.getElementById('kpi-revenue').textContent = formatINR(grossRevenue);
+      document.getElementById('kpi-total-opex').textContent = formatINR(totalMonthlyOpEx);
+      document.getElementById('kpi-net-profit').textContent = formatINR(netProfit);
+      document.getElementById('kpi-margin-pct').textContent = marginPct.toFixed(1) + '%';
+      document.getElementById('kpi-cost-per-booking').textContent = '₹' + costPerBooking.toFixed(2) + ' / booking';
+      document.getElementById('kpi-breakeven-bookings').textContent = breakevenBookings.toLocaleString('en-IN');
+      document.getElementById('kpi-breakeven-venues').textContent = breakevenVenues + ' Venue' + (breakevenVenues > 1 ? 's' : '');
+
+      // Fixed breakdown
+      document.getElementById('subtotal-fixed').textContent = formatINR(totalFixedCost) + ' / mo';
+      document.getElementById('calc-vps-spec').textContent = vpsSpec;
+      document.getElementById('calc-vps-cost').textContent = formatINR(vpsCost);
+      document.getElementById('calc-domain-cost').textContent = formatINR(domainCost);
+      document.getElementById('calc-r2-spec').textContent = r2Spec;
+      document.getElementById('calc-r2-cost').textContent = formatINR(r2Cost);
+      document.getElementById('calc-sentry-spec').textContent = sentrySpec;
+      document.getElementById('calc-sentry-cost').textContent = formatINR(sentryCost);
+
+      // Running breakdown
+      document.getElementById('subtotal-running').textContent = formatINR(totalRunningCost) + ' / mo';
+      document.getElementById('calc-wa-formula').textContent = billableWAConversations.toLocaleString('en-IN') + ' convs × ₹0.125 (1k free)';
+      document.getElementById('calc-wa-cost').textContent = formatINR(waCost);
+      document.getElementById('calc-ai-formula').textContent = Math.round(aiBookings).toLocaleString('en-IN') + ' sessions (~₹' + avgAICostPerBooking.toFixed(4) + '/ea)';
+      document.getElementById('calc-ai-cost').textContent = formatINR(totalAICost);
+      document.getElementById('calc-pg-formula').textContent = monthlyBookings.toLocaleString('en-IN') + ' txns × ₹2.36 (absorbed)';
+      document.getElementById('calc-pg-cost').textContent = formatINR(pgCost);
+
+      // Bar Chart Breakdown
+      const pctFixed = ((totalFixedCost / totalMonthlyOpEx) * 100).toFixed(0);
+      const pctRunning = ((totalRunningCost / totalMonthlyOpEx) * 100).toFixed(0);
+      document.getElementById('pct-fixed-vs-running').textContent = `Fixed: ${pctFixed}% | Running: ${pctRunning}%`;
+
+      document.getElementById('bar-vps').style.width = ((vpsCost / totalMonthlyOpEx) * 100) + '%';
+      document.getElementById('bar-wa').style.width = ((waCost / totalMonthlyOpEx) * 100) + '%';
+      document.getElementById('bar-ai').style.width = ((totalAICost / totalMonthlyOpEx) * 100) + '%';
+      document.getElementById('bar-storage').style.width = (((r2Cost + sentryCost + domainCost) / totalMonthlyOpEx) * 100) + '%';
+      document.getElementById('bar-mdr').style.width = ((pgCost / totalMonthlyOpEx) * 100) + '%';
+    }
+
+    function exportJSON() {
+      const data = {
+        model: "PitchBox Dynamic Cost & Scaling Model",
+        generatedAt: new Date().toISOString(),
+        inputs: {
+          activeVenues: venues,
+          dailyBookingsPerVenue: dailyBookingsPerVenue,
+          avgDurationHours: avgDurationHours,
+          commissionPerHourINR: commissionPerHour,
+          deterministicButtonRatioPct: deterministicButtonRatio,
+          voiceNoteRatioPct: voiceNoteRatio
+        },
+        financials: {
+          monthlyBookings: venues * dailyBookingsPerVenue * 30,
+          grossRevenueINR: document.getElementById('kpi-revenue').textContent,
+          totalMonthlyOpExINR: document.getElementById('kpi-total-opex').textContent,
+          netProfitINR: document.getElementById('kpi-net-profit').textContent,
+          profitMarginPct: document.getElementById('kpi-margin-pct').textContent,
+          costPerBookingINR: document.getElementById('kpi-cost-per-booking').textContent,
+          breakevenBookingsMonthly: document.getElementById('kpi-breakeven-bookings').textContent
+        }
+      };
+
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `pitchbox_cost_scaling_${venues}_venues.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    // Initialize on load
+    window.addEventListener('DOMContentLoaded', () => {
+      updateAll();
+    });
+  </script>
+</body>
+</html>

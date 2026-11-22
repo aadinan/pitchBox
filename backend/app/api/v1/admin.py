@@ -1803,13 +1803,26 @@ async def get_system_settings(_user = Depends(require_roles("OWNER"))):
     }
 
 
+class FacilitySettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    turf_name: str = Field(..., min_length=1, max_length=100)
+    primary_phone: str = Field(..., min_length=7, max_length=20)
+    upi_id: str = Field(..., min_length=3, max_length=100)
+    currency: Optional[str] = Field(default="INR", max_length=10)
+    auto_hold_duration_minutes: Optional[int] = Field(default=5, ge=1, le=60)
+    operating_hours: Optional[str] = Field(default="06:00 - 02:00")
+    whatsapp_bot_enabled: Optional[bool] = True
+
+
 @router.post("/settings")
-async def update_system_settings(payload: dict, _user = Depends(require_roles("OWNER"))):
+async def update_system_settings(payload: FacilitySettingsRequest, _user = Depends(require_roles("OWNER"))):
     """Updates facility system settings (OWNER only)."""
     settings_file = DATA_DIR / "facility_settings.json"
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    settings_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    return {"status": "success", "settings": payload}
+    payload_dict = payload.model_dump()
+    settings_file.write_text(json.dumps(payload_dict, indent=2), encoding="utf-8")
+    return {"status": "success", "settings": payload_dict}
 
 
 # ==========================================

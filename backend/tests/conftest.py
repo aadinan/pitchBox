@@ -1,4 +1,7 @@
 """PitchBox Test Suite Fixtures and In-Memory Database Configuration."""
+import os
+os.environ.setdefault("ENVIRONMENT", "test")
+
 import asyncio
 from datetime import datetime, timezone, timedelta
 import pytest

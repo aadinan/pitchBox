@@ -452,7 +452,7 @@ class OmniStepParser:
             prompt = (
                 f"Reference Date (Today): {ref_date.isoformat()}\n"
                 f"Current Session State: {session.model_dump_json() if session else '{}'}\n"
-                f"User Message: {text}\n\n"
+                f"<user_message>{text}</user_message>\n\n"
                 "Extract booking parameters into JSON matching OmniExtractedParams schema: "
                 "ground_id (MCGA_5S, MCGB_5S, FULL_7S, MCGC_CRICKET or null), "
                 "date (YYYY-MM-DD or null), day_part (MORNING, AFTERNOON, FLOODLIGHT or null), "

@@ -47,7 +47,8 @@ INJECTION_PATTERNS = [
 DISCOUNT_PATTERNS = [
     r"\bdiscount\b",
     r"\boffer\b",
-    r"\bfree\b",
+    r"\bfor\s+free\b",
+    r"\bfree\s+(?:slot|match|game|hour|entry|booking|mein|me)\b",
     r"\bcheap\b",
     r"kam\s*karo",
     r"\bnegotiate\b",

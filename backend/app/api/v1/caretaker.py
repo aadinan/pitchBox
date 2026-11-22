@@ -6,7 +6,7 @@ import uuid
 import random
 import logging
 from decimal import Decimal, ROUND_HALF_UP
-from typing import List, Any, Optional, Dict, Tuple
+from typing import List, Any, Optional, Dict, Tuple, Set
 from datetime import datetime, timezone, timedelta
 try:
     from zoneinfo import ZoneInfo
@@ -38,6 +38,7 @@ from backend.app.services.auth_service import (
     UserAuthProfile,
     get_optional_current_user,
     assert_ground_access,
+    assert_turf_access,
     decode_access_token,
     get_staff_by_id,
     get_staff_by_mobile,
@@ -666,6 +667,7 @@ async def _fetch_slots_payload(
     days: int,
     session: AsyncSession,
     redact_pii: bool = False,
+    allowed_ground_codes: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """Fetches upcoming slots with zero-gap full operating-hours generation,
     merging live CRM and WhatsApp booking states."""
@@ -777,6 +779,20 @@ async def _fetch_slots_payload(
             target_grounds = [g_obj]
     if not target_grounds:
         target_grounds = ground_registry.get_active_grounds()
+
+    if allowed_ground_codes is not None:
+        allowed_set = set()
+        for c in allowed_ground_codes:
+            norm = ground_registry.normalize_code(c)
+            allowed_set.add(norm)
+            if norm == "FULL_7S":
+                allowed_set.update({"MCGA", "MCGB"})
+        target_grounds = [
+            g
+            for g in target_grounds
+            if g.code.upper() in allowed_set
+            or (g.linked_ground_codes and {u.upper() for u in g.linked_ground_codes}.issubset(allowed_set))
+        ]
 
     if date:
         try:
@@ -938,8 +954,19 @@ async def get_caretaker_slots(
     current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Authenticated CRM slot schedule endpoint."""
-    if ground_id and ground_id.strip().lower() != "all":
-        assert_ground_access(current_user, ground_id)
+    user_role = current_user.role.upper().replace(" ", "_")
+    if user_role == "CARETAKER":
+        assert_turf_access(current_user, turf_id)
+        if ground_id and ground_id.strip().lower() != "all":
+            assert_ground_access(current_user, ground_id)
+            allowed_grounds = None
+        else:
+            allowed_grounds = current_user.assigned_grounds or []
+    else:
+        if ground_id and ground_id.strip().lower() != "all":
+            assert_ground_access(current_user, ground_id)
+        allowed_grounds = None
+
     return await _fetch_slots_payload(
         turf_id=turf_id,
         ground_id=ground_id,
@@ -947,6 +974,7 @@ async def get_caretaker_slots(
         days=days,
         session=session,
         redact_pii=False,
+        allowed_ground_codes=allowed_grounds,
     )
 
 
@@ -1202,15 +1230,32 @@ async def list_crm_bookings(
 ):
     """Returns detailed bookings list for the TurfBox Booking List table view."""
     ground_id_str = ground_id if isinstance(ground_id, str) else None
-    if ground_id_str and ground_id_str.strip().lower() != "all":
-        assert_ground_access(current_user, ground_id_str)
+    user_role = current_user.role.upper().replace(" ", "_")
+
+    effective_turf_id = turf_id
+    allowed_caretaker_grounds: Optional[Set[str]] = None
+    if user_role == "CARETAKER":
+        assert_turf_access(current_user, turf_id)
+        if effective_turf_id is None:
+            effective_turf_id = coerce_uuid(getattr(current_user, "turf_id", None) or DEFAULT_TURF_ID)
+        if ground_id_str and ground_id_str.strip().lower() != "all":
+            assert_ground_access(current_user, ground_id_str)
+        else:
+            allowed_caretaker_grounds = {
+                ground_registry.normalize_code(c) for c in (current_user.assigned_grounds or [])
+            }
+            if "FULL_7S" in allowed_caretaker_grounds:
+                allowed_caretaker_grounds.update({"MCGA", "MCGB"})
+    else:
+        if ground_id_str and ground_id_str.strip().lower() != "all":
+            assert_ground_access(current_user, ground_id_str)
 
     stmt = (
         select(Booking)
         .options(selectinload(Booking.slot), selectinload(Booking.pitch))
     )
-    if turf_id is not None:
-        stmt = stmt.where(Booking.turf_id == turf_id)
+    if effective_turf_id is not None:
+        stmt = stmt.where(Booking.turf_id == effective_turf_id)
     stmt = stmt.order_by(Booking.created_at.desc())
     result = await session.execute(stmt)
     bookings = list(result.scalars().all())
@@ -1244,10 +1289,16 @@ async def list_crm_bookings(
             )
 
         # Infer ground code accurately via booking.ground_id, pitch.name, or pitch_id
-        b_ground = _infer_booking_ground_code(b, turf_id=turf_id) or "MCGA"
+        b_ground = _infer_booking_ground_code(b, turf_id=effective_turf_id) or "MCGA"
 
         if target_ground and b_ground.upper() != target_ground.upper():
             continue
+
+        if allowed_caretaker_grounds is not None:
+            norm_b = ground_registry.normalize_code(b_ground)
+            b_units = {"MCGA", "MCGB"} if norm_b == "FULL_7S" else {norm_b}
+            if not b_units.issubset(allowed_caretaker_grounds):
+                continue
 
         b_date = _to_ist(start_dt).date().isoformat()
         if date and b_date != date:
@@ -1339,7 +1390,7 @@ async def list_crm_bookings(
             continue
 
         meta_turf_id = meta.get("turf_id")
-        if turf_id and meta_turf_id and coerce_uuid(meta_turf_id) != turf_id:
+        if effective_turf_id and meta_turf_id and coerce_uuid(meta_turf_id) != effective_turf_id:
             continue
 
         b_st = meta.get("start_time")
@@ -1358,6 +1409,12 @@ async def list_crm_bookings(
         b_ground = _normalize_ground_code(meta.get("ground_id", "MCGA"))
         if target_ground and b_ground.upper() != target_ground.upper():
             continue
+
+        if allowed_caretaker_grounds is not None:
+            norm_b = ground_registry.normalize_code(b_ground)
+            b_units = {"MCGA", "MCGB"} if norm_b == "FULL_7S" else {norm_b}
+            if not b_units.issubset(allowed_caretaker_grounds):
+                continue
 
         b_date = meta.get("date") or (_to_ist(b_st).date().isoformat() if b_st else "")
         if date and b_date != date:
@@ -2091,11 +2148,25 @@ async def caretaker_websocket_endpoint(
         if not staff or staff.get("status") != "Active" or role not in ALLOWED_WS_ROLES:
             await websocket.close(code=1008)
             return
+
+        assigned_grounds = None
+        if role == "CARETAKER":
+            user_turf = staff.get("turf_id")
+            if user_turf and str(turf_id).strip().lower() != str(user_turf).strip().lower():
+                logger.warning(
+                    "Caretaker %s denied access to foreign turf %s (authorized: %s)",
+                    staff_id,
+                    turf_id,
+                    user_turf,
+                )
+                await websocket.close(code=1008)
+                return
+            assigned_grounds = staff.get("assigned_grounds") or []
     except Exception:
         await websocket.close(code=1008)
         return
 
-    await ws_manager.connect(turf_id, websocket)
+    await ws_manager.connect(turf_id, websocket, assigned_grounds=assigned_grounds)
     try:
         while True:
             # Keep-alive heartbeat listener

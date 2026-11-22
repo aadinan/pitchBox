@@ -138,7 +138,7 @@ async def health(db: AsyncSession = Depends(get_db)):
                 "status": "degraded",
                 "database": "disconnected",
                 "service": "PitchBox",
-                "error": str(exc),
+                "error": "Database service unavailable",
                 "version": "1.2.0",
                 "environment": settings.ENVIRONMENT,
             },

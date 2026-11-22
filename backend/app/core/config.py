@@ -22,6 +22,26 @@ _DEFAULT_JWT_SECRETS = {
     "secret",
 }
 
+_DEFAULT_SECRET_KEYS = {
+    "",
+    "dev_insecure_secret_key_pitchbox",
+    "changeme",
+    "secret",
+}
+
+_DEFAULT_META_APP_SECRETS = {
+    "",
+    "changeme",
+    "secret",
+}
+
+_DEFAULT_META_VERIFY_TOKENS = {
+    "",
+    "pitchbox_verify_token_secure",
+    "changeme",
+    "secret",
+}
+
 _DEFAULT_PAYMENT_SECRETS = {
     "",
     "test_payment_secret_123",
@@ -35,8 +55,8 @@ class Settings(BaseSettings):
 
     # Server & Environment
     ENVIRONMENT: str = Field(
-        default="development",
-        description="Operating environment: development, test, or production",
+        default="production",
+        description="Operating environment: local, development, test, or production",
     )
     PORT: int = Field(default=8000, description="Service listening port")
     HOST: str = Field(default="0.0.0.0", description="Service bind interface")
@@ -211,9 +231,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
-        """Rejects default, weak, or empty cryptographic secrets outside development/test."""
+        """Rejects default, weak, or empty cryptographic secrets outside development/test/local."""
         env = (self.ENVIRONMENT or "").strip().lower()
-        if env not in ("development", "test"):
+        if env not in ("development", "test", "local"):
             jwt_val = (self.JWT_SECRET or "").strip()
             if jwt_val in _DEFAULT_JWT_SECRETS or len(jwt_val) < 32:
                 raise ValueError(
