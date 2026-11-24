@@ -9,12 +9,13 @@ import pytest
 from httpx import AsyncClient, ASGITransport
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 
+from backend.app.core.config import DEFAULT_TURF_ID
 from backend.app.main import app
 from backend.app.core.database import get_db
 from backend.app.models.base import Base
 from backend.app.models.turf import Turf
 from backend.app.models.pitch import Pitch
-from backend.app.api.v1.caretaker import _resolve_ground_name, coerce_uuid
+from backend.app.api.v1.caretaker import _resolve_ground_name, coerce_uuid, _BOOKING_EXT_METADATA
 
 
 @pytest.fixture
@@ -34,6 +35,7 @@ async def db_session():
 async def client(db_session: AsyncSession, tmp_path, monkeypatch):
     import backend.app.api.v1.admin as admin_module
     from backend.app.services.auth_service import create_access_token
+    _BOOKING_EXT_METADATA.clear()
 
     monkeypatch.setattr(admin_module, "DATA_DIR", tmp_path)
 
@@ -70,7 +72,7 @@ def test_ground_tab_resolution_mcga_mcgb_mcgc():
 @pytest.mark.asyncio
 async def test_create_booking_calculates_total_and_due(client: AsyncClient, db_session: AsyncSession):
     """Tests POST /api/v1/crm/bookings duration, discount, total, and due balance calculations."""
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     turf = Turf(id=turf_id, name="Test Arena", phone="919876543210")
     pitch = Pitch(
         id=coerce_uuid(f"{turf_id}-MCGA"),
@@ -118,7 +120,7 @@ async def test_create_booking_calculates_total_and_due(client: AsyncClient, db_s
 @pytest.mark.asyncio
 async def test_list_bookings_filtered_by_ground_and_search(client: AsyncClient, db_session: AsyncSession):
     """Tests GET /api/v1/crm/bookings filtering by ground_id and customer search."""
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     turf = Turf(id=turf_id, name="Test Arena", phone="919876543210")
     db_session.add(turf)
     for g_code in ("MCGA", "MCGB", "MCGC"):
@@ -184,7 +186,7 @@ async def test_list_bookings_filtered_by_ground_and_search(client: AsyncClient, 
 @pytest.mark.asyncio
 async def test_financial_snapshot_8_metrics(client: AsyncClient, db_session: AsyncSession):
     """Tests GET /api/v1/admin/financial-snapshot returns all 8 TurfBox financial KPIs."""
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     turf = Turf(id=turf_id, name="Snapshot Arena", phone="919876543210")
     db_session.add(turf)
@@ -276,7 +278,7 @@ async def test_financial_snapshot_8_metrics(client: AsyncClient, db_session: Asy
 @pytest.mark.asyncio
 async def test_pay_cancel_and_delete_booking_actions(client: AsyncClient, db_session: AsyncSession):
     """Tests POST /pay, POST /cancel, and DELETE /bookings/{id} CRM actions."""
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     turf = Turf(id=turf_id, name="Action Arena", phone="919876543210")
     pitch = Pitch(
         id=coerce_uuid(f"{turf_id}-MCGA"),

@@ -25,6 +25,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from backend.app.core.config import DEFAULT_TURF_ID
 from backend.app.core.database import get_db
 from backend.app.main import app
 from backend.app.models.base import Base
@@ -281,7 +282,7 @@ async def test_rbac_manager_and_owner_routes_protection(test_client: AsyncClient
     mgr_token = create_access_token({"sub": "usr-manager-002", "mobile": "8888888888", "role": "MANAGER"})
     ct_token = create_access_token({"sub": "usr-caretaker-003", "mobile": "7777777777", "role": "CARETAKER"})
 
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
 
     # Route 1: GET /api/v1/admin/expenses
     # Caretaker -> 403
@@ -623,4 +624,112 @@ async def test_auth_login_with_null_customer_id_defaults_cleanly(test_client: As
 
     decoded = decode_access_token(body["access_token"])
     assert decoded["customer_id"] == "cust_demo_001"
+
+
+@pytest.mark.asyncio
+async def test_cross_tenant_ledger_summary_blocked_for_demo_staff(test_client: AsyncClient):
+    """Verifies that demo staff (OWNER, MANAGER, CARETAKER) receive HTTP 403 Forbidden
+    ('Cross-tenant access denied') when attempting to access a foreign turf_id.
+    """
+    foreign_turf_id = str(uuid.uuid4())
+
+    staff_accounts = [
+        {"sub": "usr-owner-001", "mobile": "9999999999", "role": "OWNER"},
+        {"sub": "usr-manager-002", "mobile": "8888888888", "role": "MANAGER"},
+    ]
+
+    for account in staff_accounts:
+        token = create_access_token({
+            **account,
+            "customer_id": "cust_demo_001",
+            "turf_id": DEFAULT_DEMO_TURF_ID_STR,
+            "is_demo": True,
+        })
+        resp = await test_client.get(
+            f"/api/v1/admin/ledger-summary?turf_id={foreign_turf_id}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 403, f"Expected 403 for role {account['role']}, got {resp.status_code}"
+        assert "Cross-tenant access denied" in resp.json()["detail"]
+
+    ct_token = create_access_token({
+        "sub": "usr-caretaker-003",
+        "mobile": "7777777777",
+        "role": "CARETAKER",
+        "customer_id": "cust_demo_001",
+        "turf_id": DEFAULT_DEMO_TURF_ID_STR,
+        "is_demo": True,
+    })
+    resp_ct = await test_client.get(
+        f"/api/v1/crm/slots/{foreign_turf_id}",
+        headers={"Authorization": f"Bearer {ct_token}"},
+    )
+    assert resp_ct.status_code == 403
+    assert "Cross-tenant access denied" in resp_ct.json()["detail"]
+
+
+def test_cross_tenant_websocket_rejected_with_1008_for_demo_staff():
+    """Verifies that demo staff attempting to connect to /api/v1/crm/ws/{foreign_turf}
+    are disconnected with WebSocket close code 1008 (Policy Violation).
+    """
+    from starlette.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    foreign_turf_id = str(uuid.uuid4())
+    staff_accounts = [
+        {"sub": "usr-owner-001", "mobile": "9999999999", "role": "OWNER"},
+        {"sub": "usr-manager-002", "mobile": "8888888888", "role": "MANAGER"},
+        {"sub": "usr-caretaker-003", "mobile": "7777777777", "role": "CARETAKER"},
+    ]
+
+    with TestClient(app) as sync_client:
+        for account in staff_accounts:
+            token = create_access_token({
+                **account,
+                "customer_id": "cust_demo_001",
+                "turf_id": DEFAULT_DEMO_TURF_ID_STR,
+                "is_demo": True,
+            })
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                with sync_client.websocket_connect(
+                    f"/api/v1/crm/ws/{foreign_turf_id}?token={token}"
+                ) as ws:
+                    ws.receive_text()
+            assert exc_info.value.code == 1008
+
+
+@pytest.mark.asyncio
+async def test_super_admin_foreign_turf_access_succeeds(test_client: AsyncClient):
+    """Verifies that SUPER_ADMIN can successfully access any foreign turf_id on
+    GET /api/v1/admin/ledger-summary and connect via WebSocket /api/v1/crm/ws/{foreign_turf}.
+    """
+    from starlette.testclient import TestClient
+
+    foreign_turf_id = str(uuid.uuid4())
+    sa_token = create_access_token({
+        "sub": "usr-superadmin-001",
+        "mobile": "9000000000",
+        "role": "SUPER_ADMIN",
+        "customer_id": "cust_pitchbox_hq",
+        "turf_id": None,
+        "is_demo": False,
+    })
+
+    # 1. Verify HTTP GET /api/v1/admin/ledger-summary succeeds for foreign turf_id
+    resp = await test_client.get(
+        f"/api/v1/admin/ledger-summary?turf_id={foreign_turf_id}",
+        headers={"Authorization": f"Bearer {sa_token}"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert str(data.get("turf_id")) == foreign_turf_id
+
+    # 2. Verify WebSocket connection to /api/v1/crm/ws/{foreign_turf} succeeds
+    with TestClient(app) as sync_client:
+        with sync_client.websocket_connect(
+            f"/api/v1/crm/ws/{foreign_turf_id}?token={sa_token}"
+        ) as ws:
+            ws.send_text("ping")
+            assert ws.receive_text() == "pong"
+
 

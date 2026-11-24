@@ -5,6 +5,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.config import DEFAULT_TURF_ID
 from backend.app.models.turf import Turf
 from backend.app.models.pitch import Pitch
 from backend.app.models.slot import Slot
@@ -18,7 +19,7 @@ async def test_caretaker_get_slots(
 ):
     """Verifies caretaker calendar slot listing."""
     now = datetime.now(timezone.utc)
-    turf = Turf(name="Bellandur Turf", phone="+919876543220")
+    turf = Turf(id=DEFAULT_TURF_ID, customer_id="cust_demo_001", name="Bellandur Turf", phone="+919876543220")
     db_session.add(turf)
     await db_session.flush()
 
@@ -37,7 +38,7 @@ async def test_caretaker_get_slots(
     db_session.add(slot)
     await db_session.commit()
 
-    resp = await async_client.get(f"/api/v1/crm/slots/{turf.id}")
+    resp = await async_client.get(f"/api/v1/crm/slots/{turf.id}?days=2")
     assert resp.status_code == 200
     data = resp.json()
     assert len(data) >= 1
@@ -51,7 +52,7 @@ async def test_caretaker_live_ping_lock(
 ):
     """Verifies live-ping locks available slot for 5 minutes and rejects occupied slot."""
     now = datetime.now(timezone.utc)
-    turf = Turf(name="Sarjapur Sports Ground", phone="+919876543221")
+    turf = Turf(id=DEFAULT_TURF_ID, customer_id="cust_demo_001", name="Sarjapur Sports Ground", phone="+919876543221")
     db_session.add(turf)
     await db_session.flush()
 
@@ -108,7 +109,7 @@ async def test_caretaker_checkin_and_settle(
 ):
     """Verifies full match lifecycle from check-in [⚽ On Ground] to balance settlement."""
     now = datetime.now(timezone.utc)
-    turf = Turf(name="Marathahalli Pitch", phone="+919876543222")
+    turf = Turf(id=DEFAULT_TURF_ID, customer_id="cust_demo_001", name="Marathahalli Pitch", phone="+919876543222")
     db_session.add(turf)
     await db_session.flush()
 
@@ -174,7 +175,7 @@ async def test_caretaker_offline_settlement_drain(
 ):
     """Verifies reconciliation of buffered offline settlements from IndexedDB."""
     now = datetime.now(timezone.utc)
-    turf = Turf(name="Electronic City Turf", phone="+919876543223")
+    turf = Turf(id=DEFAULT_TURF_ID, customer_id="cust_demo_001", name="Electronic City Turf", phone="+919876543223")
     db_session.add(turf)
     await db_session.flush()
 

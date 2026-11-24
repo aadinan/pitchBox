@@ -32,7 +32,7 @@ from starlette.websockets import WebSocketDisconnect
 from backend.app.api.v1 import admin as admin_module
 from backend.app.api.v1 import caretaker as caretaker_module
 from backend.app.api.v1 import payments as payments_module
-from backend.app.core.config import Settings, settings
+from backend.app.core.config import Settings, settings, DEFAULT_TURF_ID, DEFAULT_TURF_ID_STR
 from backend.app.core.database import get_db
 from backend.app.core.security import (
     generate_match_pass_signature,
@@ -233,7 +233,7 @@ async def test_flash_fill_locks_slot_and_rejects_booked_slots(wave1_env):
     session_maker = wave1_env["session_maker"]
 
     async with session_maker() as session:
-        turf = Turf(name="Flash Arena", phone="+919876543210")
+        turf = Turf(id=DEFAULT_TURF_ID, customer_id="cust_demo_001", name="Flash Arena", phone="+919876543210")
         session.add(turf)
         await session.flush()
         pitch = Pitch(turf_id=turf.id, name="MCGA", sport="football", pitch_type="7s")
@@ -280,7 +280,7 @@ async def test_flash_fill_locks_slot_and_rejects_booked_slots(wave1_env):
 
 def test_websocket_auth_rejects_invalid_and_accepts_active_staff(wave1_env):
     """WS /api/v1/crm/ws/{turf_id} closes with 1008 when unauthenticated/invalid/suspended, accepts valid JWT."""
-    turf_id = str(uuid.uuid4())
+    turf_id = DEFAULT_TURF_ID_STR
     tc = TestClient(app)
 
     # Missing token -> 1008
@@ -430,7 +430,7 @@ async def test_caretaker_ground_scope_discount_and_price_override_guards(wave1_e
     client: AsyncClient = wave1_env["client"]
     ct_mcga_headers = {"Authorization": f"Bearer {wave1_env['caretaker_mcga_token']}"}
     ct_ab_headers = {"Authorization": f"Bearer {wave1_env['caretaker_ab_token']}"}
-    turf_id = str(uuid.uuid4())
+    turf_id = DEFAULT_TURF_ID_STR
     start_dt = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc)  # daytime -> day_rate
     end_dt = start_dt + timedelta(hours=1)
 
@@ -495,13 +495,17 @@ async def test_caretaker_settlement_floor_and_pending_approval_payment_entry(wav
 
     async def _seed_booking(ref: str, ground_code: str = "MCGA", balance_due: float = 1100.0):
         async with session_maker() as session:
-            turf = Turf(name="Settle Arena", phone="+919876543210")
-            session.add(turf)
-            await session.flush()
+            turf = await session.get(Turf, DEFAULT_TURF_ID)
+            if not turf:
+                turf = Turf(id=DEFAULT_TURF_ID, customer_id="cust_demo_001", name="Settle Arena", phone="+919876543210")
+                session.add(turf)
+                await session.flush()
             pitch_uuid = caretaker_module.coerce_uuid(f"{turf.id}-{ground_code}")
-            pitch = Pitch(id=pitch_uuid, turf_id=turf.id, name=ground_code, sport="football", pitch_type="7s")
-            session.add(pitch)
-            await session.flush()
+            pitch = await session.get(Pitch, pitch_uuid)
+            if not pitch:
+                pitch = Pitch(id=pitch_uuid, turf_id=turf.id, name=ground_code, sport="football", pitch_type="7s")
+                session.add(pitch)
+                await session.flush()
             st = datetime.now(timezone.utc) + timedelta(hours=1)
             slot = Slot(
                 turf_id=turf.id,
@@ -588,7 +592,7 @@ async def test_maker_checker_expenses_and_payment_approvals(wave1_env):
     client: AsyncClient = wave1_env["client"]
     mgr_headers = {"Authorization": f"Bearer {wave1_env['manager_token']}"}
     owner_headers = {"Authorization": f"Bearer {wave1_env['owner_token']}"}
-    turf_id = str(uuid.uuid4())
+    turf_id = DEFAULT_TURF_ID_STR
 
     # 1. Manager logs expense trying to spoof recorded_by and pre-approve it
     r_exp = await client.post(
@@ -667,7 +671,7 @@ async def test_cash_handover_derives_from_staff_and_approve_alias_passes_user(wa
     client: AsyncClient = wave1_env["client"]
     ct_headers = {"Authorization": f"Bearer {wave1_env['caretaker_mcga_token']}"}
     owner_headers = {"Authorization": f"Bearer {wave1_env['owner_token']}"}
-    turf_id = str(uuid.uuid4())
+    turf_id = DEFAULT_TURF_ID_STR
 
     r_create = await client.post(
         "/api/v1/admin/cash-handovers",
@@ -749,7 +753,7 @@ async def test_public_slots_redacts_pii_when_unauthenticated(wave1_env):
     """Unauthenticated GET /api/v1/slots redacts customer_name and booking_ref; authenticated sees them."""
     client: AsyncClient = wave1_env["client"]
     owner_headers = {"Authorization": f"Bearer {wave1_env['owner_token']}"}
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     start_dt = datetime(2026, 11, 26, 19, 0, tzinfo=timezone.utc)
     end_dt = start_dt + timedelta(hours=1)
 

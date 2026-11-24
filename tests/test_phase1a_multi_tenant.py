@@ -8,7 +8,7 @@ Implements the 4-Tier Test Architecture:
 """
 import inspect
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -22,10 +22,12 @@ from sqlalchemy.pool import StaticPool
 from backend.app.core.config import DEFAULT_TURF_ID
 from backend.app.core.database import get_db
 from backend.app.main import app
-from backend.app.models.base import Base
+from backend.app.models.base import Base, CheckinStatus, SlotStatus
+from backend.app.models.booking import Booking
 from backend.app.models.customer import Customer
 from backend.app.models.ledger import TurfBalance, TurfEscrowLedger
 from backend.app.models.pitch import Pitch
+from backend.app.models.slot import Slot
 from backend.app.models.turf import Turf
 from backend.app.services import auth_service
 from backend.app.services.auth_service import (
@@ -365,7 +367,9 @@ async def test_tier1_hq_patch_tenant_status(client: AsyncClient, db_session: Asy
     assert patched["subscription_status"] == "ACTIVE"
     assert patched["is_active"] is False
 
-    await db_session.expire_all()
+    res = db_session.expire_all()
+    if inspect.isawaitable(res):
+        await res
     cust = await db_session.get(Customer, cust_id)
     assert cust is not None
     assert cust.subscription_status == "ACTIVE"
@@ -739,6 +743,811 @@ async def test_tier3_suspended_tenant_rejection(client: AsyncClient):
         headers=owner_headers,
     )
     assert crm_resp.status_code in (401, 403)
+
+
+@pytest.mark.asyncio
+async def test_tier3_idor_drain_offline_settlements_cross_tenant_rejected(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """Tier 3.5 (IDOR 1): Settle offline rejects cross-tenant booking settlement attempts with 403."""
+    sa_headers = make_auth_headers(role="SUPER_ADMIN")
+
+    # Onboard Tenant A
+    resp_a = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Alpha",
+            "turf_name": "Turf Alpha",
+            "phone": "+919830000001",
+            "owner_name": "Owner Alpha",
+            "owner_mobile": "9830000001",
+        },
+        headers=sa_headers,
+    )
+    assert resp_a.status_code == 201
+    tenant_a = resp_a.json()
+    turf_a_uuid = uuid.UUID(tenant_a["turf_id"])
+
+    # Onboard Tenant B
+    resp_b = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Beta",
+            "turf_name": "Turf Beta",
+            "phone": "+919830000002",
+            "owner_name": "Owner Beta",
+            "owner_mobile": "9830000002",
+        },
+        headers=sa_headers,
+    )
+    assert resp_b.status_code == 201
+    tenant_b = resp_b.json()
+
+    # Create slot and booking under Tenant A
+    pitch_a_res = await db_session.execute(select(Pitch).where(Pitch.turf_id == turf_a_uuid))
+    pitch_a = pitch_a_res.scalars().first()
+
+    now_utc = datetime.now(timezone.utc)
+    slot_a = Slot(
+        id=uuid.uuid4(),
+        turf_id=turf_a_uuid,
+        pitch_id=pitch_a.id,
+        start_time=now_utc - timedelta(hours=2),
+        end_time=now_utc - timedelta(hours=1),
+        status=SlotStatus.BOOKED.value,
+        price=Decimal("1000.00"),
+    )
+    db_session.add(slot_a)
+    await db_session.flush()
+
+    booking_a = Booking(
+        id=uuid.uuid4(),
+        customer_id=tenant_a["customer_id"],
+        turf_id=turf_a_uuid,
+        pitch_id=pitch_a.id,
+        slot_id=slot_a.id,
+        booking_ref="PB-IDOR-A1",
+        customer_phone="+919830000011",
+        customer_name="Alpha Team",
+        total_amount=Decimal("1000.00"),
+        advance_paid=Decimal("100.00"),
+        balance_due=Decimal("900.00"),
+        checkin_status=CheckinStatus.PENDING.value,
+    )
+    db_session.add(booking_a)
+    await db_session.commit()
+
+    # Tenant B Caretaker / Owner attempts to settle Tenant A's booking
+    owner_b_headers = make_auth_headers(
+        role="OWNER",
+        customer_id=tenant_b["customer_id"],
+        turf_id=tenant_b["turf_id"],
+        is_demo=False,
+        sub=tenant_b["owner_user_id"],
+        mobile="9830000002",
+        name="Owner Beta",
+    )
+
+    batch_payload = {
+        "turf_id": tenant_b["turf_id"],
+        "settlements": [
+            {
+                "booking_id": str(booking_a.id),
+                "payment_mode": "CASH",
+                "settled_amount": 900.0,
+                "local_timestamp": now_utc.isoformat(),
+                "swipe_token": "SWIPE-ATTACK-001",
+            }
+        ],
+    }
+    settle_resp = await client.post(
+        "/api/v1/crm/settle-offline",
+        json=batch_payload,
+        headers=owner_b_headers,
+    )
+    assert settle_resp.status_code == 403
+    assert "Cross-tenant" in settle_resp.text
+
+    # Verify Tenant A booking was not modified
+    b_res = await db_session.execute(select(Booking).where(Booking.id == booking_a.id))
+    b_verify = b_res.scalar_one_or_none()
+    assert b_verify is not None
+    assert b_verify.settled_at is None
+
+
+@pytest.mark.asyncio
+async def test_tier3_idor_no_show_release_cross_tenant_rejected(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """Tier 3.6 (IDOR 2): No-show release rejects cross-tenant release attempts with 403."""
+    sa_headers = make_auth_headers(role="SUPER_ADMIN")
+
+    resp_a = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Gamma",
+            "turf_name": "Turf Gamma",
+            "phone": "+919830000003",
+            "owner_name": "Owner Gamma",
+            "owner_mobile": "9830000003",
+        },
+        headers=sa_headers,
+    )
+    assert resp_a.status_code == 201
+    tenant_a = resp_a.json()
+    turf_a_uuid = uuid.UUID(tenant_a["turf_id"])
+
+    resp_b = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Delta",
+            "turf_name": "Turf Delta",
+            "phone": "+919830000004",
+            "owner_name": "Owner Delta",
+            "owner_mobile": "9830000004",
+        },
+        headers=sa_headers,
+    )
+    assert resp_b.status_code == 201
+    tenant_b = resp_b.json()
+
+    pitch_a_res = await db_session.execute(select(Pitch).where(Pitch.turf_id == turf_a_uuid))
+    pitch_a = pitch_a_res.scalars().first()
+
+    now_utc = datetime.now(timezone.utc)
+    slot_a = Slot(
+        id=uuid.uuid4(),
+        turf_id=turf_a_uuid,
+        pitch_id=pitch_a.id,
+        start_time=now_utc + timedelta(hours=1),
+        end_time=now_utc + timedelta(hours=2),
+        status=SlotStatus.BOOKED.value,
+        price=Decimal("1000.00"),
+    )
+    db_session.add(slot_a)
+    await db_session.commit()
+
+    owner_b_headers = make_auth_headers(
+        role="OWNER",
+        customer_id=tenant_b["customer_id"],
+        turf_id=tenant_b["turf_id"],
+        is_demo=False,
+        sub=tenant_b["owner_user_id"],
+        mobile="9830000004",
+        name="Owner Delta",
+    )
+
+    # Attempt 1: Owner B tries to release Tenant A's slot by passing Tenant B's turf_id (precedence bypass attempt)
+    rel_resp1 = await client.post(
+        "/api/v1/crm/no-show-release",
+        json={
+            "slot_id": str(slot_a.id),
+            "turf_id": tenant_b["turf_id"],
+        },
+        headers=owner_b_headers,
+    )
+    assert rel_resp1.status_code == 403
+
+    # Attempt 2: Owner B tries to release Tenant A's slot by passing Tenant A's turf_id
+    rel_resp2 = await client.post(
+        "/api/v1/crm/no-show-release",
+        json={
+            "slot_id": str(slot_a.id),
+            "turf_id": tenant_a["turf_id"],
+        },
+        headers=owner_b_headers,
+    )
+    assert rel_resp2.status_code == 403
+
+    # Verify Tenant A slot status was not altered to AVAILABLE
+    s_res = await db_session.execute(select(Slot).where(Slot.id == slot_a.id))
+    s_verify = s_res.scalar_one_or_none()
+    assert s_verify is not None
+    assert s_verify.status == SlotStatus.BOOKED.value
+
+
+@pytest.mark.asyncio
+async def test_tier3_idor_live_ping_foreign_slot_rejected(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """Tier 3.7 (IDOR 3): Live availability ping rejects foreign slot IDs with 403."""
+    sa_headers = make_auth_headers(role="SUPER_ADMIN")
+
+    resp_a = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Epsilon",
+            "turf_name": "Turf Epsilon",
+            "phone": "+919830000005",
+            "owner_name": "Owner Epsilon",
+            "owner_mobile": "9830000005",
+        },
+        headers=sa_headers,
+    )
+    assert resp_a.status_code == 201
+    tenant_a = resp_a.json()
+    turf_a_uuid = uuid.UUID(tenant_a["turf_id"])
+
+    resp_b = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Zeta",
+            "turf_name": "Turf Zeta",
+            "phone": "+919830000006",
+            "owner_name": "Owner Zeta",
+            "owner_mobile": "9830000006",
+        },
+        headers=sa_headers,
+    )
+    assert resp_b.status_code == 201
+    tenant_b = resp_b.json()
+
+    pitch_a_res = await db_session.execute(select(Pitch).where(Pitch.turf_id == turf_a_uuid))
+    pitch_a = pitch_a_res.scalars().first()
+
+    now_utc = datetime.now(timezone.utc)
+    slot_a = Slot(
+        id=uuid.uuid4(),
+        turf_id=turf_a_uuid,
+        pitch_id=pitch_a.id,
+        start_time=now_utc + timedelta(hours=3),
+        end_time=now_utc + timedelta(hours=4),
+        status=SlotStatus.AVAILABLE.value,
+        price=Decimal("1000.00"),
+    )
+    db_session.add(slot_a)
+    await db_session.commit()
+
+    owner_b_headers = make_auth_headers(
+        role="OWNER",
+        customer_id=tenant_b["customer_id"],
+        turf_id=tenant_b["turf_id"],
+        is_demo=False,
+        sub=tenant_b["owner_user_id"],
+        mobile="9830000006",
+        name="Owner Zeta",
+    )
+
+    # Owner B calls live-ping on Tenant A's slot with Tenant B's turf_id
+    ping_resp = await client.post(
+        "/api/v1/crm/live-ping",
+        json={
+            "slot_id": str(slot_a.id),
+            "turf_id": tenant_b["turf_id"],
+            "mode": "CASH",
+        },
+        headers=owner_b_headers,
+    )
+    assert ping_resp.status_code == 403
+    assert "Cross-tenant" in ping_resp.text
+
+    # Verify slot was NOT locked into HELD
+    s_res = await db_session.execute(select(Slot).where(Slot.id == slot_a.id))
+    s_verify = s_res.scalar_one_or_none()
+    assert s_verify is not None
+    assert s_verify.status == SlotStatus.AVAILABLE.value
+
+
+@pytest.mark.asyncio
+async def test_tier3_idor_admin_users_foreign_turf_assignment_rejected(
+    client: AsyncClient,
+):
+    """Tier 3.8 (IDOR 4): Admin user creation rejects foreign turf_id assignment by non-SUPER_ADMIN with 403."""
+    sa_headers = make_auth_headers(role="SUPER_ADMIN")
+
+    resp_a = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Eta",
+            "turf_name": "Turf Eta",
+            "phone": "+919830000007",
+            "owner_name": "Owner Eta",
+            "owner_mobile": "9830000007",
+        },
+        headers=sa_headers,
+    )
+    assert resp_a.status_code == 201
+    tenant_a = resp_a.json()
+
+    resp_b = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Theta",
+            "turf_name": "Turf Theta",
+            "phone": "+919830000008",
+            "owner_name": "Owner Theta",
+            "owner_mobile": "9830000008",
+        },
+        headers=sa_headers,
+    )
+    assert resp_b.status_code == 201
+    tenant_b = resp_b.json()
+
+    owner_a_headers = make_auth_headers(
+        role="OWNER",
+        customer_id=tenant_a["customer_id"],
+        turf_id=tenant_a["turf_id"],
+        is_demo=False,
+        sub=tenant_a["owner_user_id"],
+        mobile="9830000007",
+        name="Owner Eta",
+    )
+
+    # Owner A attempts to assign staff to Tenant B's turf
+    bad_resp = await client.post(
+        "/api/v1/admin/users",
+        json={
+            "name": "Intruder Caretaker",
+            "mobile": "9830000099",
+            "role": "CARETAKER",
+            "turf_id": tenant_b["turf_id"],
+            "customer_id": tenant_a["customer_id"],
+            "password": "caretakerPass123",
+        },
+        headers=owner_a_headers,
+    )
+    assert bad_resp.status_code == 403
+    assert "Cross-tenant turf assignment is forbidden" in bad_resp.text
+
+    # Owner A assigns staff with their own turf_id -> 201 Created
+    good_resp = await client.post(
+        "/api/v1/admin/users",
+        json={
+            "name": "Legit Caretaker",
+            "mobile": "9830000098",
+            "role": "CARETAKER",
+            "turf_id": tenant_a["turf_id"],
+            "customer_id": tenant_a["customer_id"],
+            "password": "caretakerPass123",
+        },
+        headers=owner_a_headers,
+    )
+    assert good_resp.status_code == 201
+    assert good_resp.json()["turf_id"] == tenant_a["turf_id"]
+
+
+@pytest.mark.asyncio
+async def test_tier3_idor_public_slots_pii_redacted_for_foreign_tenant(
+    client: AsyncClient,
+):
+    """Tier 3.9 (IDOR 5): Public slots endpoint redacts customer PII when queried by foreign staff."""
+    sa_headers = make_auth_headers(role="SUPER_ADMIN")
+
+    resp_a = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Iota",
+            "turf_name": "Turf Iota",
+            "phone": "+919830000009",
+            "owner_name": "Owner Iota",
+            "owner_mobile": "9830000009",
+        },
+        headers=sa_headers,
+    )
+    assert resp_a.status_code == 201
+    tenant_a = resp_a.json()
+
+    resp_b = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Kappa",
+            "turf_name": "Turf Kappa",
+            "phone": "+919830000010",
+            "owner_name": "Owner Kappa",
+            "owner_mobile": "9830000010",
+        },
+        headers=sa_headers,
+    )
+    assert resp_b.status_code == 201
+    tenant_b = resp_b.json()
+
+    owner_a_headers = make_auth_headers(
+        role="OWNER",
+        customer_id=tenant_a["customer_id"],
+        turf_id=tenant_a["turf_id"],
+        is_demo=False,
+        sub=tenant_a["owner_user_id"],
+        mobile="9830000009",
+        name="Owner Iota",
+    )
+    owner_b_headers = make_auth_headers(
+        role="OWNER",
+        customer_id=tenant_b["customer_id"],
+        turf_id=tenant_b["turf_id"],
+        is_demo=False,
+        sub=tenant_b["owner_user_id"],
+        mobile="9830000010",
+        name="Owner Kappa",
+    )
+
+    # Owner A creates an active booking via CRM endpoint with IST-aligned hour
+    ist_tz = timezone(timedelta(hours=5, minutes=30))
+    start_dt_ist = datetime.now(ist_tz).replace(minute=0, second=0, microsecond=0) + timedelta(hours=2)
+    end_dt_ist = start_dt_ist + timedelta(hours=1)
+    start_dt = start_dt_ist.astimezone(timezone.utc)
+    end_dt = end_dt_ist.astimezone(timezone.utc)
+
+    b_resp = await client.post(
+        "/api/v1/crm/bookings",
+        json={
+            "turf_id": tenant_a["turf_id"],
+            "ground_id": "MCGA",
+            "pitch_type": "7s Football",
+            "customer_name": "High Profile VIP",
+            "customer_phone": "+919830000019",
+            "start_time": start_dt.isoformat(),
+            "end_time": end_dt.isoformat(),
+            "advance_paid": 100.0,
+            "payment_mode": "UPI_SOUNDBOX",
+        },
+        headers=owner_a_headers,
+    )
+    assert b_resp.status_code == 201
+    booking_ref = b_resp.json()["booking_ref"]
+
+    # 1. Unauthenticated query -> PII redacted
+    unauth_resp = await client.get(f"/api/v1/slots/{tenant_a['turf_id']}")
+    assert unauth_resp.status_code == 200
+    for s in unauth_resp.json():
+        assert "customer_name" not in s
+        assert "booking_ref" not in s
+
+    # 2. Foreign tenant staff query -> PII redacted
+    foreign_resp = await client.get(
+        f"/api/v1/slots/{tenant_a['turf_id']}",
+        headers=owner_b_headers,
+    )
+    assert foreign_resp.status_code == 200
+    for s in foreign_resp.json():
+        assert "customer_name" not in s
+        assert "booking_ref" not in s
+
+    # 3. Same tenant staff query -> PII visible
+    own_resp = await client.get(
+        f"/api/v1/slots/{tenant_a['turf_id']}",
+        headers=owner_a_headers,
+    )
+    assert own_resp.status_code == 200
+    vip_slots = [s for s in own_resp.json() if s.get("booking_ref") == booking_ref]
+    assert len(vip_slots) > 0
+    assert vip_slots[0]["customer_name"] == "High Profile VIP"
+
+    # 4. SUPER_ADMIN query -> PII visible
+    sa_resp = await client.get(
+        f"/api/v1/slots/{tenant_a['turf_id']}",
+        headers=sa_headers,
+    )
+    assert sa_resp.status_code == 200
+    sa_vip = [s for s in sa_resp.json() if s.get("booking_ref") == booking_ref]
+    assert len(sa_vip) > 0
+    assert sa_vip[0]["customer_name"] == "High Profile VIP"
+
+
+@pytest.mark.asyncio
+async def test_tier3_idor_hq_router_dependency_super_admin_enforced(
+    client: AsyncClient,
+):
+    """Tier 3.10 (IDOR 6): PitchBox HQ router dependencies enforce SUPER_ADMIN role defense-in-depth."""
+    from backend.app.api.v1.hq import router as hq_router
+
+    # Verify router-level dependencies definition
+    assert len(hq_router.dependencies) > 0
+
+    # Test that non-SUPER_ADMIN staff cannot access HQ endpoints
+    owner_headers = make_auth_headers(
+        role="OWNER",
+        customer_id=DEFAULT_CUSTOMER_ID,
+        turf_id=str(DEFAULT_TURF_ID),
+        is_demo=True,
+        sub="usr-owner-001",
+        mobile="9999999999",
+    )
+    caretaker_headers = make_auth_headers(
+        role="CARETAKER",
+        customer_id=DEFAULT_CUSTOMER_ID,
+        turf_id=str(DEFAULT_TURF_ID),
+        is_demo=True,
+        sub="usr-caretaker-003",
+        mobile="7777777777",
+    )
+    manager_headers = make_auth_headers(
+        role="MANAGER",
+        customer_id=DEFAULT_CUSTOMER_ID,
+        turf_id=str(DEFAULT_TURF_ID),
+        is_demo=True,
+        sub="usr-manager-002",
+        mobile="8888888888",
+    )
+
+    resp_owner = await client.get("/api/v1/hq/tenants", headers=owner_headers)
+    assert resp_owner.status_code == 403
+
+    resp_ct = await client.get("/api/v1/hq/revenue-summary", headers=caretaker_headers)
+    assert resp_ct.status_code == 403
+
+    resp_mgr = await client.get("/api/v1/hq/tenants", headers=manager_headers)
+    assert resp_mgr.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_tier3_idor_no_show_release_asymmetric_slot_booking_rejected(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """Tier 3.11 (IDOR): No-show release rejects asymmetric cross-tenant slot/booking pairs with 403."""
+    sa_headers = make_auth_headers(role="SUPER_ADMIN")
+
+    resp_a = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Asym A",
+            "turf_name": "Turf Asym A",
+            "phone": "+919830000021",
+            "owner_name": "Owner Asym A",
+            "owner_mobile": "9830000021",
+        },
+        headers=sa_headers,
+    )
+    assert resp_a.status_code == 201
+    tenant_a = resp_a.json()
+    turf_a_uuid = uuid.UUID(tenant_a["turf_id"])
+
+    resp_b = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Asym B",
+            "turf_name": "Turf Asym B",
+            "phone": "+919830000022",
+            "owner_name": "Owner Asym B",
+            "owner_mobile": "9830000022",
+        },
+        headers=sa_headers,
+    )
+    assert resp_b.status_code == 201
+    tenant_b = resp_b.json()
+    turf_b_uuid = uuid.UUID(tenant_b["turf_id"])
+
+    pitch_a_res = await db_session.execute(select(Pitch).where(Pitch.turf_id == turf_a_uuid))
+    pitch_a = pitch_a_res.scalars().first()
+
+    pitch_b_res = await db_session.execute(select(Pitch).where(Pitch.turf_id == turf_b_uuid))
+    pitch_b = pitch_b_res.scalars().first()
+
+    now_utc = datetime.now(timezone.utc)
+    slot_a = Slot(
+        id=uuid.uuid4(),
+        turf_id=turf_a_uuid,
+        pitch_id=pitch_a.id,
+        start_time=now_utc + timedelta(hours=1),
+        end_time=now_utc + timedelta(hours=2),
+        status=SlotStatus.BOOKED.value,
+        price=Decimal("1000.00"),
+    )
+    booking_a = Booking(
+        id=uuid.uuid4(),
+        customer_id=tenant_a["customer_id"],
+        booking_ref="PB-ASYM-A",
+        turf_id=turf_a_uuid,
+        pitch_id=pitch_a.id,
+        slot_id=slot_a.id,
+        customer_phone="+919830000021",
+        customer_name="Squad Asym A",
+        duration_minutes=60,
+        total_amount=Decimal("1000.00"),
+        discount=Decimal("0.00"),
+        advance_paid=Decimal("100.00"),
+        balance_due=Decimal("900.00"),
+        checkin_status=CheckinStatus.PENDING.value,
+    )
+    db_session.add_all([slot_a, booking_a])
+
+    slot_b = Slot(
+        id=uuid.uuid4(),
+        turf_id=turf_b_uuid,
+        pitch_id=pitch_b.id,
+        start_time=now_utc + timedelta(hours=1),
+        end_time=now_utc + timedelta(hours=2),
+        status=SlotStatus.BOOKED.value,
+        price=Decimal("1000.00"),
+    )
+    booking_b = Booking(
+        id=uuid.uuid4(),
+        customer_id=tenant_b["customer_id"],
+        booking_ref="PB-ASYM-B",
+        turf_id=turf_b_uuid,
+        pitch_id=pitch_b.id,
+        slot_id=slot_b.id,
+        customer_phone="+919830000022",
+        customer_name="Squad Asym B",
+        duration_minutes=60,
+        total_amount=Decimal("1000.00"),
+        discount=Decimal("0.00"),
+        advance_paid=Decimal("100.00"),
+        balance_due=Decimal("900.00"),
+        checkin_status=CheckinStatus.PENDING.value,
+    )
+    db_session.add_all([slot_b, booking_b])
+    await db_session.commit()
+
+    owner_b_headers = make_auth_headers(
+        role="OWNER",
+        customer_id=tenant_b["customer_id"],
+        turf_id=tenant_b["turf_id"],
+        is_demo=False,
+        sub=tenant_b["owner_user_id"],
+        mobile="9830000022",
+        name="Owner Asym B",
+    )
+
+    # Attack 1: Own slot_id (Tenant B) paired with foreign booking_id (Tenant A)
+    resp1 = await client.post(
+        "/api/v1/crm/no-show-release",
+        json={
+            "slot_id": str(slot_b.id),
+            "booking_id": str(booking_a.id),
+            "turf_id": tenant_b["turf_id"],
+        },
+        headers=owner_b_headers,
+    )
+    assert resp1.status_code == 403
+    assert "Cross-tenant booking access denied" in resp1.text
+
+    # Attack 2: Foreign slot_id (Tenant A) paired with own booking_id (Tenant B)
+    resp2 = await client.post(
+        "/api/v1/crm/no-show-release",
+        json={
+            "slot_id": str(slot_a.id),
+            "booking_id": str(booking_b.id),
+            "turf_id": tenant_b["turf_id"],
+        },
+        headers=owner_b_headers,
+    )
+    assert resp2.status_code == 403
+    assert ("Cross-tenant slot access denied" in resp2.text or "Cross-tenant access denied" in resp2.text)
+
+    # Verify neither foreign booking nor slot were altered
+    b_verify = (await db_session.execute(select(Booking).where(Booking.id == booking_a.id))).scalar_one()
+    assert b_verify.checkin_status == CheckinStatus.PENDING.value
+
+    s_verify = (await db_session.execute(select(Slot).where(Slot.id == slot_a.id))).scalar_one()
+    assert s_verify.status == SlotStatus.BOOKED.value
+
+
+@pytest.mark.asyncio
+async def test_tier3_idor_admin_users_formatted_super_admin_mobile_rejected(
+    client: AsyncClient,
+):
+    """Tier 3.12 (IDOR): Admin user upsert rejects formatted SUPER_ADMIN mobile variants with 403."""
+    sa_headers = make_auth_headers(role="SUPER_ADMIN")
+
+    resp_a = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Kappa",
+            "turf_name": "Turf Kappa",
+            "phone": "+919830000010",
+            "owner_name": "Owner Kappa",
+            "owner_mobile": "9830000010",
+        },
+        headers=sa_headers,
+    )
+    assert resp_a.status_code == 201
+    tenant_a = resp_a.json()
+
+    owner_a_headers = make_auth_headers(
+        role="OWNER",
+        customer_id=tenant_a["customer_id"],
+        turf_id=tenant_a["turf_id"],
+        is_demo=False,
+        sub=tenant_a["owner_user_id"],
+        mobile="9830000010",
+        name="Owner Kappa",
+    )
+
+    formatted_variants = [
+        "+91 90000-00000",
+        "+919000000000",
+        "90000 00000",
+        "+91 (900) 000-0000",
+    ]
+    for variant in formatted_variants:
+        resp = await client.post(
+            "/api/v1/admin/users",
+            json={
+                "name": "Malicious Hijacker",
+                "mobile": variant,
+                "role": "CARETAKER",
+                "turf_id": tenant_a["turf_id"],
+                "customer_id": tenant_a["customer_id"],
+                "password": "hijackPassword123",
+            },
+            headers=owner_a_headers,
+        )
+        assert resp.status_code == 403
+        assert "Cannot modify a SUPER_ADMIN account" in resp.text
+
+    sa_account = auth_service.get_staff_by_mobile("9000000000")
+    assert sa_account is not None
+    assert sa_account["role"] == "SUPER_ADMIN"
+    assert sa_account["name"] == "Super Admin (PitchBox HQ)"
+
+
+@pytest.mark.asyncio
+async def test_tier3_idor_slots_in_memory_metadata_tenant_isolation(
+    client: AsyncClient,
+):
+    """Tier 3.13 (IDOR): Slots generator isolates _BOOKING_EXT_METADATA across tenants."""
+    from backend.app.api.v1.caretaker import _BOOKING_EXT_METADATA
+
+    sa_headers = make_auth_headers(role="SUPER_ADMIN")
+
+    resp_a = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Lambda",
+            "turf_name": "Turf Lambda",
+            "phone": "+919830000011",
+            "owner_name": "Owner Lambda",
+            "owner_mobile": "9830000011",
+        },
+        headers=sa_headers,
+    )
+    assert resp_a.status_code == 201
+    tenant_a = resp_a.json()
+
+    resp_b = await client.post(
+        "/api/v1/hq/tenants",
+        json={
+            "name": "Arena Mu",
+            "turf_name": "Turf Mu",
+            "phone": "+919830000012",
+            "owner_name": "Owner Mu",
+            "owner_mobile": "9830000012",
+        },
+        headers=sa_headers,
+    )
+    assert resp_b.status_code == 201
+    tenant_b = resp_b.json()
+
+    owner_b_headers = make_auth_headers(
+        role="OWNER",
+        customer_id=tenant_b["customer_id"],
+        turf_id=tenant_b["turf_id"],
+        is_demo=False,
+        sub=tenant_b["owner_user_id"],
+        mobile="9830000012",
+        name="Owner Mu",
+    )
+
+    now_utc = datetime.now(timezone.utc)
+    target_date = (now_utc + timedelta(days=1)).strftime("%Y-%m-%d")
+    slot_start = datetime.strptime(f"{target_date} 18:00", "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+    slot_end = slot_start + timedelta(hours=1)
+
+    meta_key = f"mock-meta-{uuid.uuid4()}"
+    _BOOKING_EXT_METADATA[meta_key] = {
+        "turf_id": tenant_a["turf_id"],
+        "ground_id": "MCGA",
+        "start_time": slot_start.isoformat(),
+        "end_time": slot_end.isoformat(),
+        "status": "Booked",
+        "customer_name": "Secret Tenant A VIP",
+        "booking_ref": "REF-SECRET-A",
+        "source": "WALK_IN",
+    }
+
+    try:
+        b_slots_resp = await client.get(
+            f"/api/v1/crm/slots?turf_id={tenant_b['turf_id']}&target_date={target_date}&ground_id=MCGA",
+            headers=owner_b_headers,
+        )
+        assert b_slots_resp.status_code == 200
+        slots = b_slots_resp.json()
+
+        for s in slots:
+            assert s.get("customer_name") != "Secret Tenant A VIP"
+            assert s.get("booking_ref") != "REF-SECRET-A"
+    finally:
+        _BOOKING_EXT_METADATA.pop(meta_key, None)
 
 
 # ==========================================

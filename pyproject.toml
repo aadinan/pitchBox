@@ -40,6 +40,9 @@ pythonpath = [".", "backend"]
 asyncio_mode = "auto"
 testpaths = ["tests", "backend/tests"]
 
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]
+
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["fastapi.Depends", "fastapi.params.Depends", "fastapi.Query", "Depends", "Query"]
 

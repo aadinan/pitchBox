@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from httpx import AsyncClient, ASGITransport
 
 from backend.app.api.v1 import admin as admin_module
+from backend.app.core.config import DEFAULT_TURF_ID, DEFAULT_TURF_ID_STR
 from backend.app.core.database import get_db
 
 
@@ -56,6 +57,8 @@ def test_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_db_session: A
             name="Arjun Nair (Owner)",
             mobile="9999999999",
             role="OWNER",
+            customer_id="cust_demo_001",
+            turf_id=DEFAULT_TURF_ID_STR,
             assigned_grounds=["MCGA", "MCGB", "MCGC"],
             permissions={"viewFinance": True},
             status="Active",
@@ -68,7 +71,7 @@ def test_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_db_session: A
 
 @pytest.mark.asyncio
 async def test_log_expense_success(test_app: FastAPI, tmp_path: Path):
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     payload = {
         "turf_id": str(turf_id),
         "category": "ELECTRICITY",
@@ -101,7 +104,7 @@ async def test_log_expense_success(test_app: FastAPI, tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_get_expenses_filtered_by_category(test_app: FastAPI):
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     expenses = [
         {
             "turf_id": str(turf_id),
@@ -148,8 +151,13 @@ async def test_get_expenses_filtered_by_category(test_app: FastAPI):
 
 
 @pytest.mark.asyncio
-async def test_partner_profit_split_100pct_when_single_owner(test_app: FastAPI):
-    turf_id = uuid.uuid4()
+async def test_partner_profit_split_100pct_when_single_owner(test_app: FastAPI, tmp_path: Path):
+    turf_id = DEFAULT_TURF_ID
+    partners_file = tmp_path / f"partners_{turf_id}.json"
+    partners_file.write_text(
+        json.dumps([{"partner_name": "Primary Owner", "ownership_pct": 100.0}]),
+        encoding="utf-8",
+    )
 
     async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as client:
         # Log ₹5,000 expense in May 2025; mock DB has ₹10,000 + ₹15,000 = ₹25,000 gross revenue
@@ -182,7 +190,7 @@ async def test_partner_profit_split_100pct_when_single_owner(test_app: FastAPI):
 
 @pytest.mark.asyncio
 async def test_partner_profit_split_multipartner(test_app: FastAPI, tmp_path: Path):
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     partners_file = tmp_path / f"partners_{turf_id}.json"
     partners_file.write_text(
         json.dumps(

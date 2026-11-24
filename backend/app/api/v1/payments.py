@@ -9,8 +9,6 @@ import time
 import json
 import uuid
 import base64
-import hmac
-import hashlib
 import logging
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Literal, List, Dict, Any, Union
@@ -48,8 +46,20 @@ from backend.app.services.upi_qr import build_upi_payload, generate_upi_qr_png
 from backend.app.services.auth_service import (
     require_roles,
     assert_ground_access,
+    resolve_tenant_scope,
+    get_optional_current_user,
     UserAuthProfile,
 )
+
+
+def coerce_uuid(val: Any) -> uuid.UUID:
+    """Coerces UUID instances or strings to uuid.UUID."""
+    if isinstance(val, uuid.UUID):
+        return val
+    try:
+        return uuid.UUID(str(val))
+    except (ValueError, AttributeError):
+        return uuid.uuid5(uuid.NAMESPACE_DNS, str(val))
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +177,7 @@ class PaymentApprovalUpdateRequest(BaseModel):
 async def create_payment_order(
     payload: CreateOrderRequest,
     session: AsyncSession = Depends(get_db),
+    current_user: Optional[UserAuthProfile] = Depends(get_optional_current_user),
 ):
     """Generates dynamic UPI linear advance or full upfront payment order and places an atomic hold."""
     stmt = select(Slot).where(Slot.id == payload.slot_id).with_for_update()
@@ -175,6 +186,9 @@ async def create_payment_order(
 
     if not slot:
         raise HTTPException(status_code=404, detail="Slot not found")
+
+    if current_user is not None:
+        resolve_tenant_scope(current_user, payload.turf_id or slot.turf_id)
 
     if slot.status not in (SlotStatus.HELD.value, SlotStatus.AVAILABLE.value):
         raise HTTPException(status_code=409, detail=f"Slot is not available (current status: {slot.status})")
@@ -649,7 +663,6 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
     link_notes = data.get("link_notes") or payload.get("link_notes") or {}
     booking_id_note = link_notes.get("booking_id")
     slot_id_note = link_notes.get("slot_id")
-    ground_code = link_notes.get("ground_code", "MCGA")
     payment_type_note = str(link_notes.get("payment_type", "ADVANCE")).upper()
     is_full_payment = (payment_type_note == "FULL")
     try:
@@ -1021,21 +1034,24 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
 async def get_turf_balance(
     turf_id: uuid.UUID,
     session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Owner balance and platform revenue check."""
-    stmt = select(TurfBalance).where(TurfBalance.turf_id == turf_id)
+    effective_turf = resolve_tenant_scope(current_user, turf_id)
+    target_turf_uuid = coerce_uuid(effective_turf)
+    stmt = select(TurfBalance).where(TurfBalance.turf_id == target_turf_uuid)
     res = await session.execute(stmt)
     turf_bal = res.scalar_one_or_none()
     if not turf_bal:
         return {
-            "turf_id": str(turf_id),
+            "turf_id": str(target_turf_uuid),
             "balance": 0.0,
             "platform_revenue": 0.0,
             "platform_dues": 0.0,
             "last_settlement_timestamp": None,
         }
     return {
-        "turf_id": str(turf_id),
+        "turf_id": str(target_turf_uuid),
         "balance": float(to_money(turf_bal.balance)),
         "platform_revenue": float(to_money(getattr(turf_bal, "platform_revenue", ZERO) or ZERO)),
         "platform_dues": float(to_money(turf_bal.platform_dues)),
@@ -1146,10 +1162,17 @@ async def list_payment_records(
     ground_id: Optional[str] = Query(default=None),
     approval_status: Optional[str] = Query(default=None),
     payment_mode: Optional[str] = Query(default=None),
+    turf_id: Optional[uuid.UUID] = Query(default=None),
     session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Returns payment records for `payments.php` along with revenue cross-check metrics."""
-    all_records = await _fetch_combined_payment_records(session)
+    effective_turf = resolve_tenant_scope(current_user, turf_id)
+    raw_records = await _fetch_combined_payment_records(session)
+    all_records = [
+        r for r in raw_records
+        if str(r.get("turf_id", DEFAULT_TURF_ID)).lower() == str(effective_turf).lower()
+    ]
     records = list(all_records)
     if ground_id and ground_id != "ALL":
         records = [r for r in records if r["ground_id"] == ground_id]
@@ -1315,15 +1338,17 @@ async def get_master_daily_register(
     ground_id: Optional[str] = Query(default="ALL"),
     turf_id: Optional[uuid.UUID] = Query(default=None),
     session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Returns the Master Daily Cash Book (`daily_book.php`) with Opening, Credits, Debits, and Closing balance."""
+    effective_turf = resolve_tenant_scope(current_user, turf_id)
     target_date = register_date or datetime.now(IST).date().isoformat()
     opening_balance = to_money(Decimal("0.00"))
     all_records = await _fetch_combined_payment_records(session)
 
     credits_list: List[Dict[str, Any]] = []
     for rec in all_records:
-        if turf_id is not None and str(rec.get("turf_id", DEFAULT_TURF_ID)) != str(turf_id):
+        if str(rec.get("turf_id", DEFAULT_TURF_ID)).lower() != str(effective_turf).lower():
             continue
         if ground_id and ground_id != "ALL" and rec["ground_id"] != ground_id:
             continue
@@ -1350,7 +1375,7 @@ async def get_master_daily_register(
     seen_debit_ids = set()
 
     for out in _DAILY_REGISTER_OUTFLOWS:
-        if turf_id is not None and str(out.get("turf_id", DEFAULT_TURF_ID)) != str(turf_id):
+        if str(out.get("turf_id", DEFAULT_TURF_ID)).lower() != str(effective_turf).lower():
             continue
         if ground_id and ground_id != "ALL" and out.get("ground_id") != ground_id:
             continue
@@ -1366,13 +1391,13 @@ async def get_master_daily_register(
     # Pull APPROVED CASH expenses and APPROVED cash handovers from finance store
     try:
         from backend.app.api.v1.admin import _read_expenses, _read_handovers
-        eff_turf_id = turf_id or DEFAULT_TURF_ID
+        eff_turf_id = coerce_uuid(effective_turf)
 
         for exp in _read_expenses(eff_turf_id):
             exp_id = exp.get("expense_id") or exp.get("id")
             if exp_id in seen_debit_ids:
                 continue
-            if turf_id is not None and str(exp.get("turf_id", DEFAULT_TURF_ID)) != str(turf_id):
+            if str(exp.get("turf_id", DEFAULT_TURF_ID)).lower() != str(effective_turf).lower():
                 continue
             exp_ground = exp.get("ground_id", "MCGA")
             if ground_id and ground_id != "ALL" and exp_ground != ground_id:
@@ -1406,7 +1431,7 @@ async def get_master_daily_register(
             ho_id = ho.get("handover_id") or ho.get("id")
             if ho_id in seen_debit_ids:
                 continue
-            if turf_id is not None and str(ho.get("turf_id", DEFAULT_TURF_ID)) != str(turf_id):
+            if str(ho.get("turf_id", DEFAULT_TURF_ID)).lower() != str(effective_turf).lower():
                 continue
             ho_ground = ho.get("ground_id", "MCGA")
             if ground_id and ground_id != "ALL" and ho_ground != ground_id:

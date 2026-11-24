@@ -6,6 +6,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from backend.app.core.config import DEFAULT_TURF_ID
 from backend.app.models.turf import Turf
 from backend.app.models.pitch import Pitch
 from backend.app.models.slot import Slot
@@ -21,7 +22,7 @@ async def test_create_payment_order_advance(
 ):
     """Verifies UPI order generation for linear ₹100 token advance."""
     now = datetime.now(timezone.utc)
-    turf = Turf(name="Koramangala Arena", phone="+919876543210")
+    turf = Turf(id=DEFAULT_TURF_ID, customer_id="cust_demo_001", name="Koramangala Arena", phone="+919876543210")
     db_session.add(turf)
     await db_session.flush()
 
@@ -64,7 +65,7 @@ async def test_create_payment_order_full(
 ):
     """Verifies UPI order generation for full upfront payment."""
     now = datetime.now(timezone.utc)
-    turf = Turf(name="Indiranagar Turf", phone="+919876543211")
+    turf = Turf(id=DEFAULT_TURF_ID, customer_id="cust_demo_001", name="Indiranagar Turf", phone="+919876543211")
     db_session.add(turf)
     await db_session.flush()
 

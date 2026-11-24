@@ -4,6 +4,7 @@ import pytest
 from datetime import datetime, timezone, timedelta
 from server.db.models import Turf, Court, TurfSlot, Booking
 from server.core.config import settings
+from backend.app.core.config import DEFAULT_TURF_ID
 
 
 @pytest.mark.asyncio
@@ -80,7 +81,7 @@ async def test_meta_webhook_inbound_ack(client):
 @pytest.mark.asyncio
 async def test_create_payment_order_advance(client, db_session):
     """Verifies POST /api/v1/payments/create-order generates valid UPI order."""
-    turf = Turf(name="GreenPlay Arena", phone_number="+919876543210")
+    turf = Turf(id=DEFAULT_TURF_ID, name="GreenPlay Arena", phone_number="+919876543210")
     db_session.add(turf)
     await db_session.flush()
 
@@ -118,7 +119,7 @@ async def test_create_payment_order_advance(client, db_session):
 @pytest.mark.asyncio
 async def test_caretaker_live_ping_lock(client, db_session):
     """Verifies POST /api/v1/crm/live-ping locks available slot for 5 minutes."""
-    turf = Turf(name="GreenPlay Arena", phone_number="+919876543210")
+    turf = Turf(id=DEFAULT_TURF_ID, name="GreenPlay Arena", phone_number="+919876543210")
     db_session.add(turf)
     await db_session.flush()
 
@@ -153,7 +154,7 @@ async def test_caretaker_live_ping_lock(client, db_session):
 @pytest.mark.asyncio
 async def test_caretaker_checkin_and_settle(client, db_session):
     """Verifies check-in and post-match balance settlement via CRM API."""
-    turf = Turf(name="GreenPlay Arena", phone_number="+919876543210")
+    turf = Turf(id=DEFAULT_TURF_ID, name="GreenPlay Arena", phone_number="+919876543210")
     db_session.add(turf)
     await db_session.flush()
 

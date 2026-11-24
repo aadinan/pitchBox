@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import StaticPool
 
+from backend.app.core.config import DEFAULT_TURF_ID
 from backend.app.models.base import Base
 from backend.app.models.turf import Turf
 from backend.app.models.pitch import Pitch
@@ -70,6 +71,8 @@ async def db_session(session_factory: async_sessionmaker[AsyncSession]):
 async def sample_facility(db_session: AsyncSession):
     """Creates a sample Turf facility with Pitch A and Pitch B."""
     turf = Turf(
+        id=DEFAULT_TURF_ID,
+        customer_id="cust_demo_001",
         name="Apex Arena",
         phone="+919876543210",
         hourly_rate_standard=800.00,

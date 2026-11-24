@@ -61,6 +61,7 @@ __all__ = [
     "require_roles",
     "resolve_tenant_scope",
     "save_staff_records",
+    "update_staff_status_by_customer_id",
     "upsert_staff_user",
     "verify_password",
 ]
@@ -499,6 +500,21 @@ def delete_staff_user(user_id: str) -> bool:
         save_staff_records(filtered)
         return True
     return False
+
+
+def update_staff_status_by_customer_id(customer_id: str, new_status: str) -> int:
+    """Updates the account status for all non-SUPER_ADMIN staff matching customer_id."""
+    records = load_staff_records()
+    updated_count = 0
+    for rec in records:
+        if str(rec.get("role", "")).upper() == "SUPER_ADMIN":
+            continue
+        if rec.get("customer_id") == customer_id and rec.get("status") != new_status:
+            rec["status"] = new_status
+            updated_count += 1
+    if updated_count > 0:
+        save_staff_records(records)
+    return updated_count
 
 
 # ==========================================

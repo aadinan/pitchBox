@@ -3,7 +3,6 @@
 Enforces online live availability checks, anti-leakage Dual-Pill Drawer, and check-in workflows.
 """
 import uuid
-import random
 import logging
 from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Any, Optional, Dict, Tuple, Set
@@ -39,7 +38,7 @@ from backend.app.services.auth_service import (
     UserAuthProfile,
     get_optional_current_user,
     assert_ground_access,
-    assert_turf_access,
+    resolve_tenant_scope,
     decode_access_token,
     get_staff_by_id,
     get_staff_by_mobile,
@@ -875,6 +874,9 @@ async def _fetch_slots_payload(
                 for b_id, meta in _BOOKING_EXT_METADATA.items():
                     if meta.get("status") in ("Cancelled", "Deleted", "NO_SHOW_RELEASED"):
                         continue
+                    meta_turf = meta.get("turf_id")
+                    if meta_turf and str(meta_turf).strip().lower() != str(effective_turf_id).strip().lower():
+                        continue
                     meta_ground_code = _normalize_ground_code(meta.get("ground_id"))
                     if meta_ground_code != g.code and not (meta_ground_code == "FULL_7S" and g.code in ("MCGA", "MCGB")):
                         continue
@@ -962,9 +964,10 @@ async def get_caretaker_slots(
 ):
     """Authenticated CRM slot schedule endpoint."""
     effective_date = target_date or date
+    effective_turf = resolve_tenant_scope(current_user, turf_id)
+    effective_turf_uuid = coerce_uuid(effective_turf)
     user_role = current_user.role.upper().replace(" ", "_")
     if user_role == "CARETAKER":
-        assert_turf_access(current_user, turf_id)
         if ground_id and ground_id.strip().lower() != "all":
             assert_ground_access(current_user, ground_id)
             allowed_grounds = None
@@ -976,7 +979,7 @@ async def get_caretaker_slots(
         allowed_grounds = None
 
     return await _fetch_slots_payload(
-        turf_id=turf_id,
+        turf_id=effective_turf_uuid,
         ground_id=ground_id,
         date=effective_date,
         days=days,
@@ -997,7 +1000,17 @@ async def get_public_slots(
     session: AsyncSession = Depends(get_db),
     current_user: Optional[UserAuthProfile] = Depends(get_optional_current_user),
 ):
-    """Public slot availability endpoint; redacts customer_name and booking_ref when unauthenticated."""
+    """Public slot availability endpoint; redacts customer_name and booking_ref when unauthenticated
+    or when caller does not belong to the target turf."""
+    target_turf = turf_id or DEFAULT_TURF_ID
+    is_authorized = False
+    if current_user:
+        if (current_user.role or "").upper() == "SUPER_ADMIN":
+            is_authorized = True
+        elif current_user.turf_id and str(current_user.turf_id).strip().lower() == str(target_turf).strip().lower():
+            is_authorized = True
+    redact_pii = not is_authorized
+
     effective_date = target_date or date
     return await _fetch_slots_payload(
         turf_id=turf_id,
@@ -1005,7 +1018,7 @@ async def get_public_slots(
         date=effective_date,
         days=days,
         session=session,
-        redact_pii=(current_user is None),
+        redact_pii=redact_pii,
     )
 
 
@@ -1020,6 +1033,7 @@ async def create_crm_booking(
     if payload.end_time <= payload.start_time:
         raise HTTPException(status_code=400, detail="end_time must be after start_time")
 
+    resolve_tenant_scope(current_user, payload.turf_id)
     ground_code = _normalize_ground_code(payload.ground_id)
     assert_ground_access(current_user, ground_code)
 
@@ -1142,6 +1156,7 @@ async def create_crm_booking(
     new_booking = Booking(
         id=booking_id,
         booking_ref=booking_ref,
+        customer_id=getattr(current_user, "customer_id", "cust_demo_001") or "cust_demo_001",
         turf_id=payload.turf_id,
         pitch_id=primary_pitch_uuid,
         slot_id=primary_slot.id,
@@ -1185,6 +1200,9 @@ async def create_crm_booking(
 
     _BOOKING_EXT_METADATA[str(booking_id)] = {
         "turf_id": str(payload.turf_id),
+        "booking_ref": booking_ref,
+        "customer_name": payload.customer_name,
+        "customer_phone": payload.customer_phone,
         "ground_id": ground_code,
         "ground_name": ground_name,
         "pitch_type": pitch_type,
@@ -1249,12 +1267,10 @@ async def list_crm_bookings(
     ground_id_str = ground_id if isinstance(ground_id, str) else None
     user_role = current_user.role.upper().replace(" ", "_")
 
-    effective_turf_id = turf_id
+    effective_turf = resolve_tenant_scope(current_user, turf_id)
+    effective_turf_id = coerce_uuid(effective_turf)
     allowed_caretaker_grounds: Optional[Set[str]] = None
     if user_role == "CARETAKER":
-        assert_turf_access(current_user, turf_id)
-        if effective_turf_id is None:
-            effective_turf_id = coerce_uuid(getattr(current_user, "turf_id", None) or DEFAULT_TURF_ID)
         if ground_id_str and ground_id_str.strip().lower() != "all":
             assert_ground_access(current_user, ground_id_str)
         else:
@@ -1270,10 +1286,9 @@ async def list_crm_bookings(
     stmt = (
         select(Booking)
         .options(selectinload(Booking.slot), selectinload(Booking.pitch))
+        .where(Booking.turf_id == effective_turf_id)
+        .order_by(Booking.created_at.desc())
     )
-    if effective_turf_id is not None:
-        stmt = stmt.where(Booking.turf_id == effective_turf_id)
-    stmt = stmt.order_by(Booking.created_at.desc())
     result = await session.execute(stmt)
     bookings = list(result.scalars().all())
 
@@ -1541,17 +1556,24 @@ async def list_crm_bookings(
 async def cancel_crm_booking(
     booking_id: str,
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER", "MANAGER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Executes tiered cancellation (Golden Pass >4h, Tier-1 1-4h, Forfeiture <1h) and frees slot."""
     b_uuid = coerce_uuid(booking_id)
 
+    pre_stmt = select(Booking).where(Booking.id == b_uuid)
+    pre_res = await session.execute(pre_stmt)
+    booking = pre_res.scalar_one_or_none()
+    if not booking:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Booking {booking_id} not found",
+        )
+    resolve_tenant_scope(current_user, booking.turf_id)
+
     try:
         result = await execute_tiered_cancellation(session, b_uuid)
-        stmt = select(Booking).where(Booking.id == b_uuid)
-        b_res = await session.execute(stmt)
-        booking = b_res.scalar_one_or_none()
-        turf_id_str = str(booking.turf_id) if booking else ""
+        turf_id_str = str(booking.turf_id)
 
         if booking and booking.booking_ref:
             inv = _get_whatsapp_inventory()
@@ -1611,13 +1633,24 @@ async def cancel_crm_booking(
 async def delete_crm_booking(
     booking_id: str,
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
     """Deletes/voids a CRM booking (restricted to OWNER) and restores all linked slots to AVAILABLE."""
     b_uuid = coerce_uuid(booking_id)
     stmt = select(Booking).where(Booking.id == b_uuid).with_for_update()
     res = await session.execute(stmt)
     booking = res.scalar_one_or_none()
+
+    if not booking:
+        meta = _BOOKING_EXT_METADATA.get(str(b_uuid)) or _BOOKING_EXT_METADATA.get(booking_id)
+        if not meta or meta.get("status") == "Deleted":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Booking {booking_id} not found",
+            )
+        resolve_tenant_scope(current_user, meta.get("turf_id"))
+    else:
+        resolve_tenant_scope(current_user, booking.turf_id)
 
     turf_id_str = ""
     cust_phone = None
@@ -1689,6 +1722,7 @@ async def pay_crm_booking(
     pre_res = await session.execute(pre_stmt)
     existing_booking = pre_res.scalar_one_or_none()
     if existing_booking:
+        resolve_tenant_scope(current_user, existing_booking.turf_id)
         inferred_ground = _infer_booking_ground_code(existing_booking)
         if inferred_ground:
             assert_ground_access(current_user, inferred_ground)
@@ -1764,7 +1798,23 @@ async def live_availability_ping(
     """Dual-Pill Live Switch verification.
     Guarantees that caretakers cannot book slots offline.
     """
-    stmt = select(Slot).where(Slot.id == payload.slot_id).with_for_update()
+    effective_turf = coerce_uuid(resolve_tenant_scope(current_user, payload.turf_id))
+
+    # Check if the slot exists under another turf (cross-tenant slot probing/locking DoS)
+    raw_slot_stmt = select(Slot).where(Slot.id == payload.slot_id)
+    raw_slot_res = await session.execute(raw_slot_stmt)
+    raw_slot = raw_slot_res.scalar_one_or_none()
+    if raw_slot and raw_slot.turf_id != effective_turf:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-tenant slot access denied.",
+        )
+
+    stmt = (
+        select(Slot)
+        .where(Slot.id == payload.slot_id, Slot.turf_id == effective_turf)
+        .with_for_update()
+    )
     result = await session.execute(stmt)
     slot = result.scalar_one_or_none()
 
@@ -1817,6 +1867,7 @@ async def checkin_match(
     if not existing_booking:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
 
+    resolve_tenant_scope(current_user, existing_booking.turf_id)
     inferred_ground = _infer_booking_ground_code(existing_booking)
     if inferred_ground:
         assert_ground_access(current_user, inferred_ground)
@@ -1868,6 +1919,7 @@ async def settle_match(
     if not existing_booking:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
 
+    resolve_tenant_scope(current_user, existing_booking.turf_id)
     inferred_ground = _infer_booking_ground_code(existing_booking)
     if inferred_ground:
         assert_ground_access(current_user, inferred_ground)
@@ -1938,11 +1990,22 @@ async def drain_offline_settlements(
     current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Drains buffered balance payments from IndexedDB if 4G dropped at the whistle."""
+    effective_turf_uuid = coerce_uuid(resolve_tenant_scope(current_user, batch.turf_id))
     reconciled_count = 0
     for item in batch.settlements:
         try:
             settled_dec = _quantize_money(item.settled_amount)
-            stmt = select(Booking).where(Booking.id == item.booking_id)
+            raw_res = await session.execute(select(Booking).where(Booking.id == item.booking_id))
+            raw_b = raw_res.scalar_one_or_none()
+            if raw_b and raw_b.turf_id != effective_turf_uuid:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cross-tenant settlement is forbidden.",
+                )
+            stmt = select(Booking).where(
+                Booking.id == item.booking_id,
+                Booking.turf_id == effective_turf_uuid,
+            )
             result = await session.execute(stmt)
             booking = result.scalar_one_or_none()
             if booking and booking.settled_at is None:
@@ -2001,6 +2064,7 @@ async def record_captain_call_attempt(
     turf_id_str = str(DEFAULT_TURF_ID)
 
     booking: Optional[Booking] = None
+    slot: Optional[Slot] = None
     if payload.booking_id:
         b_uuid = coerce_uuid(payload.booking_id)
         b_res = await session.execute(select(Booking).where(Booking.id == b_uuid))
@@ -2018,6 +2082,12 @@ async def record_captain_call_attempt(
         if slot:
             turf_id_str = str(slot.turf_id)
             assert_ground_access(current_user, _infer_slot_ground_code(slot))
+
+    effective_turf = resolve_tenant_scope(
+        current_user,
+        booking.turf_id if booking else (slot.turf_id if slot else None),
+    )
+    turf_id_str = str(effective_turf)
 
     meta_key = str(booking.id) if booking else (payload.booking_id or payload.slot_id)
     meta = _BOOKING_EXT_METADATA.setdefault(meta_key, {})
@@ -2082,6 +2152,23 @@ async def release_no_show_slot(
         b_res = await session.execute(b_stmt)
         booking = b_res.scalars().first()
 
+    target_turf = slot.turf_id if slot else (booking.turf_id if booking else payload.turf_id)
+    effective_turf_id = resolve_tenant_scope(current_user, target_turf)
+    if payload.turf_id:
+        resolve_tenant_scope(current_user, payload.turf_id)
+    effective_turf_uuid = coerce_uuid(effective_turf_id)
+
+    if booking and coerce_uuid(booking.turf_id) != effective_turf_uuid:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-tenant booking access denied.",
+        )
+    if slot and coerce_uuid(slot.turf_id) != effective_turf_uuid:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-tenant slot access denied.",
+        )
+
     if booking:
         inferred_ground = _infer_booking_ground_code(booking)
         if inferred_ground:
@@ -2093,7 +2180,10 @@ async def release_no_show_slot(
     if booking:
         linked_stmt = (
             select(Slot)
-            .where(or_(Slot.id == booking.slot_id, Slot.booking_id == booking.id, Slot.id == s_uuid))
+            .where(
+                or_(Slot.id == booking.slot_id, Slot.booking_id == booking.id, Slot.id == s_uuid),
+                Slot.turf_id == effective_turf_uuid,
+            )
             .with_for_update()
         )
         linked_res = await session.execute(linked_stmt)
@@ -2104,7 +2194,7 @@ async def release_no_show_slot(
             l_slot.locked_by_user_id = None
             l_slot.hold_expires_at = None
             l_slot.updated_at = now
-    elif slot:
+    elif slot and slot.turf_id == effective_turf_uuid:
         slot.status = SlotStatus.AVAILABLE.value
         slot.booking_id = None
         slot.locked_by_user_id = None
@@ -2156,7 +2246,7 @@ async def release_no_show_slot(
     }
 
 
-ALLOWED_WS_ROLES = ("OWNER", "MANAGER", "CARETAKER")
+ALLOWED_WS_ROLES = ("SUPER_ADMIN", "OWNER", "MANAGER", "CARETAKER")
 
 
 @router.websocket("/ws/{turf_id}")
@@ -2188,18 +2278,20 @@ async def caretaker_websocket_endpoint(
             return
 
         assigned_grounds = None
-        if role == "CARETAKER":
-            user_turf = staff.get("turf_id")
-            if user_turf and str(turf_id).strip().lower() != str(user_turf).strip().lower():
+        if role != "SUPER_ADMIN":
+            user_turf = staff.get("turf_id") or (payload.get("turf_id") if isinstance(payload, dict) else None)
+            if not user_turf or str(turf_id).strip().lower() != str(user_turf).strip().lower():
                 logger.warning(
-                    "Caretaker %s denied access to foreign turf %s (authorized: %s)",
+                    "User %s (role=%s) denied WebSocket access to foreign turf %s (authorized: %s)",
                     staff_id,
+                    role,
                     turf_id,
                     user_turf,
                 )
                 await websocket.close(code=1008)
                 return
-            assigned_grounds = staff.get("assigned_grounds") or []
+            if role == "CARETAKER":
+                assigned_grounds = staff.get("assigned_grounds") or []
     except Exception:
         await websocket.close(code=1008)
         return

@@ -20,6 +20,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from backend.app.core.config import DEFAULT_TURF_ID
 from backend.app.models.turf import Turf
 from backend.app.models.pitch import Pitch
 from backend.app.models.slot import Slot
@@ -224,7 +225,7 @@ async def test_create_payment_order_advance(
 ):
     """Test 13: POST /api/v1/payments/order with payment_type=advance returns 200, amount=100."""
     now = datetime.now(timezone.utc)
-    turf = Turf(name="Indiranagar Turf", phone="+919876543291")
+    turf = Turf(id=DEFAULT_TURF_ID, customer_id="cust_demo_001", name="Indiranagar Turf", phone="+919876543291")
     db_session.add(turf)
     await db_session.flush()
 
@@ -267,7 +268,7 @@ async def test_create_payment_order_full(
 ):
     """Test 14: POST /api/v1/payments/order with payment_type=full returns 200, amount=hourly_rate * hours."""
     now = datetime.now(timezone.utc)
-    turf = Turf(name="Koramangala Turf", phone="+919876543292")
+    turf = Turf(id=DEFAULT_TURF_ID, customer_id="cust_demo_001", name="Koramangala Turf", phone="+919876543292")
     db_session.add(turf)
     await db_session.flush()
 
@@ -307,7 +308,7 @@ async def test_payment_webhook_ledger_math(
 ):
     """Test 15: Confirm payment; assert turf_balances.balance += 80 and platform_revenue += 20."""
     now = datetime.now(timezone.utc)
-    turf = Turf(name="HSR Arena", phone="+919876543293")
+    turf = Turf(id=DEFAULT_TURF_ID, customer_id="cust_demo_001", name="HSR Arena", phone="+919876543293")
     db_session.add(turf)
     await db_session.flush()
 

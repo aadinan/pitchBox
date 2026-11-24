@@ -4,6 +4,7 @@ from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 import pytest
 
+from backend.app.core.config import DEFAULT_TURF_ID
 from backend.app.models.turf import Turf
 from backend.app.models.pitch import Pitch
 from backend.app.models.slot import Slot
@@ -15,7 +16,7 @@ from backend.app.models.voucher import CreditVoucher
 @pytest.mark.asyncio
 async def test_admin_ledger_summary_and_fee_cap(db_session, async_client):
     """Verifies ledger summary calculation, UPI vs Cash split, and ₹2,999 monthly fee cap."""
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     pitch_id = uuid.uuid4()
     now = datetime.now(timezone.utc)
 
@@ -126,7 +127,7 @@ async def test_admin_ledger_summary_and_fee_cap(db_session, async_client):
 @pytest.mark.asyncio
 async def test_admin_shift_close_variance_detection(async_client):
     """Tests caretaker shift close endpoint for shortfall, balanced, and surplus scenarios."""
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     now = datetime.now(timezone.utc)
 
     # 1. Shortfall Scenario
@@ -174,7 +175,7 @@ async def test_admin_shift_close_variance_detection(async_client):
 @pytest.mark.asyncio
 async def test_admin_bulk_block_slots(db_session, async_client):
     """Verifies bulk slot blocking across a time window for tournaments or rain."""
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     pitch_id = uuid.uuid4()
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
 
@@ -234,7 +235,7 @@ async def test_admin_bulk_block_slots(db_session, async_client):
 @pytest.mark.asyncio
 async def test_admin_vouchers_search(db_session, async_client):
     """Verifies querying turf credit vouchers by turf_id and customer phone filter."""
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     now = datetime.now(timezone.utc)
 
     turf = Turf(id=turf_id, name="Voucher Turf", phone="+919000022222")
@@ -276,7 +277,7 @@ async def test_admin_vouchers_search(db_session, async_client):
 @pytest.mark.asyncio
 async def test_admin_flash_fill_discount_broadcast(db_session, async_client):
     """Verifies 1-tap Flash-Fill discount rate update on an open or forfeited slot."""
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     pitch_id = uuid.uuid4()
     slot_id = uuid.uuid4()
     now = datetime.now(timezone.utc)

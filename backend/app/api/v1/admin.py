@@ -25,10 +25,12 @@ from backend.app.models.booking import Booking
 from backend.app.models.ledger import TurfBalance, EscrowLedger, OwnerAutoOffsetLedger
 from backend.app.models.voucher import CreditVoucher
 from backend.app.services.websocket_manager import ws_manager
-from backend.app.services.ground_registry import ground_registry, GroundConfig
+from backend.app.services.ground_registry import ground_registry
 from backend.app.api.v1.caretaker import _BOOKING_EXT_METADATA, coerce_uuid
 from backend.app.services.auth_service import (
+    _clean_mobile,
     require_roles,
+    resolve_tenant_scope,
     list_staff_public,
     upsert_staff_user,
     delete_staff_user,
@@ -540,8 +542,10 @@ def _write_handovers(turf_id: uuid.UUID, records: List[dict]) -> None:
 async def get_ledger_summary(
     turf_id: uuid.UUID = Query(..., description="Target Turf UUID"),
     session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Computes daily and monthly financial metrics, UPI vs Cash splits, and ₹2,999 fee cap status."""
+    turf_id = coerce_uuid(resolve_tenant_scope(current_user, turf_id))
     escrow_stmt = select(EscrowLedger).where(EscrowLedger.turf_id == turf_id)
     escrow_res = await session.execute(escrow_stmt)
     escrow_rows = escrow_res.scalars().all()
@@ -622,8 +626,10 @@ async def get_financial_snapshot(
     month: Optional[int] = Query(default=None, ge=1, le=12, description="Target month (1-12)"),
     year: Optional[int] = Query(default=None, ge=2000, le=2100, description="Target year"),
     session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Calculates the 8-metric financial snapshot for the TurfBox Owner Dashboard."""
+    turf_id = coerce_uuid(resolve_tenant_scope(current_user, turf_id))
     now = datetime.now(timezone.utc)
     target_month = month or now.month
     target_year = year or now.year
@@ -752,8 +758,10 @@ async def get_financial_snapshot(
 @router.get("/cash-handovers", response_model=CashHandoverOverviewResponse)
 async def get_cash_handover_overview(
     turf_id: uuid.UUID = Query(..., description="Target Turf UUID"),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Returns live 'Who's Holding Money' staff cards and handover request ledger."""
+    turf_id = coerce_uuid(resolve_tenant_scope(current_user, turf_id))
     holdings = _read_staff_holdings(turf_id)
     handovers = _read_handovers(turf_id)
 
@@ -780,6 +788,7 @@ async def create_cash_handover_request(
     current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Creates a new cash handover request attributed strictly to the authenticated staff member."""
+    payload.turf_id = coerce_uuid(resolve_tenant_scope(current_user, payload.turf_id))
     holdings = _read_staff_holdings(payload.turf_id)
     handovers = _read_handovers(payload.turf_id)
 
@@ -828,7 +837,7 @@ async def create_cash_handover_request(
     _write_staff_holdings(payload.turf_id, holdings)
     _write_handovers(payload.turf_id, handovers)
 
-    return await get_cash_handover_overview(turf_id=payload.turf_id)
+    return await get_cash_handover_overview(turf_id=payload.turf_id, current_user=current_user)
 
 
 @router.post("/cash-handovers/{handover_id}/action", response_model=CashHandoverOverviewResponse)
@@ -838,6 +847,7 @@ async def act_on_cash_handover(
     _user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
     """Atomically approves or rejects a pending cash handover and updates staff/owner holding balances."""
+    payload.turf_id = coerce_uuid(resolve_tenant_scope(_user, payload.turf_id))
     holdings = _read_staff_holdings(payload.turf_id)
     handovers = _read_handovers(payload.turf_id)
 
@@ -891,14 +901,16 @@ async def act_on_cash_handover(
     _write_staff_holdings(payload.turf_id, holdings)
     _write_handovers(payload.turf_id, handovers)
 
-    return await get_cash_handover_overview(turf_id=payload.turf_id)
+    return await get_cash_handover_overview(turf_id=payload.turf_id, current_user=_user)
 
 
 @router.post("/shift-close", response_model=ShiftCloseResponse, status_code=status.HTTP_201_CREATED)
 async def close_caretaker_shift(
     payload: ShiftCloseRequest,
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Audits caretaker cash drawer handover and flags any cash shortfall immediately."""
+    payload.turf_id = coerce_uuid(resolve_tenant_scope(current_user, payload.turf_id))
     variance_dec = _q2(_q2(payload.actual_cash_counted) - _q2(payload.expected_cash))
     variance = float(variance_dec)
     if variance_dec == Decimal("0.00"):
@@ -952,9 +964,10 @@ async def close_caretaker_shift(
 async def bulk_block_slots(
     payload: BulkBlockRequest,
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER", "MANAGER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Blocks multiple available slots across a date/time window for maintenance, rain, or tournaments."""
+    payload.turf_id = coerce_uuid(resolve_tenant_scope(current_user, payload.turf_id))
     if payload.end_time <= payload.start_time:
         raise HTTPException(status_code=400, detail="end_time must be after start_time")
 
@@ -1040,9 +1053,10 @@ async def list_turf_vouchers(
     turf_id: uuid.UUID = Query(..., description="Turf UUID"),
     phone: Optional[str] = Query(None, description="Optional customer phone filter"),
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER", "MANAGER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Queries single-venue store credit vouchers (90-day Golden Match Passes & 30-day Tier-1 credits)."""
+    turf_id = coerce_uuid(resolve_tenant_scope(current_user, turf_id))
     stmt = select(CreditVoucher).where(CreditVoucher.turf_id == turf_id)
     if phone:
         clean_phone = phone.strip()
@@ -1071,9 +1085,10 @@ async def list_turf_vouchers(
 async def create_turf_voucher(
     payload: CreateVoucherRequest,
     session: AsyncSession = Depends(get_db),
-    _user=Depends(require_roles("OWNER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
     """Creates a new single-venue store credit voucher."""
+    payload.turf_id = coerce_uuid(resolve_tenant_scope(current_user, payload.turf_id))
     now = datetime.now(timezone.utc)
     voucher = CreditVoucher(
         id=uuid.uuid4(),
@@ -1107,7 +1122,7 @@ async def create_turf_voucher(
 async def redeem_turf_voucher(
     voucher_id: str,
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
     """Redeems an active single-venue credit voucher."""
     voucher: Optional[CreditVoucher] = None
@@ -1141,6 +1156,8 @@ async def redeem_turf_voucher(
     if not voucher:
         raise HTTPException(status_code=404, detail="Voucher not found")
 
+    resolve_tenant_scope(current_user, voucher.turf_id)
+
     if voucher.status == "REDEEMED":
         raise HTTPException(status_code=400, detail="Voucher already redeemed")
 
@@ -1169,8 +1186,10 @@ async def redeem_turf_voucher(
 async def trigger_flash_fill(
     payload: FlashFillRequest,
     session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Applies a dead-hour or last-minute discount rate to an open/forfeited slot and broadcasts alert."""
+    payload.turf_id = coerce_uuid(resolve_tenant_scope(current_user, payload.turf_id))
     stmt = (
         select(Slot)
         .where(Slot.id == payload.slot_id, Slot.turf_id == payload.turf_id)
@@ -1226,6 +1245,7 @@ async def log_turf_expense(
     current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Logs a turf operating expense to data/expenses_{turf_id}.json with maker-checker enforcement."""
+    payload.turf_id = coerce_uuid(resolve_tenant_scope(current_user, payload.turf_id))
     expense_id = f"EXP_{uuid.uuid4().hex[:8].upper()}"
     created_at = datetime.now(timezone.utc).isoformat()
     resolved_title = (payload.title or payload.description or payload.category).strip()
@@ -1259,6 +1279,7 @@ async def update_expense_approval_status(
     current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Updates the approval status (APPROVED / REJECTED) of an operating expense."""
+    payload.turf_id = coerce_uuid(resolve_tenant_scope(current_user, payload.turf_id))
     records = _read_expenses(payload.turf_id)
     updated_item = None
     for item in records:
@@ -1289,9 +1310,10 @@ async def get_turf_expenses(
     start_date: Optional[date] = Query(None, description="Optional start date inclusive"),
     end_date: Optional[date] = Query(None, description="Optional end date inclusive"),
     category: Optional[str] = Query(None, description="Optional expense category filter"),
-    _user = Depends(require_roles("OWNER", "MANAGER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Lists turf operating expenses with optional date range and category filters."""
+    turf_id = coerce_uuid(resolve_tenant_scope(current_user, turf_id))
     raw_expenses = _read_expenses(turf_id)
     filtered: List[ExpenseResponse] = []
 
@@ -1324,9 +1346,10 @@ async def get_partner_profit_split(
     month: int = Query(..., ge=1, le=12, description="Target month (1-12)"),
     year: int = Query(..., ge=2000, le=2100, description="Target year"),
     session: AsyncSession = Depends(get_db),
-    _user = Depends(require_roles("OWNER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
     """Computes monthly gross revenue, approved expenses, capped PitchBox fee, and partner profit splits."""
+    turf_id = coerce_uuid(resolve_tenant_scope(current_user, turf_id))
     excluded_booking_statuses = {"HELD", "CANCELLED", "FORFEITED", "NO_SHOW", "NO_SHOW_RELEASED"}
     excluded_escrow_statuses = {"REVERSED_CANCELLED", "OFFSET_RECOVERED", "CANCELLED", "FORFEITED"}
 
@@ -1477,8 +1500,10 @@ async def get_date_range_analytics_report(
     start_date: Optional[date] = Query(default=None, description="Start date YYYY-MM-DD"),
     end_date: Optional[date] = Query(default=None, description="End date YYYY-MM-DD"),
     session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
     """Generates date-range analytics: ground-wise revenue, Cash vs Online split, and staff collection performance."""
+    turf_id = coerce_uuid(resolve_tenant_scope(current_user, turf_id))
     today = date.today()
     s_date = start_date or today.replace(day=1)
     e_date = end_date or today
@@ -1721,20 +1746,72 @@ async def delete_admin_ground(
 
 @router.get("/users", response_model=List[StaffUserPublic])
 async def list_users(
-    _user = Depends(require_roles("OWNER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
-    """Lists all staff accounts (OWNER only)."""
-    return list_staff_public()
+    """Lists all staff accounts scoped to the caller's tenant (or all for SUPER_ADMIN)."""
+    all_users = list_staff_public()
+    if (current_user.role or "").upper() != "SUPER_ADMIN":
+        return [
+            u for u in all_users
+            if getattr(u, "customer_id", None) == current_user.customer_id
+            and (getattr(u, "role", "") or "").upper() != "SUPER_ADMIN"
+        ]
+    return all_users
 
 
 @router.post("/users", response_model=StaffUserPublic, status_code=status.HTTP_201_CREATED)
 async def create_or_update_user(
     payload: StaffUserUpsertRequest,
-    _user: UserAuthProfile = Depends(require_roles("OWNER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
-    """Creates or updates a staff user account (OWNER only) with strict schema validation."""
+    """Creates or updates a staff user account (OWNER only) with strict tenant & role isolation."""
+    caller_role = (current_user.role or "").upper()
+    payload_data = payload.model_dump(exclude_none=True)
+
+    if caller_role != "SUPER_ADMIN":
+        if (payload.role or "").upper() == "SUPER_ADMIN":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Privilege escalation denied: Only SUPER_ADMIN can assign SUPER_ADMIN role.",
+            )
+        req_customer_id = payload_data.get("customer_id")
+        if req_customer_id and str(req_customer_id) != str(current_user.customer_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-tenant user creation or modification is forbidden.",
+            )
+        payload_data["customer_id"] = current_user.customer_id
+
+        req_turf_id = payload_data.get("turf_id")
+        if req_turf_id and str(req_turf_id).strip().lower() != str(current_user.turf_id).strip().lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-tenant turf assignment is forbidden.",
+            )
+        payload_data["turf_id"] = current_user.turf_id
+
+        payload_clean = _clean_mobile(payload.mobile)
+        for existing in list_staff_public():
+            existing_clean = _clean_mobile(existing.mobile)
+            if (payload.id and existing.id == payload.id) or (existing_clean and existing_clean == payload_clean):
+                if (existing.role or "").upper() == "SUPER_ADMIN":
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Cannot modify a SUPER_ADMIN account.",
+                    )
+                if getattr(existing, "customer_id", None) != current_user.customer_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Cross-tenant user modification is forbidden.",
+                    )
+                if existing.turf_id and str(existing.turf_id).strip().lower() != str(current_user.turf_id).strip().lower():
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Cross-tenant user modification is forbidden.",
+                    )
+
     try:
-        record = upsert_staff_user(payload.model_dump(exclude_none=True))
+        record = upsert_staff_user(payload_data)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return StaffUserPublic(
@@ -1742,6 +1819,8 @@ async def create_or_update_user(
         name=record["name"],
         mobile=record["mobile"],
         role=record["role"],
+        customer_id=record.get("customer_id", current_user.customer_id),
+        turf_id=record.get("turf_id", current_user.turf_id),
         assigned_grounds=record.get("assigned_grounds", []),
         permissions=record.get("permissions", {}),
         status=record.get("status", "Active"),
@@ -1752,9 +1831,23 @@ async def create_or_update_user(
 @router.delete("/users/{user_id}")
 async def remove_user(
     user_id: str,
-    _user = Depends(require_roles("OWNER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
-    """Deletes a staff user account (OWNER only)."""
+    """Deletes a staff user account (OWNER only) with tenant isolation."""
+    if (current_user.role or "").upper() != "SUPER_ADMIN":
+        target = next((u for u in list_staff_public() if u.id == user_id), None)
+        if target:
+            if (target.role or "").upper() == "SUPER_ADMIN":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cannot delete a SUPER_ADMIN account.",
+                )
+            if getattr(target, "customer_id", None) != current_user.customer_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cross-tenant user deletion is forbidden.",
+                )
+
     success = delete_staff_user(user_id)
     if not success:
         raise HTTPException(status_code=404, detail=f"User '{user_id}' not found")
@@ -1770,10 +1863,10 @@ async def list_partners(
     turf_id: Optional[uuid.UUID] = Query(default=None, description="Target Turf UUID"),
     month: Optional[int] = Query(default=None, ge=1, le=12, description="Effective month (1-12)"),
     year: Optional[int] = Query(default=None, ge=2000, le=2100, description="Effective year"),
-    _user = Depends(require_roles("OWNER")),
+    _user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
     """Returns partner configurations for the specified turf and period (OWNER only)."""
-    target_turf_id = turf_id or DEFAULT_TURF_ID
+    target_turf_id = coerce_uuid(resolve_tenant_scope(_user, turf_id))
     return _read_partners(target_turf_id, year=year, month=month)
 
 
@@ -1783,17 +1876,20 @@ async def update_partners(
     turf_id: Optional[uuid.UUID] = Query(default=None, description="Target Turf UUID"),
     month: Optional[int] = Query(default=None, ge=1, le=12, description="Effective month (1-12)"),
     year: Optional[int] = Query(default=None, ge=2000, le=2100, description="Effective year"),
-    _user = Depends(require_roles("OWNER")),
+    _user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
     """Validates and updates partner configurations in per-turf storage (OWNER only)."""
-    target_turf_id = turf_id or DEFAULT_TURF_ID
+    requested_turf = turf_id
     eff_month = month
     eff_year = year
     net_distributable = None
 
+    if isinstance(payload, dict) and payload.get("turf_id"):
+        requested_turf = coerce_uuid(payload["turf_id"])
+
+    target_turf_id = coerce_uuid(resolve_tenant_scope(_user, requested_turf))
+
     if isinstance(payload, dict):
-        if "turf_id" in payload and payload["turf_id"]:
-            target_turf_id = coerce_uuid(payload["turf_id"])
         eff_month = eff_month or payload.get("effective_month") or payload.get("month")
         eff_year = eff_year or payload.get("effective_year") or payload.get("year")
         net_distributable = payload.get("net_distributable")

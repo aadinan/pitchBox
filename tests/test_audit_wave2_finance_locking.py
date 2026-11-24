@@ -13,6 +13,7 @@ from httpx import AsyncClient, ASGITransport
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 
+from backend.app.core.config import DEFAULT_TURF_ID, DEFAULT_TURF_ID_STR
 from backend.app.main import app
 from backend.app.core.database import get_db
 from backend.app.models.base import Base
@@ -69,7 +70,7 @@ async def client(db_session: AsyncSession, tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_full_7s_vs_mcga_crm_409_conflict(client: AsyncClient, db_session: AsyncSession):
     """Verifies bidirectional conflict between FULL_7S and half-grounds (MCGA/MCGB) plus #PB-XXXXXX ref format."""
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     turf = Turf(id=turf_id, name="Wave 2 Conflict Arena", phone="919876543210")
     db_session.add(turf)
 
@@ -230,7 +231,7 @@ async def test_duplicate_payment_webhook_idempotency(client: AsyncClient, db_ses
 @pytest.mark.asyncio
 async def test_unsettled_bookings_excluded_from_ledger_summary(client: AsyncClient, db_session: AsyncSession):
     """Verifies unsettled bookings are excluded from ledger-summary revenue until settled."""
-    turf_id = uuid.uuid4()
+    turf_id = DEFAULT_TURF_ID
     now = datetime.now(timezone.utc)
     turf = Turf(id=turf_id, name="Ledger Summary Arena", phone="+919876543220")
     db_session.add(turf)
@@ -307,7 +308,7 @@ async def test_second_cancellation_rejection_no_turf_balance_doubling(
 ):
     """Verifies cancelling an already-cancelled booking is rejected (409 / SlotStateError) and does not double TurfBalance."""
     now = datetime.now(timezone.utc)
-    turf = Turf(name="Double Cancel Protection Turf", phone="+919876543255")
+    turf = Turf(id=DEFAULT_TURF_ID, customer_id="cust_demo_001", name="Double Cancel Protection Turf", phone="+919876543255")
     db_session.add(turf)
     await db_session.flush()
 
@@ -368,7 +369,7 @@ async def test_second_cancellation_rejection_no_turf_balance_doubling(
 @pytest.mark.asyncio
 async def test_partner_splits_422_when_sum_not_100(client: AsyncClient):
     """Verifies POST /api/v1/admin/partners rejects splits not summing to 100% or with duplicate partner names."""
-    turf_id = str(uuid.uuid4())
+    turf_id = DEFAULT_TURF_ID_STR
 
     # 1. Allocations summing to 120% -> 422 Unprocessable Entity
     resp_invalid_sum = await client.post(
