@@ -84,9 +84,12 @@ describe('PitchBox 3-Role Computer & Mobile Command Center Suite', () => {
     render(<App />);
     fireEvent.click(screen.getByTestId('role-tab-owner'));
 
-    // Verify KPI cards render
+    // Verify KPI cards render uncapped ₹20/hr platform fee
     expect(screen.getByTestId('kpi-today-revenue')).toBeInTheDocument();
-    expect(screen.getByTestId('kpi-fee-cap')).toHaveTextContent(/₹2480 \/ ₹2999 Max/i);
+    expect(screen.getByTestId('kpi-fee-cap')).toHaveTextContent(
+      /₹2,480 \(₹20\/hr\)/i
+    );
+    expect(screen.getByTestId('kpi-fee-cap')).not.toHaveTextContent(/2,?999/i);
 
     // Enter lower actual counted cash to trigger shortfall alert
     const expectedInput = screen.getByTestId('shift-expected-cash');

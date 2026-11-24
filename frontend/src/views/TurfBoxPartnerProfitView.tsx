@@ -11,8 +11,6 @@ import {
 import { formatINR } from '../utils/formatters';
 import { DEFAULT_TURF_ID } from '../types/turfbox';
 
-const PLATFORM_FEE_CAP = 2999;
-
 export interface PartnerSplitRow {
   partner_name: string;
   ownership_pct: number;
@@ -73,12 +71,10 @@ export const TurfBoxPartnerProfitView: React.FC = () => {
     fetchPartnerProfit();
   }, [selectedMonth, selectedYear]);
 
-  const rawPlatformFee = bookedHours * 20;
-  const cappedPlatformFee = Math.min(rawPlatformFee, PLATFORM_FEE_CAP);
-  const isCapReached = rawPlatformFee >= PLATFORM_FEE_CAP;
+  const platformFee = bookedHours * 20;
   const netDistributableProfit = Math.max(
     0,
-    grossRevenue - totalExpenses - cappedPlatformFee
+    grossRevenue - totalExpenses - platformFee
   );
 
   const months = [
@@ -184,17 +180,15 @@ export const TurfBoxPartnerProfitView: React.FC = () => {
             <ShieldCheck className="w-4 h-4 text-teal-600" />
           </div>
           <p className="text-2xl font-extrabold text-teal-700 mt-1">
-            - {formatINR(cappedPlatformFee)}
+            - {formatINR(platformFee)}
           </p>
           <div className="flex items-center justify-between mt-1">
             <span className="text-[11px] text-slate-500">
-              ₹20/hr × {bookedHours} hrs = {formatINR(rawPlatformFee)}
+              ₹20/hr × {bookedHours} hrs (Uncapped)
             </span>
-            {isCapReached && (
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                ₹2,999 Cap Active
-              </span>
-            )}
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-teal-700 border border-teal-200">
+              Flat ₹20/hr
+            </span>
           </div>
         </div>
 
@@ -291,7 +285,7 @@ export const TurfBoxPartnerProfitView: React.FC = () => {
               {partners.map((p) => {
                 const revShare = (grossRevenue * p.ownership_pct) / 100;
                 const expAndFeeShare =
-                  ((totalExpenses + cappedPlatformFee) * p.ownership_pct) / 100;
+                  ((totalExpenses + platformFee) * p.ownership_pct) / 100;
                 const profitShare = (netDistributableProfit * p.ownership_pct) / 100;
                 const finalPayout = profitShare - p.current_holding_cash;
 

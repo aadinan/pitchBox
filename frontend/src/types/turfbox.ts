@@ -139,7 +139,10 @@ export interface AuthUser {
   id: string;
   name: string;
   mobile: string;
-  role: 'OWNER' | 'MANAGER' | 'CARETAKER' | string;
+  role: 'SUPER_ADMIN' | 'OWNER' | 'MANAGER' | 'CARETAKER' | string;
+  customer_id?: string | null;
+  turf_id?: string | null;
+  is_demo?: boolean;
   assigned_grounds?: string[];
   permissions?: Record<string, boolean>;
   status?: string;

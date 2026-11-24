@@ -51,13 +51,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const cashInHandTotal = expectedCashInput;
   const todayTotalRevenue = advancesTotal + soundboxUpiTotal + cashInHandTotal;
 
-  // Monthly platform fee cap tracker (₹20/booking capped at ₹2,999/month)
-  const monthlyPlatformFeeAccrued = 2480;
-  const monthlyFeeCap = 2999;
-  const feeCapProgress = Math.min(
-    Math.round((monthlyPlatformFeeAccrued / monthlyFeeCap) * 100),
-    100
-  );
+  // Uncapped flat ₹20/hr platform fee tracker
+  const monthlyBookedHours = 124;
+  const monthlyPlatformFeeAccrued = monthlyBookedHours * 20;
+  const todayPlatformFee = advancesCount * 20;
 
   const liveVariance = actualCashCounted - expectedCashInput;
   const isShortfall = liveVariance < 0;
@@ -227,23 +224,20 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
         <div className="bg-[#0E1525] border-2 border-purple-500/80 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs font-black uppercase text-purple-300 mb-1">
-            <span>Monthly Fee Cap</span>
+            <span>Platform Fee (₹20/hr)</span>
             <ShieldCheck className="w-4 h-4" />
           </div>
           <p
             data-testid="kpi-fee-cap"
             className="text-lg font-black text-white"
           >
-            ₹{monthlyPlatformFeeAccrued} / ₹{monthlyFeeCap} Max
+            ₹{monthlyPlatformFeeAccrued.toLocaleString('en-IN')} (₹20/hr)
           </p>
-          <div className="w-full h-2.5 bg-gray-800 rounded-full overflow-hidden mt-2">
-            <div
-              className="h-full bg-emerald-400"
-              style={{ width: `${feeCapProgress}%` }}
-            />
-          </div>
-          <p className="text-[10px] font-bold text-gray-400 mt-1">
-            {feeCapProgress}% of monthly cap • ₹0 platform fee after ₹2,999
+          <p className="text-[11px] font-bold text-gray-400 mt-1">
+            {monthlyBookedHours} hrs this month • Today: ₹{todayPlatformFee}
+          </p>
+          <p className="text-[10px] font-bold text-purple-300 mt-0.5">
+            Flat ₹20/hr uncapped per booked hour
           </p>
         </div>
       </div>

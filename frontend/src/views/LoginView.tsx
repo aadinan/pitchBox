@@ -12,6 +12,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const showSuperAdminQuickDemo =
+    Boolean(import.meta.env.DEV) || import.meta.env.MODE === 'test';
+
   const handleLogin = async (mobileVal: string, passwordVal: string) => {
     setIsLoading(true);
     setErrorMessage(null);
@@ -157,6 +160,33 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
           </div>
 
           <div className="grid grid-cols-1 gap-2">
+            {showSuperAdminQuickDemo && (
+              <button
+                type="button"
+                data-testid="quick-login-super-admin"
+                onClick={() => handleQuickLogin('9000000000', 'superadmin123')}
+                className="flex items-center justify-between p-2.5 rounded-xl border border-indigo-200/90 hover:border-indigo-400 hover:bg-indigo-50/60 transition group text-left"
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-indigo-100/80 text-indigo-800 flex items-center justify-center font-bold text-xs group-hover:bg-indigo-600 group-hover:text-white transition">
+                    🛡️
+                  </div>
+                  <div>
+                    <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                      Super Admin
+                      <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-indigo-50 text-indigo-700 font-bold border border-indigo-200">
+                        SUPER_ADMIN
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-medium text-slate-400">
+                      PitchBox HQ Multi-Tenant Control Plane (9000000000)
+                    </div>
+                  </div>
+                </div>
+                <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-700 transition" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => handleQuickLogin('9999999999', 'owner123')}

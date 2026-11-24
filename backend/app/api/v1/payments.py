@@ -27,13 +27,27 @@ from sqlalchemy import select
 
 from backend.app.core.config import settings, DEFAULT_TURF_ID
 from backend.app.core.security import verify_payment_signature
-from backend.app.services.cashfree_service import verify_cashfree_webhook_signature
+from backend.app.services.cashfree_service import (
+    verify_cashfree_webhook_signature,
+    get_cashfree_webhook_secret,
+)
 from backend.app.core.database import get_db
 from backend.app.models.base import SlotStatus, PaymentStatus, PaymentMode
 from backend.app.models.slot import Slot
 from backend.app.models.booking import Booking
 from backend.app.models.payment import Payment
 from backend.app.models.ledger import TurfBalance, TurfEscrowLedger
+try:
+    from backend.app.models.turf import Turf
+except ImportError:
+    Turf = None  # type: ignore
+try:
+    from backend.app.models.customer import Customer
+except ImportError:
+    try:
+        from backend.app.models.turf import Customer  # type: ignore
+    except ImportError:
+        Customer = None  # type: ignore
 from backend.app.crud.booking import (
     confirm_booking,
     handle_late_webhook,
@@ -242,14 +256,19 @@ async def create_payment_order(
 
 
 def _is_whatsapp_session_hold_expired(sess: Any, booking_engine: Any, now_utc: datetime) -> bool:
-    """Checks if a WhatsApp session hold has expired based on session timer or inventory locks."""
+    """Checks if a WhatsApp session hold has expired based on session timer or venue inventory locks."""
     hold_exp = getattr(sess, "hold_expires_at", None)
     if hold_exp is not None and hold_exp <= now_utc:
         return True
     held_ids = set(getattr(sess, "held_slot_ids", None) or [])
     if held_ids:
+        inv = (
+            booking_engine._get_inventory(getattr(sess, "turf_id", None))
+            if hasattr(booking_engine, "_get_inventory")
+            else booking_engine.inventory
+        )
         held_locks = [
-            v for v in booking_engine.inventory._locks.values()
+            v for v in inv._locks.values()
             if v.get("lock_id") in held_ids
             and v.get("status") == "HELD"
             and (not v.get("expires_at") or v["expires_at"] > now_utc)
@@ -338,7 +357,7 @@ async def payment_gateway_webhook(
             from backend.app.api.v1.whatsapp import BOOKING_ENGINE
             for phone, sess in list(BOOKING_ENGINE.sessions.items()):
                 if getattr(sess, "pending_txn_ref", None) == txn_ref:
-                    matching_wa_phone = phone
+                    matching_wa_phone = getattr(sess, "customer_phone", None) or phone
                     matching_wa_sess = sess
                     break
         except Exception as e:
@@ -432,6 +451,7 @@ async def payment_gateway_webhook(
                     txn_ref=txn_ref,
                     paid_full=paid_full_flag,
                     base_url=base_url,
+                    turf_id=turf_id_val,
                     persist_db=False,
                 )
                 return {
@@ -548,6 +568,95 @@ async def payment_gateway_webhook(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
+def _parse_optional_uuid(val: Any) -> Optional[uuid.UUID]:
+    """Parses a UUID value cleanly, returning None if absent or malformed."""
+    if not val:
+        return None
+    if isinstance(val, uuid.UUID):
+        return val
+    try:
+        return uuid.UUID(str(val).strip())
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def _parse_optional_bool(val: Any) -> Optional[bool]:
+    """Parses a boolean or boolean-like string from link_notes, returning None if unset."""
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return val
+    text = str(val).strip().lower()
+    if text in ("true", "1", "yes"):
+        return True
+    if text in ("false", "0", "no"):
+        return False
+    return None
+
+
+def _extract_cashfree_link_notes(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Extracts link_notes (or order_tags fallback) from a Cashfree webhook payload."""
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    order_data = data.get("order") if isinstance(data.get("order"), dict) else {}
+    order_tags = order_data.get("order_tags") if isinstance(order_data.get("order_tags"), dict) else {}
+    notes = data.get("link_notes") or payload.get("link_notes") or order_tags or {}
+    return notes if isinstance(notes, dict) else {}
+
+
+async def _resolve_webhook_is_demo(
+    link_notes: Dict[str, Any],
+    session: AsyncSession,
+) -> Optional[bool]:
+    """Resolves authoritative is_demo for Cashfree HMAC verification.
+
+    Checks DB Turf.is_demo via link_notes.turf_id first, then slot_id, then
+    booking_id (authoritative), falling back to link_notes.is_demo only if
+    no DB Turf row can be resolved.
+    """
+    turf_uuid = _parse_optional_uuid(link_notes.get("turf_id"))
+    if turf_uuid is not None and Turf is not None:
+        try:
+            t_res = await session.execute(select(Turf).where(Turf.id == turf_uuid))
+            turf = t_res.scalar_one_or_none()
+            if turf is not None:
+                return bool(getattr(turf, "is_demo", False))
+        except Exception as e:
+            logger.warning("Failed to lookup Turf.is_demo for turf_id=%s: %s", turf_uuid, e)
+
+    slot_uuid = _parse_optional_uuid(link_notes.get("slot_id"))
+    if slot_uuid is not None and Turf is not None:
+        try:
+            s_res = await session.execute(select(Slot.turf_id).where(Slot.id == slot_uuid))
+            resolved_turf_id = s_res.scalar_one_or_none()
+            if resolved_turf_id is not None:
+                t_res = await session.execute(select(Turf).where(Turf.id == resolved_turf_id))
+                turf = t_res.scalar_one_or_none()
+                if turf is not None:
+                    return bool(getattr(turf, "is_demo", False))
+        except Exception as e:
+            logger.warning("Failed to lookup Turf.is_demo for slot_id=%s: %s", slot_uuid, e)
+
+    booking_ref_raw = str(link_notes.get("booking_id") or "").strip()
+    if booking_ref_raw and Turf is not None:
+        try:
+            clean_ref = booking_ref_raw.lstrip("#")
+            b_res = await session.execute(
+                select(Booking.turf_id).where(
+                    Booking.booking_ref.in_([booking_ref_raw, clean_ref, f"#{clean_ref}"])
+                )
+            )
+            resolved_turf_id = b_res.scalar_one_or_none()
+            if resolved_turf_id is not None:
+                t_res = await session.execute(select(Turf).where(Turf.id == resolved_turf_id))
+                turf = t_res.scalar_one_or_none()
+                if turf is not None:
+                    return bool(getattr(turf, "is_demo", False))
+        except Exception as e:
+            logger.warning("Failed to lookup Turf.is_demo for booking_id=%s: %s", booking_ref_raw, e)
+
+    return _parse_optional_bool(link_notes.get("is_demo"))
+
+
 @public_router.post("/webhook/cashfree")
 async def cashfree_webhook(
     request: Request,
@@ -557,6 +666,8 @@ async def cashfree_webhook(
 ):
     """Cashfree Webhook Handler (POST /api/v1/payments/webhook/cashfree).
 
+    Peeks link_notes.turf_id (DB Turf.is_demo) or link_notes.is_demo before signature
+    verification to select the matching Sandbox or Live webhook secret.
     Verifies raw-body HMAC-SHA256 signature + timestamp drift (<=300s).
     Processes PAYMENT_LINK_EVENT (PAID / EXPIRED / CANCELLED).
     Idempotent on Payment.transaction_id == txn_ref.
@@ -568,6 +679,18 @@ async def cashfree_webhook(
     timestamp = x_webhook_timestamp or request.headers.get("x-webhook-timestamp", "")
     is_test = (settings.ENVIRONMENT or "").strip().lower() == "test"
     test_bypass = request.headers.get("x-test-bypass-signature", "").lower() == "true"
+
+    # Peek link_notes before signature verification to determine Sandbox vs Live secret
+    peeked_payload: Dict[str, Any] = {}
+    try:
+        parsed_peek = json.loads(raw_body.decode("utf-8"))
+        if isinstance(parsed_peek, dict):
+            peeked_payload = parsed_peek
+    except Exception:
+        peeked_payload = {}
+
+    peek_notes = _extract_cashfree_link_notes(peeked_payload)
+    resolved_is_demo = await _resolve_webhook_is_demo(peek_notes, session)
 
     if not (is_test and test_bypass):
         if not timestamp:
@@ -596,16 +719,24 @@ async def cashfree_webhook(
                 detail="Missing webhook signature header (x-webhook-signature)",
             )
 
-        secret = (settings.CASHFREE_SECRET_KEY or "").strip()
+        secret = get_cashfree_webhook_secret(is_demo=resolved_is_demo)
         if not secret:
-            logger.error("Cashfree secret key not configured in settings.")
+            logger.error(
+                "Cashfree secret key not configured in settings (is_demo=%s).",
+                resolved_is_demo,
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid Cashfree signature (unconfigured secret)",
             )
 
-        if not verify_cashfree_webhook_signature(raw_body=raw_body, signature=signature, timestamp=timestamp, secret_key=secret):
-            logger.warning("Invalid Cashfree webhook signature.")
+        if not verify_cashfree_webhook_signature(
+            raw_body=raw_body,
+            signature=signature,
+            timestamp=timestamp,
+            secret_key=secret,
+        ):
+            logger.warning("Invalid Cashfree webhook signature (is_demo=%s).", resolved_is_demo)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid Cashfree signature",
@@ -616,10 +747,20 @@ async def cashfree_webhook(
     except Exception:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload")
 
-    return await _process_cashfree_event(payload=payload, session=session)
+    return await _process_cashfree_event(
+        payload=payload,
+        session=session,
+        is_demo=resolved_is_demo,
+        bypass_env_check=(is_test and test_bypass),
+    )
 
 
-async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
+async def _process_cashfree_event(
+    payload: dict,
+    session: AsyncSession,
+    is_demo: Optional[bool] = None,
+    bypass_env_check: bool = False,
+) -> dict:
     """Core processor for Cashfree webhook events and on-demand status syncs."""
     data = payload.get("data", payload)
     event_type = str(payload.get("type") or "").upper()
@@ -660,9 +801,11 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
     amount_val = data.get("link_amount_paid") or data.get("link_amount") or order_data.get("order_amount") or 0.0
     amount_paid = to_money(Decimal(str(amount_val)))
 
-    link_notes = data.get("link_notes") or payload.get("link_notes") or {}
+    link_notes = _extract_cashfree_link_notes(payload)
     booking_id_note = link_notes.get("booking_id")
     slot_id_note = link_notes.get("slot_id")
+    turf_id_note_uuid = _parse_optional_uuid(link_notes.get("turf_id"))
+    customer_id_note = str(link_notes.get("customer_id") or "").strip() or None
     payment_type_note = str(link_notes.get("payment_type", "ADVANCE")).upper()
     is_full_payment = (payment_type_note == "FULL")
     try:
@@ -672,8 +815,8 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
 
     # ---- Structured INFO log so we can trace every Cashfree webhook hit in Uvicorn ----
     logger.info(
-        "Cashfree webhook received | link_id=%r | link_status=%r | customer_phone=%r | txn_ref=%r",
-        link_id, link_status, _raw_cust_phone, txn_ref,
+        "Cashfree webhook received | link_id=%r | link_status=%r | customer_phone=%r | txn_ref=%r | turf_id=%r | customer_id=%r",
+        link_id, link_status, _raw_cust_phone, txn_ref, turf_id_note_uuid, customer_id_note,
     )
 
     # For PAID events, require a valid transaction reference
@@ -710,22 +853,23 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
                 or (booking_id_note and getattr(sess, "booking_ref", None) == booking_id_note)
             ):
                 matching_session = sess
-                matching_phone = phone
+                matching_phone = getattr(sess, "customer_phone", None) or phone
                 logger.info(
                     "Cashfree webhook: session matched by link_id/booking_ref | phone=%r | link_id=%r",
-                    phone, link_id,
+                    matching_phone, link_id,
                 )
                 break
 
         # Phase-2 fallback: match by customer_phone when link_id lookup found nothing
         if not matching_session and _norm_phone:
             for phone, sess in list(BOOKING_ENGINE.sessions.items()):
-                if phone == _norm_phone or phone == _raw_cust_phone:
+                sess_cust_phone = getattr(sess, "customer_phone", None) or phone
+                if sess_cust_phone in (_norm_phone, _raw_cust_phone) or phone in (_norm_phone, _raw_cust_phone):
                     matching_session = sess
-                    matching_phone = phone
+                    matching_phone = sess_cust_phone
                     logger.info(
                         "Cashfree webhook: session matched by customer_phone fallback | phone=%r",
-                        phone,
+                        matching_phone,
                     )
                     break
     except Exception as e:
@@ -768,6 +912,95 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
         except Exception:
             pass
 
+    # Resolve authoritative Turf, Customer, is_demo, and Easy Split settlement_status
+    resolved_turf_id = (
+        (slot.turf_id if slot else None)
+        or turf_id_note_uuid
+        or (getattr(matching_session, "turf_id", None) if matching_session else None)
+        or DEFAULT_TURF_ID
+    )
+    turf_id_val = coerce_uuid(resolved_turf_id)
+
+    turf_obj = None
+    if Turf is not None:
+        try:
+            t_res = await session.execute(select(Turf).where(Turf.id == turf_id_val))
+            turf_obj = t_res.scalar_one_or_none()
+        except Exception as e:
+            logger.warning("Error loading Turf %s in Cashfree webhook: %s", turf_id_val, e)
+
+    if turf_obj is not None:
+        effective_is_demo = bool(getattr(turf_obj, "is_demo", False))
+    elif is_demo is not None:
+        effective_is_demo = is_demo
+    else:
+        effective_is_demo = bool(_parse_optional_bool(link_notes.get("is_demo")))
+
+    if not bypass_env_check and is_demo is not None and is_demo != effective_is_demo:
+        logger.warning(
+            "Cashfree webhook environment mismatch: verified_is_demo=%s vs authoritative_is_demo=%s (turf_id=%s)",
+            is_demo,
+            effective_is_demo,
+            turf_id_val,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Cashfree webhook environment mismatch",
+        )
+
+    def _build_venue_whatsapp_client():
+        from backend.app.services.whatsapp_client import WhatsAppClient
+        from backend.app.core.security import decrypt_waba_token
+
+        wa_token = ""
+        wa_phone_id = ""
+        if turf_obj is not None:
+            enc_tok = getattr(turf_obj, "waba_access_token_enc", None)
+            if enc_tok:
+                try:
+                    wa_token = decrypt_waba_token(enc_tok) or ""
+                except Exception as dec_err:
+                    logger.warning(
+                        "Failed to decrypt WABA token for turf %s: %s",
+                        getattr(turf_obj, "id", None),
+                        dec_err,
+                    )
+            wa_phone_id = getattr(turf_obj, "whatsapp_phone_number_id", None) or ""
+        if not wa_token:
+            wa_token = (
+                getattr(settings, "META_WHATSAPP_TOKEN", "")
+                or getattr(settings, "WHATSAPP_ACCESS_TOKEN", "")
+            )
+        if not wa_phone_id:
+            wa_phone_id = getattr(settings, "META_PHONE_ID", "")
+        return WhatsAppClient(token=wa_token, phone_number_id=wa_phone_id)
+
+    customer_id_val: Optional[str] = (
+        customer_id_note
+        or (str(getattr(turf_obj, "customer_id", "") or "").strip() if turf_obj is not None else None)
+        or (str(getattr(matching_session, "customer_id", "") or "").strip() if matching_session is not None else None)
+        or None
+    )
+
+    customer_obj = None
+    if Customer is not None and customer_id_val:
+        try:
+            c_res = await session.execute(select(Customer).where(Customer.id == customer_id_val))
+            customer_obj = c_res.scalar_one_or_none()
+        except Exception as e:
+            logger.warning("Error loading Customer %s in Cashfree webhook: %s", customer_id_val, e)
+
+    vendor_id_val = (
+        (getattr(customer_obj, "cashfree_vendor_id", None) or "").strip()
+        if customer_obj is not None
+        else ""
+    )
+    settlement_status = (
+        "EASY_SPLIT_SCHEDULED"
+        if (vendor_id_val and not effective_is_demo)
+        else "PENDING_KYC"
+    )
+
     now_utc = datetime.now(timezone.utc)
 
     # Branch 1: Link is PAID
@@ -805,7 +1038,6 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
 
         # Late Webhook Handler: Issue Credit Voucher & avoid double-booking
         if is_late:
-            turf_id_val = slot.turf_id if slot else (getattr(matching_session, "turf_id", None) or DEFAULT_TURF_ID)
             voucher = await handle_late_webhook(
                 session=session,
                 turf_id=turf_id_val,
@@ -817,8 +1049,7 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
             v_code = getattr(voucher, "code", None) or str(voucher.id)[:8].upper()
             if matching_phone:
                 try:
-                    from backend.app.services.whatsapp_client import WhatsAppClient
-                    wa_client = WhatsAppClient(token=settings.META_WHATSAPP_TOKEN, phone_number_id=settings.META_PHONE_ID)
+                    wa_client = _build_venue_whatsapp_client()
                     msg = (
                         f"⚠️ *Payment Received After Hold Expiry*\n\n"
                         f"Your payment of ₹{amount_paid} was received, but the slot was released because the 5-minute hold expired.\n\n"
@@ -840,10 +1071,8 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
         # Active Hold: Confirm booking, lock slot, update ledger, dispatch pass
         booking_ref = ""
         bal_due = 0.0
-        turf_id_val = DEFAULT_TURF_ID
 
         if slot:
-            turf_id_val = slot.turf_id
             booking = await confirm_booking(
                 session=session,
                 slot_id=slot.id,
@@ -858,9 +1087,32 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
             bal_due = float(to_money(booking.balance_due))
             if matching_session is not None:
                 matching_session.booking_ref = booking_ref
+
+            # Reconcile Phase 1B customer_id and Easy Split settlement_status on ledger & balance
+            ledger_updated = False
+            el_stmt = select(TurfEscrowLedger).where(TurfEscrowLedger.booking_id == booking.id)
+            el_res = await session.execute(el_stmt)
+            el_row = el_res.scalar_one_or_none()
+            if el_row is not None:
+                if hasattr(el_row, "customer_id") and customer_id_val is not None:
+                    el_row.customer_id = customer_id_val
+                    ledger_updated = True
+                if el_row.settlement_status != settlement_status:
+                    el_row.settlement_status = settlement_status
+                    ledger_updated = True
+
+            if customer_id_val is not None and hasattr(TurfBalance, "customer_id"):
+                tb_stmt = select(TurfBalance).where(TurfBalance.turf_id == turf_id_val).with_for_update()
+                tb_res = await session.execute(tb_stmt)
+                tb_row = tb_res.scalar_one_or_none()
+                if tb_row is not None and not getattr(tb_row, "customer_id", None):
+                    tb_row.customer_id = customer_id_val
+                    ledger_updated = True
+
+            if ledger_updated:
+                await session.commit()
         else:
             booking_ref = (matching_session.booking_ref if matching_session else booking_id_note) or f"#PB-{txn_ref[:6]}"
-            turf_id_val = (getattr(matching_session, "turf_id", None) if matching_session else None) or DEFAULT_TURF_ID
             new_pmt = Payment(
                 id=uuid.uuid4(),
                 booking_id=None,
@@ -871,7 +1123,7 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
             )
             session.add(new_pmt)
 
-            # Credit TurfBalance & EscrowLedger
+            # Credit TurfBalance & EscrowLedger with customer_id and settlement_status
             hours_dec = Decimal(str(hours))
             platform_fee = to_money(Decimal("20.00") * hours_dec)
             if is_full_payment:
@@ -879,14 +1131,17 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
             else:
                 owner_share = to_money(Decimal("80.00") * hours_dec)
 
-            escrow_entry = TurfEscrowLedger(
-                turf_id=turf_id_val,
-                booking_id=None,
-                total_collected=amount_paid,
-                turf_owner_share=owner_share,
-                platform_fee=platform_fee,
-                settlement_status="PENDING_KYC",
-            )
+            escrow_kwargs: Dict[str, Any] = {
+                "turf_id": turf_id_val,
+                "booking_id": None,
+                "total_collected": amount_paid,
+                "turf_owner_share": owner_share,
+                "platform_fee": platform_fee,
+                "settlement_status": settlement_status,
+            }
+            if hasattr(TurfEscrowLedger, "customer_id") and customer_id_val is not None:
+                escrow_kwargs["customer_id"] = customer_id_val
+            escrow_entry = TurfEscrowLedger(**escrow_kwargs)
             session.add(escrow_entry)
 
             tb_stmt = select(TurfBalance).where(TurfBalance.turf_id == turf_id_val).with_for_update()
@@ -895,13 +1150,18 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
             if tb:
                 tb.balance = to_money((tb.balance or Decimal("0.00")) + owner_share)
                 tb.platform_revenue = to_money((tb.platform_revenue or Decimal("0.00")) + platform_fee)
+                if hasattr(tb, "customer_id") and customer_id_val is not None and not getattr(tb, "customer_id", None):
+                    tb.customer_id = customer_id_val
             else:
-                tb = TurfBalance(
-                    turf_id=turf_id_val,
-                    balance=owner_share,
-                    platform_revenue=platform_fee,
-                    platform_dues=ZERO,
-                )
+                tb_kwargs: Dict[str, Any] = {
+                    "turf_id": turf_id_val,
+                    "balance": owner_share,
+                    "platform_revenue": platform_fee,
+                    "platform_dues": ZERO,
+                }
+                if hasattr(TurfBalance, "customer_id") and customer_id_val is not None:
+                    tb_kwargs["customer_id"] = customer_id_val
+                tb = TurfBalance(**tb_kwargs)
                 session.add(tb)
             await session.commit()
 
@@ -916,7 +1176,9 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
                 sender=matching_phone,
                 txn_ref=txn_ref,
                 paid_full=is_full_payment or getattr(matching_session, "pending_paid_full", False),
+                client=_build_venue_whatsapp_client(),
                 base_url=base_url,
+                turf_id=turf_id_val,
                 persist_db=False if slot is not None else True,
             )
         else:
@@ -928,12 +1190,8 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
                     cust_phone, booking_ref, txn_ref,
                 )
                 try:
-                    from backend.app.services.whatsapp_client import WhatsAppClient
                     from backend.app.core.security import generate_match_pass_signature
-                    wa_client = WhatsAppClient(
-                        token=settings.META_WHATSAPP_TOKEN,
-                        phone_number_id=settings.META_PHONE_ID,
-                    )
+                    wa_client = _build_venue_whatsapp_client()
                     # 1) Match Pass confirmation text
                     bal_text = f"Balance due at venue: *₹{bal_due:,.0f}*" if bal_due > 0 else "✅ *Fully Paid!*"
                     ticket_msg = (
@@ -981,6 +1239,8 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
             "booking_ref": booking_ref,
             "txn_ref": txn_ref,
             "balance_due": bal_due,
+            "settlement_status": settlement_status,
+            "is_demo": effective_is_demo,
         }
 
     # Branch 2: Link is EXPIRED or CANCELLED
@@ -996,10 +1256,9 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
 
         if matching_phone:
             try:
-                BOOKING_ENGINE.inventory.release_customer_holds(matching_phone)
-                BOOKING_ENGINE.reset_session(matching_phone, preserve_ground=False)
-                from backend.app.services.whatsapp_client import WhatsAppClient
-                wa_client = WhatsAppClient(token=settings.META_WHATSAPP_TOKEN, phone_number_id=settings.META_PHONE_ID)
+                BOOKING_ENGINE._get_inventory(turf_id_val).release_customer_holds(matching_phone)
+                BOOKING_ENGINE.reset_session(matching_phone, preserve_ground=False, turf_id=turf_id_val)
+                wa_client = _build_venue_whatsapp_client()
                 msg = (
                     "ℹ️ *Hold Expired / Cancelled*\n\n"
                     "Your temporary slot hold has expired and has been made available to other players.\n"
@@ -1009,7 +1268,6 @@ async def _process_cashfree_event(payload: dict, session: AsyncSession) -> dict:
             except Exception as e:
                 logger.warning("Error dispatching hold release notice: %s", e)
 
-        turf_id_val = slot.turf_id if slot else DEFAULT_TURF_ID
         slot_id_str = str(slot.id) if slot else link_id
 
         await ws_manager.broadcast_event(

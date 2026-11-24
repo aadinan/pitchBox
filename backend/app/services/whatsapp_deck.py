@@ -89,12 +89,17 @@ class BookingSessionState(BaseModel):
     """Persistent or In-Memory Omni-Step WhatsApp Conversation Session."""
     customer_phone: str
     customer_name: Optional[str] = None
+    customer_id: str = "cust_demo_001"
+    is_demo: bool = True
     turf_id: Optional[uuid.UUID] = None
     ground_id: Optional[str] = None
     date: Optional[str] = None              # YYYY-MM-DD
     day_part: Optional[str] = None          # MORNING, AFTERNOON, FLOODLIGHT
     start_time: Optional[str] = None        # HH:MM (24-hr)
     duration_minutes: int = 60
+    standard_rate: Optional[float] = None
+    prime_rate: Optional[float] = None
+    cashfree_vendor_id: Optional[str] = None
     held_slot_ids: List[str] = Field(default_factory=list)
     total_amount: float = 0.0
     advance_amount: float = 0.0
@@ -110,7 +115,11 @@ class BookingSessionState(BaseModel):
     cashfree_link_url: Optional[str] = None
 
     def recalculate_pricing(self) -> None:
-        """Calculates Total Ground Fee, Linear ₹100/hr Advance, and Balance Due."""
+        """Calculates Total Ground Fee, Linear ₹100/hr Advance, and Balance Due.
+
+        Uses venue-level standard_rate / prime_rate overrides when set on session
+        (non-demo venues), falling back to GROUND_CATALOG defaults when None.
+        """
         if not self.ground_id or self.ground_id not in GROUND_CATALOG:
             self.total_amount = 0.0
             self.advance_amount = 0.0
@@ -128,7 +137,13 @@ class BookingSessionState(BaseModel):
         elif self.day_part and self.day_part.upper() in (DayPart.MORNING.value, DayPart.AFTERNOON.value):
             is_prime = False
 
-        hourly_rate = cat_entry.get("prime_rate" if is_prime else "day_rate", cat_entry.get("hourly_rate", 1000.0))
+        if is_prime and self.prime_rate is not None:
+            hourly_rate = float(self.prime_rate)
+        elif (not is_prime) and self.standard_rate is not None:
+            hourly_rate = float(self.standard_rate)
+        else:
+            hourly_rate = cat_entry.get("prime_rate" if is_prime else "day_rate", cat_entry.get("hourly_rate", 1000.0))
+
         hours = max(1.0, self.duration_minutes / 60.0)
         advance_units = max(1, math.ceil(self.duration_minutes / 60.0))
 

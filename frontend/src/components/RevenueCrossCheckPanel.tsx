@@ -13,9 +13,7 @@ const DEFAULT_SUMMARY: LedgerSummary = {
   owner_net_share: 0,
   platform_fee_total: 0,
   monthly_platform_fee: 0,
-  monthly_fee_cap: 2999,
-  is_cap_reached: false,
-  fee_cap_progress: 0,
+  monthly_fee_cap: null,
   soundbox_upi_total: 0,
   cash_total: 0,
   split_total: 0,
@@ -74,8 +72,6 @@ export const RevenueCrossCheckPanel: React.FC<RevenueCrossCheckPanelProps> = ({
   useEffect(() => {
     fetchSummary();
   }, [fetchSummary]);
-
-  const progressWidth = Math.min(Math.max(summary.fee_cap_progress, 0), 100);
 
   return (
     <section
@@ -152,7 +148,7 @@ export const RevenueCrossCheckPanel: React.FC<RevenueCrossCheckPanelProps> = ({
         </div>
       </div>
 
-      {/* 3. Advance Breakdown */}
+      {/* 3. Advance & Uncapped Platform Fee Breakdown */}
       <div className="bg-[#0F1927] border border-gray-800 rounded-xl p-3.5 space-y-2.5">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div className="p-2.5 rounded-lg bg-[#090D16] border border-gray-800">
@@ -178,41 +174,26 @@ export const RevenueCrossCheckPanel: React.FC<RevenueCrossCheckPanelProps> = ({
           </div>
 
           <div className="p-2.5 rounded-lg bg-[#090D16] border border-gray-800">
-            <p className="font-bold text-gray-400 uppercase">Platform Fee</p>
-            <p className="text-sm font-mono font-black text-white mt-0.5">
+            <p className="font-bold text-gray-400 uppercase">
+              Platform Fee (₹20/hr)
+            </p>
+            <p
+              data-testid="crosscheck-platform-fee"
+              className="text-sm font-mono font-black text-white mt-0.5"
+            >
               ₹{summary.monthly_platform_fee.toLocaleString('en-IN')}{' '}
               <span className="text-xs text-[#06B6D4]">
-                ({summary.fee_cap_progress.toFixed(0)}% of ₹2,999/month cap)
+                (₹20/hr uncapped)
               </span>
             </p>
           </div>
         </div>
 
-        {summary.is_cap_reached && (
-          <div
-            data-testid="cap-reached-badge"
-            className="px-3 py-2 rounded-xl bg-[#F43F5E]/20 border-2 border-[#F43F5E] text-[#F43F5E] text-xs font-black uppercase tracking-wide flex items-center justify-between"
-          >
-            <span>✅ CAP REACHED — No more fees this month</span>
-            <span className="font-mono">₹2,999 / ₹2,999</span>
-          </div>
-        )}
-
-        {/* 4. Monthly Fee Cap Progress Bar */}
-        <div className="space-y-1 pt-1">
-          <div className="flex items-center justify-between text-xs font-black uppercase">
-            <span className="text-gray-300">Monthly Fee Cap</span>
-            <span className="font-mono text-[#06B6D4]">
-              {summary.fee_cap_progress.toFixed(0)}% of ₹2,999/month cap
-            </span>
-          </div>
-          <div className="w-full h-3 bg-[#0F1927] border border-gray-700 rounded-full overflow-hidden">
-            <div
-              data-testid="fee-cap-progress-bar"
-              className="h-full bg-[#06B6D4] transition-all duration-300"
-              style={{ width: `${progressWidth}%` }}
-            />
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-gray-400 pt-1">
+          <span>Transparent Pay-Per-Hour Billing • Flat ₹20/hr uncapped</span>
+          <span className="font-mono text-[#06B6D4]">
+            Today&apos;s Fee: ₹{summary.platform_fee_total.toLocaleString('en-IN')}
+          </span>
         </div>
       </div>
     </section>

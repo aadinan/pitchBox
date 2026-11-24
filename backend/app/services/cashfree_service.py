@@ -1,17 +1,18 @@
-"""PitchBox Cashfree Payment Gateway Integration Service.
+"""Cashfree Payment Gateway Integration Service for PitchBox.
 
-Provides Payment Links (v2025-01-01 / latest) generation, dynamic UPI intent links,
-cancellation, and Base64 HMAC-SHA256 signature verification.
+Creates dynamic Cashfree Payment Links (via PG API v2025-01-01 / 2026-01-01) with
+UPI-first checkout, enforces Demo Sandbox vs Live Easy Split isolation, and
+provides raw-body HMAC-SHA256 webhook signature verification.
 """
-import time
 import base64
-import hmac
 import hashlib
+import hmac
 import logging
-import random
-from typing import Optional, Dict, Any, Union
+import time
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from datetime import datetime, timezone, timedelta
+from typing import Any, Dict, List, Optional, Union
+
 try:
     from zoneinfo import ZoneInfo
     IST = ZoneInfo("Asia/Kolkata")
@@ -24,6 +25,26 @@ from backend.app.core.config import settings
 
 logger = logging.getLogger("pitchbox.cashfree")
 
+CASHFREE_SANDBOX_BASE_URL = "https://sandbox.cashfree.com/pg"
+CASHFREE_LIVE_BASE_URL = "https://api.cashfree.com/pg"
+
+
+def get_cashfree_webhook_secret(is_demo: Optional[bool] = None) -> str:
+    """Resolves the Cashfree HMAC webhook secret for Sandbox (is_demo=True) or Live (is_demo=False)."""
+    if is_demo is True:
+        return (
+            getattr(settings, "CASHFREE_SANDBOX_SECRET_KEY", None)
+            or getattr(settings, "CASHFREE_SECRET_KEY", None)
+            or ""
+        ).strip()
+    if is_demo is False:
+        return (
+            getattr(settings, "CASHFREE_LIVE_SECRET_KEY", None)
+            or getattr(settings, "CASHFREE_SECRET_KEY", None)
+            or ""
+        ).strip()
+    return (getattr(settings, "CASHFREE_SECRET_KEY", None) or "").strip()
+
 
 def verify_cashfree_webhook_signature(
     raw_body: bytes,
@@ -31,6 +52,7 @@ def verify_cashfree_webhook_signature(
     timestamp: str,
     secret_key: Optional[str] = None,
     max_drift_seconds: int = 300,
+    is_demo: Optional[bool] = None,
 ) -> bool:
     """Verifies Cashfree webhook signature using Base64(HMAC-SHA256(timestamp + raw_body, secret)).
 
@@ -52,9 +74,9 @@ def verify_cashfree_webhook_signature(
         logger.warning("Invalid Cashfree webhook timestamp format: %s", timestamp)
         return False
 
-    secret = (secret_key or settings.CASHFREE_SECRET_KEY or "").strip()
+    secret = (secret_key or get_cashfree_webhook_secret(is_demo=is_demo) or "").strip()
     if not secret:
-        logger.warning("Cashfree secret key not configured for webhook verification.")
+        logger.warning("Cashfree secret key not configured for webhook verification (is_demo=%s).", is_demo)
         return False
 
     try:
@@ -68,7 +90,7 @@ def verify_cashfree_webhook_signature(
 
 
 class CashfreeService:
-    """Cashfree Payment Gateway Integration Client."""
+    """Cashfree Payment Gateway Integration Client with Sandbox/Live isolation & Easy Split."""
 
     def __init__(
         self,
@@ -77,20 +99,80 @@ class CashfreeService:
         api_version: Optional[str] = None,
         base_url: Optional[str] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
+        is_demo: Optional[bool] = None,
     ):
         self._app_id = app_id
         self._secret_key = secret_key
         self._api_version = api_version
         self._base_url = base_url
         self._transport = transport
+        self._is_demo = is_demo
+
+    def _resolve_config(self, is_demo: Optional[bool] = None) -> Dict[str, Any]:
+        """Resolves base_url, credentials, and environment label honoring constructor overrides."""
+        effective_is_demo = is_demo if is_demo is not None else self._is_demo
+
+        if effective_is_demo is True:
+            resolved_base_url = (self._base_url or CASHFREE_SANDBOX_BASE_URL).rstrip("/")
+            resolved_app_id = (
+                self._app_id
+                or getattr(settings, "CASHFREE_SANDBOX_APP_ID", None)
+                or getattr(settings, "CASHFREE_APP_ID", None)
+                or ""
+            ).strip()
+            resolved_secret_key = (
+                self._secret_key
+                or getattr(settings, "CASHFREE_SANDBOX_SECRET_KEY", None)
+                or getattr(settings, "CASHFREE_SECRET_KEY", None)
+                or ""
+            ).strip()
+            env_label = "SANDBOX"
+        elif effective_is_demo is False:
+            resolved_base_url = (self._base_url or CASHFREE_LIVE_BASE_URL).rstrip("/")
+            resolved_app_id = (
+                self._app_id
+                or getattr(settings, "CASHFREE_LIVE_APP_ID", None)
+                or getattr(settings, "CASHFREE_APP_ID", None)
+                or ""
+            ).strip()
+            resolved_secret_key = (
+                self._secret_key
+                or getattr(settings, "CASHFREE_LIVE_SECRET_KEY", None)
+                or getattr(settings, "CASHFREE_SECRET_KEY", None)
+                or ""
+            ).strip()
+            env_label = "LIVE"
+        else:
+            resolved_base_url = (self._base_url or settings.cashfree_base_url).rstrip("/")
+            inferred_demo = "sandbox" in resolved_base_url.lower()
+            effective_is_demo = inferred_demo
+            resolved_app_id = (
+                self._app_id
+                or getattr(settings, "CASHFREE_APP_ID", None)
+                or ""
+            ).strip()
+            resolved_secret_key = (
+                self._secret_key
+                or getattr(settings, "CASHFREE_SECRET_KEY", None)
+                or ""
+            ).strip()
+            env_label = "SANDBOX" if inferred_demo else "LIVE"
+
+        return {
+            "is_demo": effective_is_demo,
+            "environment": env_label,
+            "base_url": resolved_base_url,
+            "app_id": resolved_app_id,
+            "secret_key": resolved_secret_key,
+        }
 
     @property
     def app_id(self) -> str:
-        return (self._app_id or settings.CASHFREE_APP_ID or "").strip()
+        return self._resolve_config(self._is_demo)["app_id"]
 
     @property
     def secret_key(self) -> str:
-        return (self._secret_key or settings.CASHFREE_SECRET_KEY or "").strip()
+        return self._resolve_config(self._is_demo)["secret_key"]
 
     @property
     def api_version(self) -> str:
@@ -98,14 +180,13 @@ class CashfreeService:
 
     @property
     def base_url(self) -> str:
-        if self._base_url:
-            return self._base_url.rstrip("/")
-        return settings.cashfree_base_url.rstrip("/")
+        return self._resolve_config(self._is_demo)["base_url"]
 
-    def get_headers(self) -> Dict[str, str]:
+    def get_headers(self, is_demo: Optional[bool] = None) -> Dict[str, str]:
+        cfg = self._resolve_config(is_demo)
         return {
-            "x-client-id": self.app_id,
-            "x-client-secret": self.secret_key,
+            "x-client-id": cfg["app_id"],
+            "x-client-secret": cfg["secret_key"],
             "x-api-version": self.api_version,
             "Content-Type": "application/json",
         }
@@ -125,12 +206,22 @@ class CashfreeService:
         description: Optional[str] = None,
         expiry_minutes: Optional[int] = None,
         notes: Optional[Dict[str, str]] = None,
+        is_demo: Optional[bool] = None,
+        vendor_id: Optional[str] = None,
+        owner_share_inr: Optional[Union[Decimal, float]] = None,
+        order_splits: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Creates a Cashfree Payment Link (POST /links).
 
         link_amount is formatted as rupees with 2 decimal places (e.g., 100.00).
         link_expiry_time is set to an ISO-8601 IST timestamp (now + link_expiry_minutes).
+        Routes to Sandbox when is_demo=True and Live when is_demo=False.
+        Attaches Easy Split order_splits only when is_demo is False.
         """
+        cfg = self._resolve_config(is_demo)
+        effective_is_demo: bool = cfg["is_demo"]
+        env_label: str = cfg["environment"]
+
         resolved_amount = link_amount if link_amount is not None else (amount if amount is not None else 100.00)
         resolved_purpose = link_purpose or description or "PitchBox Slot Booking"
         resolved_notes = link_notes if link_notes is not None else (notes or {})
@@ -158,7 +249,7 @@ class CashfreeService:
 
         amount_val = round(float(resolved_amount), 2)
 
-        payload = {
+        payload: Dict[str, Any] = {
             "link_id": link_id,
             "link_amount": amount_val,
             "link_currency": "INR",
@@ -177,12 +268,31 @@ class CashfreeService:
             "link_notes": resolved_notes,
         }
 
-        endpoint = f"{self.base_url}/links"
-        headers = self.get_headers()
+        # Easy Split: ONLY attach order_splits when is_demo is explicitly False (Live)
+        resolved_order_splits: Optional[List[Dict[str, Any]]] = None
+        if effective_is_demo is False:
+            if order_splits:
+                resolved_order_splits = list(order_splits)
+            elif vendor_id and str(vendor_id).strip() and owner_share_inr is not None:
+                resolved_order_splits = [
+                    {
+                        "vendor_id": str(vendor_id).strip(),
+                        "amount": round(float(owner_share_inr), 2),
+                    }
+                ]
+            if resolved_order_splits:
+                payload["order_splits"] = resolved_order_splits
+
+        endpoint = f"{cfg['base_url']}/links"
+        headers = {
+            "x-client-id": cfg["app_id"],
+            "x-client-secret": cfg["secret_key"],
+            "x-api-version": self.api_version,
+            "Content-Type": "application/json",
+        }
 
         # Offline / test environment mock fallback
         is_test_env = (settings.ENVIRONMENT or "").strip().lower() in ("test", "development")
-        has_mock_keys = not self.app_id or "TEST" in self.app_id or "cfsk_ma_test" in self.secret_key
 
         client_kwargs: Dict[str, Any] = {"timeout": 10.0}
         if self._transport is not None:
@@ -199,18 +309,21 @@ class CashfreeService:
                         "link_url": data.get("link_url"),
                         "link_status": data.get("link_status", "ACTIVE"),
                         "link_qrcode": data.get("link_qrcode"),
+                        "environment": env_label,
+                        "order_splits": resolved_order_splits,
                         "raw_response": data,
                     }
                 else:
                     logger.warning(
-                        "Cashfree create_payment_link returned %s: %s",
+                        "Cashfree create_payment_link (%s) returned %s: %s",
+                        env_label,
                         resp.status_code,
                         resp.text,
                     )
                     if not is_test_env:
                         resp.raise_for_status()
         except Exception as e:
-            logger.warning("Cashfree create_payment_link network/API error: %s", e)
+            logger.warning("Cashfree create_payment_link (%s) network/API error: %s", env_label, e)
             if not is_test_env:
                 raise
 
@@ -223,13 +336,16 @@ class CashfreeService:
             "link_url": mock_url,
             "link_status": "ACTIVE",
             "link_qrcode": None,
+            "environment": env_label,
+            "order_splits": resolved_order_splits,
             "raw_response": {"mock": True, "link_id": link_id, "amount": amount_val},
         }
 
-    async def get_payment_link(self, link_id: str) -> Dict[str, Any]:
+    async def get_payment_link(self, link_id: str, is_demo: Optional[bool] = None) -> Dict[str, Any]:
         """Fetches active status and details of a Cashfree payment link (GET /links/{link_id})."""
-        endpoint = f"{self.base_url}/links/{link_id}"
-        headers = self.get_headers()
+        cfg = self._resolve_config(is_demo)
+        endpoint = f"{cfg['base_url']}/links/{link_id}"
+        headers = self.get_headers(is_demo=is_demo)
 
         client_kwargs: Dict[str, Any] = {"timeout": 10.0}
         if self._transport is not None:
@@ -246,10 +362,11 @@ class CashfreeService:
 
         return {"link_id": link_id, "link_status": "UNKNOWN"}
 
-    async def cancel_payment_link(self, link_id: str) -> Dict[str, Any]:
+    async def cancel_payment_link(self, link_id: str, is_demo: Optional[bool] = None) -> Dict[str, Any]:
         """Cancels an active Cashfree payment link (POST /links/{link_id}/cancel)."""
-        endpoint = f"{self.base_url}/links/{link_id}/cancel"
-        headers = self.get_headers()
+        cfg = self._resolve_config(is_demo)
+        endpoint = f"{cfg['base_url']}/links/{link_id}/cancel"
+        headers = self.get_headers(is_demo=is_demo)
 
         client_kwargs: Dict[str, Any] = {"timeout": 10.0}
         if self._transport is not None:

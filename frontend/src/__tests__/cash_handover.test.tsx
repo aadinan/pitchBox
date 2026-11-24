@@ -15,9 +15,7 @@ const buildLedgerSummary = (
   owner_net_share: 640,
   platform_fee_total: 160,
   monthly_platform_fee: 1600,
-  monthly_fee_cap: 2999,
-  is_cap_reached: false,
-  fee_cap_progress: 53.35,
+  monthly_fee_cap: null,
   soundbox_upi_total: 4400,
   cash_total: 3300,
   split_total: 0,
@@ -110,23 +108,27 @@ describe('Slice 2 — Cash Handover & Revenue Cross-Check', () => {
     });
   });
 
-  it('RevenueCrossCheckPanel shows cap-reached badge when is_cap_reached = true', async () => {
+  it('RevenueCrossCheckPanel displays uncapped ₹20/hr platform fee without ₹2,999 cap badge', async () => {
     fetchMock.mockResolvedValueOnce({
       ok: true,
       json: async () =>
         buildLedgerSummary({
-          monthly_platform_fee: 2999,
-          is_cap_reached: true,
-          fee_cap_progress: 100,
+          monthly_platform_fee: 4200,
+          platform_fee_total: 240,
+          monthly_fee_cap: null,
         }),
     });
 
     render(<RevenueCrossCheckPanel turf_id={TEST_TURF_ID} />);
 
-    const capBadge = await screen.findByTestId('cap-reached-badge');
-    expect(capBadge.textContent).toContain(
-      '✅ CAP REACHED — No more fees this month'
-    );
+    await waitFor(() => {
+      const feeEl = screen.getByTestId('crosscheck-platform-fee');
+      expect(feeEl.textContent).toContain('4,200');
+      expect(feeEl.textContent).toContain('₹20/hr uncapped');
+    });
+
+    expect(screen.queryByTestId('cap-reached-badge')).toBeNull();
+    expect(screen.queryByText(/2,999/)).toBeNull();
   });
 
   it('ShiftHandoverPanel form submission calls POST /api/v1/admin/shift-close with correct payload', async () => {

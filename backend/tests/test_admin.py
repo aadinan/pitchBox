@@ -14,8 +14,8 @@ from backend.app.models.voucher import CreditVoucher
 
 
 @pytest.mark.asyncio
-async def test_admin_ledger_summary_and_fee_cap(db_session, async_client):
-    """Verifies ledger summary calculation, UPI vs Cash split, and ₹2,999 monthly fee cap."""
+async def test_admin_ledger_summary_and_uncapped_platform_fee(db_session, async_client):
+    """Verifies ledger summary calculation, UPI vs Cash split, and uncapped ₹20/hr monthly fee."""
     turf_id = DEFAULT_TURF_ID
     pitch_id = uuid.uuid4()
     now = datetime.now(timezone.utc)
@@ -118,9 +118,11 @@ async def test_admin_ledger_summary_and_fee_cap(db_session, async_client):
     assert data["soundbox_upi_total"] == 1100.0
     assert data["cash_total"] == 1100.0
     assert data["auto_offset_balance"] == 20.0
-    assert data["monthly_platform_fee"] == 2999.0
-    assert data["is_cap_reached"] is True
-    assert data["fee_cap_progress"] == 100.0
+    assert data["monthly_platform_fee"] == 3200.0
+    assert data["platform_fee_total"] == 3200.0
+    assert data["monthly_fee_cap"] is None
+    assert data["is_cap_reached"] is False
+    assert data["fee_cap_progress"] == 0.0
     assert data["completed_matches_count"] == 2
 
 

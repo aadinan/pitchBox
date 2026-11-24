@@ -391,6 +391,7 @@ async def record_whatsapp_booking_to_store(
     ground_name = _resolve_ground_name(ground_code)
     pitch_type = _resolve_pitch_type(ground_code)
     turf_id = getattr(session_state, "turf_id", None) or DEFAULT_TURF_ID
+    customer_id_val = str(getattr(session_state, "customer_id", None) or "cust_demo_001")
 
     # Decompose FULL_7S into canonical physical unit pitches (no synthetic FULL_7S Slot rows)
     unit_pitch_codes = sorted(["MCGA", "MCGB"]) if ground_code == "FULL_7S" else [ground_code]
@@ -482,6 +483,7 @@ async def record_whatsapp_booking_to_store(
                     pitch_obj = Pitch(
                         id=u_uuid,
                         turf_id=turf_id,
+                        customer_id=customer_id_val,
                         name=u_name,
                         sport=u_sport,
                     )
@@ -538,6 +540,7 @@ async def record_whatsapp_booking_to_store(
                     slot_obj = Slot(
                         id=uuid.uuid4(),
                         turf_id=turf_id,
+                        customer_id=customer_id_val,
                         pitch_id=u_uuid,
                         start_time=sub_st,
                         end_time=sub_et,
@@ -573,6 +576,7 @@ async def record_whatsapp_booking_to_store(
                     id=booking_id,
                     booking_ref=booking_ref,
                     turf_id=turf_id,
+                    customer_id=customer_id_val,
                     pitch_id=primary_pitch_uuid,
                     slot_id=primary_slot.id,
                     ground_id=ground_code,
@@ -603,8 +607,34 @@ async def record_whatsapp_booking_to_store(
         if db is not None:
             await _persist_in_db(db)
         else:
-            async with async_session_factory() as db_session:
-                await _persist_in_db(db_session)
+            override_fn = None
+            try:
+                from backend.app.main import app as fastapi_app
+                override_fn = fastapi_app.dependency_overrides.get(get_db)
+            except Exception:
+                override_fn = None
+
+            if override_fn is not None:
+                dep = override_fn()
+                if hasattr(dep, "__anext__"):
+                    try:
+                        db_session = await dep.__anext__()
+                        await _persist_in_db(db_session)
+                    finally:
+                        try:
+                            await dep.aclose()
+                        except Exception:
+                            pass
+                elif hasattr(dep, "__aenter__"):
+                    async with dep as db_session:
+                        await _persist_in_db(db_session)
+                else:
+                    import inspect
+                    db_session = await dep if inspect.iscoroutine(dep) else dep
+                    await _persist_in_db(db_session)
+            else:
+                async with async_session_factory() as db_session:
+                    await _persist_in_db(db_session)
     except IntegrityError:
         raise
     except Exception as dbe:

@@ -13,6 +13,7 @@ import {
   AuthUser,
 } from './types/turfbox';
 import { LoginView } from './views/LoginView';
+import { PitchBoxHQView } from './views/PitchBoxHQView';
 import { getTodayDateString, toIsoDateTimeRange } from './utils/dateUtils';
 import { useSlotWebSocket } from './hooks/useSlotWebSocket';
 import {
@@ -300,15 +301,28 @@ function extractBookingTurfIdFromLocation(): string | null {
   return null;
 }
 
-export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
+function isHqPathname(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.pathname === '/hq';
+}
+
+interface VenueCrmWorkspaceProps {
+  currentUser: AuthUser;
+  onSignOut: () => void;
+  initialSlotsOverride?: TurfSlot[];
+  initialTab?: NavigationTab;
+}
+
+const VenueCrmWorkspace: React.FC<VenueCrmWorkspaceProps> = ({
+  currentUser,
+  onSignOut,
   initialSlotsOverride,
+  initialTab,
 }) => {
-  const [publicBookTurfId, setPublicBookTurfId] = useState<string | null>(() =>
-    extractBookingTurfIdFromLocation()
-  );
-  const [activeTab, setActiveTab] = useState<NavigationTab>(() =>
-    initialSlotsOverride ? 'pos' : 'calendar'
-  );
+  const [activeTab, setActiveTab] = useState<NavigationTab>(() => {
+    if (initialTab) return initialTab;
+    return initialSlotsOverride ? 'pos' : 'calendar';
+  });
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
   const [isMobileNewBookingOpen, setIsMobileNewBookingOpen] = useState<boolean>(false);
 
@@ -333,76 +347,25 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
   );
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
-  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => {
-    try {
-      const stored = localStorage.getItem('pitchbox_user');
-      if (stored) return JSON.parse(stored);
-    } catch {
-      // ignore
-    }
-    if (import.meta.env.MODE === 'test') {
-      return {
-        id: 'usr-owner-001',
-        name: 'Arjun Nair (Owner)',
-        mobile: '9999999999',
-        role: 'OWNER',
-        assigned_grounds: ['MCGA', 'MCGB', 'MCGC'],
-      };
-    }
-    return null;
-  });
-
-  const [, setAuthToken] = useState<string | null>(() => {
-    return typeof localStorage !== 'undefined' ? localStorage.getItem('pitchbox_token') : null;
-  });
+  const activeTurfId = currentUser.turf_id || DEFAULT_TURF_ID;
 
   useEffect(() => {
-    const handleUnauthorized = () => {
-      setCurrentUser(null);
-      setAuthToken(null);
-    };
     const handleForbidden = () => {
       setStatusBanner('Access Denied (403): You do not have permission for this action.');
     };
-    window.addEventListener('pitchbox-unauthorized', handleUnauthorized);
     window.addEventListener('pitchbox-forbidden', handleForbidden);
     return () => {
-      window.removeEventListener('pitchbox-unauthorized', handleUnauthorized);
       window.removeEventListener('pitchbox-forbidden', handleForbidden);
     };
   }, []);
 
-  const handleLoginSuccess = (user: AuthUser, token: string) => {
-    setCurrentUser(user);
-    setAuthToken(token);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('pitchbox:auth-change'));
-    }
-    if (user.role.toUpperCase() === 'CARETAKER') {
-      setActiveTab('pos');
-    } else if (user.role.toUpperCase() === 'MANAGER') {
-      setActiveTab('calendar');
-    } else {
-      setActiveTab('dashboard');
-    }
-  };
-
-  const handleSignOut = () => {
-    localStorage.removeItem('pitchbox_token');
-    localStorage.removeItem('pitchbox_user');
-    setCurrentUser(null);
-    setAuthToken(null);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('pitchbox:auth-change'));
-    }
-  };
-
   const fetchLiveBookings = useCallback(async () => {
     try {
-      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('pitchbox_token') : null;
+      const token =
+        typeof localStorage !== 'undefined' ? localStorage.getItem('pitchbox_token') : null;
       const headers: Record<string, string> = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      const res = await fetch(`/api/v1/crm/bookings?turf_id=${DEFAULT_TURF_ID}`, { headers });
+      const res = await fetch(`/api/v1/crm/bookings?turf_id=${activeTurfId}`, { headers });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
@@ -466,11 +429,11 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     } catch {
       // Keep offline/in-memory records if fetch fails
     }
-  }, []);
+  }, [activeTurfId]);
 
   const fetchFinancialSnapshot = useCallback(async () => {
     try {
-      const res = await fetch(`/api/v1/admin/dashboard-snapshot?turf_id=${DEFAULT_TURF_ID}`);
+      const res = await fetch(`/api/v1/admin/dashboard-snapshot?turf_id=${activeTurfId}`);
       if (res.ok) {
         const data = await res.json();
         setFinancialSnapshot((prev) => ({
@@ -511,7 +474,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     } catch {
       // Keep offline/in-memory fallback
     }
-  }, []);
+  }, [activeTurfId]);
 
   const {
     slots,
@@ -520,17 +483,12 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     updateSlotOptimistically,
     applyEventToSlots,
   } = useSlotWebSocket({
-    turfId: DEFAULT_TURF_ID,
+    turfId: activeTurfId,
     initialSlots: initialSlotsOverride ?? INITIAL_DEMO_SLOTS,
     onEventReceived: () => {
       fetchLiveBookings();
       fetchLiveSlots();
-      if (
-        currentUser &&
-        ['OWNER', 'SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(
-          currentUser.role?.toUpperCase() || ''
-        )
-      ) {
+      if (['OWNER', 'ADMIN', 'MANAGER'].includes(currentUser.role?.toUpperCase() || '')) {
         fetchFinancialSnapshot();
       }
     },
@@ -538,16 +496,20 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
 
   const fetchLiveSlots = useCallback(async () => {
     try {
-      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('pitchbox_token') : null;
+      const token =
+        typeof localStorage !== 'undefined' ? localStorage.getItem('pitchbox_token') : null;
       const headers: Record<string, string> = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      const res = await fetch(`/api/v1/crm/slots/${DEFAULT_TURF_ID}?date=${selectedDate}&target_date=${selectedDate}`, { headers });
+      const res = await fetch(
+        `/api/v1/crm/slots/${activeTurfId}?date=${selectedDate}&target_date=${selectedDate}`,
+        { headers }
+      );
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data) && data.length > 0) {
           const mappedSlots: TurfSlot[] = data.map((s: any) => ({
             slot_id: s.slot_id,
-            turf_id: s.turf_id || DEFAULT_TURF_ID,
+            turf_id: s.turf_id || activeTurfId,
             pitch_type: (s.pitch_type || '7s Football') as PitchType,
             court_name: s.court_name || s.ground_name || (s.pitch_type || '7s Football'),
             ground_name: s.ground_name || s.court_name || (s.pitch_type || '7s Football'),
@@ -556,16 +518,19 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
             end_time: s.end_time,
             status: s.status as any,
             hourly_rate: s.hourly_rate ?? s.price ?? 1000,
-            booking: s.booking_ref || s.customer_name ? {
-              booking_id: s.booking_id || s.slot_id,
-              booking_ref: (s.booking_ref || '').replace('#', ''),
-              captain_name: s.customer_name || s.captain_name || 'Squad',
-              captain_phone: s.customer_phone || s.captain_phone || '',
-              total_fee: s.total_fee ?? s.hourly_rate ?? 1000,
-              advance_paid: s.advance_paid ?? 100,
-              balance_due: s.balance_due ?? 0,
-              call_attempts: s.call_attempts ?? 0,
-            } : undefined,
+            booking:
+              s.booking_ref || s.customer_name
+                ? {
+                    booking_id: s.booking_id || s.slot_id,
+                    booking_ref: (s.booking_ref || '').replace('#', ''),
+                    captain_name: s.customer_name || s.captain_name || 'Squad',
+                    captain_phone: s.customer_phone || s.captain_phone || '',
+                    total_fee: s.total_fee ?? s.hourly_rate ?? 1000,
+                    advance_paid: s.advance_paid ?? 100,
+                    balance_due: s.balance_due ?? 0,
+                    call_attempts: s.call_attempts ?? 0,
+                  }
+                : undefined,
           }));
           setSlots(mappedSlots);
         }
@@ -573,11 +538,10 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     } catch {
       // Keep offline/in-memory fallback
     }
-  }, [selectedDate, setSlots]);
+  }, [activeTurfId, selectedDate, setSlots]);
 
   useEffect(() => {
-    if (!currentUser || publicBookTurfId) return;
-    const canViewFinance = ['OWNER', 'SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(
+    const canViewFinance = ['OWNER', 'ADMIN', 'MANAGER'].includes(
       currentUser.role?.toUpperCase() || ''
     );
     fetchLiveBookings();
@@ -593,19 +557,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
       fetchLiveSlots();
     }, 5000);
     return () => clearInterval(interval);
-  }, [currentUser, publicBookTurfId, fetchLiveBookings, fetchFinancialSnapshot, fetchLiveSlots]);
-
-  useEffect(() => {
-    const handleRouteChange = () => {
-      setPublicBookTurfId(extractBookingTurfIdFromLocation());
-    };
-    window.addEventListener('hashchange', handleRouteChange);
-    window.addEventListener('popstate', handleRouteChange);
-    return () => {
-      window.removeEventListener('hashchange', handleRouteChange);
-      window.removeEventListener('popstate', handleRouteChange);
-    };
-  }, []);
+  }, [currentUser, fetchLiveBookings, fetchFinancialSnapshot, fetchLiveSlots]);
 
   const syncOfflineQueue = useCallback(async () => {
     const queued = getOfflineQueue();
@@ -613,7 +565,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     if (queued.length === 0) return;
 
     try {
-      const res = await flushOfflineSettlements(DEFAULT_TURF_ID);
+      const res = await flushOfflineSettlements(activeTurfId);
       if (res.drained) {
         setPendingOfflineCount(0);
         setStatusBanner(`Synced ${res.reconciledCount} offline settlement(s) to ledger.`);
@@ -621,7 +573,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     } catch {
       // Keep buffered in localStorage until next online event
     }
-  }, []);
+  }, [activeTurfId]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -759,24 +711,6 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [slots, handleWalkInPing, handleCheckIn]);
 
-  if (publicBookTurfId) {
-    const waNumber =
-      (import.meta.env && import.meta.env.VITE_WHATSAPP_NUMBER) || '919876543210';
-    return (
-      <PublicBookingPortalView
-        turf_id={publicBookTurfId}
-        turf_name="PitchBox Neon Arena"
-        turf_city="Bengaluru"
-        whatsapp_number={waNumber}
-        maps_url="https://maps.google.com"
-      />
-    );
-  }
-
-  if (!currentUser) {
-    return <LoginView onLoginSuccess={handleLoginSuccess} />;
-  }
-
   const handleCreateNewBooking = async (payload: NewBookingFormPayload) => {
     const { startIso, endIso } = toIsoDateTimeRange(
       payload.date,
@@ -785,7 +719,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     );
 
     const body = {
-      turf_id: DEFAULT_TURF_ID,
+      turf_id: activeTurfId,
       ground_id: payload.ground_id,
       customer_name: payload.customer_name,
       customer_phone: payload.customer_phone,
@@ -819,7 +753,10 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
 
     const newRecord: BookingRecord = {
       booking_id: created.booking_id || `b-${Date.now()}`,
-      booking_ref: (created.booking_ref || `PB-${Math.floor(100 + Math.random() * 900)}`).replace('#', ''),
+      booking_ref: (created.booking_ref || `PB-${Math.floor(100 + Math.random() * 900)}`).replace(
+        '#',
+        ''
+      ),
       customer_name: created.customer_name || payload.customer_name,
       customer_phone: created.customer_phone || payload.customer_phone,
       date: created.date || payload.date,
@@ -837,7 +774,8 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
       total_amount: created.total_amount ?? payload.total_amount,
       advance_paid: created.advance_paid ?? payload.advance_paid,
       due_balance: created.due_balance ?? payload.due_balance,
-      payment_status: created.payment_status || (payload.due_balance === 0 ? 'Fully Paid' : 'Unpaid'),
+      payment_status:
+        created.payment_status || (payload.due_balance === 0 ? 'Fully Paid' : 'Unpaid'),
       status: created.status || 'Confirmed',
       notes: payload.notes,
       source: 'WALK_IN',
@@ -854,7 +792,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
   const handlePayFromBookingList = (record: BookingRecord) => {
     const mappedSlot: TurfSlot = {
       slot_id: `slot-${record.booking_id}`,
-      turf_id: DEFAULT_TURF_ID,
+      turf_id: activeTurfId,
       pitch_type: record.pitch_type,
       start_time: new Date().toISOString(),
       end_time: new Date(Date.now() + 3600000).toISOString(),
@@ -897,7 +835,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          turf_id: DEFAULT_TURF_ID,
+          turf_id: activeTurfId,
           category: expense.category,
           amount: expense.amount,
           title: expense.category,
@@ -1075,7 +1013,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
         body: JSON.stringify({
           slot_id: slot.slot_id,
           booking_id: slot.booking?.booking_id || null,
-          turf_id: DEFAULT_TURF_ID,
+          turf_id: activeTurfId,
         }),
       });
     } catch {
@@ -1101,7 +1039,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          turf_id: DEFAULT_TURF_ID,
+          turf_id: activeTurfId,
           reason,
           start_time: new Date().toISOString(),
           end_time: new Date(Date.now() + 4 * 3600000).toISOString(),
@@ -1123,7 +1061,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          turf_id: DEFAULT_TURF_ID,
+          turf_id: activeTurfId,
           slot_id: slotId,
           discount_rate: discountRate,
         }),
@@ -1162,7 +1100,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
         isCollapsed={isSidebarCollapsed}
         onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
         userRole={currentUser?.role}
-        onSignOut={handleSignOut}
+        onSignOut={onSignOut}
       />
 
       {/* Main Content Area */}
@@ -1179,7 +1117,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
           selectedDate={selectedDate}
           onSelectDate={setSelectedDate}
           currentUser={currentUser}
-          onSignOut={handleSignOut}
+          onSignOut={onSignOut}
         />
 
         {/* Accessible Unified Navigation & POS Shortcut Hooks */}
@@ -1290,7 +1228,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
             ) : activeTab === 'settings' ? (
               <TurfBoxSystemSettingsView />
             ) : activeTab === 'owner' ? (
-              <OwnerDashboardView slots={slots} turfId={DEFAULT_TURF_ID} />
+              <OwnerDashboardView slots={slots} turfId={activeTurfId} />
             ) : activeTab === 'dashboard' ? (
               <TurfBoxDashboardView
                 snapshot={financialSnapshot}
@@ -1363,6 +1301,172 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
         onConfirmSettlement={handleConfirmSettlement}
       />
     </div>
+  );
+};
+
+export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
+  initialSlotsOverride,
+}) => {
+  const [publicBookTurfId, setPublicBookTurfId] = useState<string | null>(() =>
+    extractBookingTurfIdFromLocation()
+  );
+  const [onHqRoute, setOnHqRoute] = useState<boolean>(() => isHqPathname());
+  const [initialVenueTab, setInitialVenueTab] = useState<NavigationTab | undefined>(
+    undefined
+  );
+
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => {
+    try {
+      const stored = localStorage.getItem('pitchbox_user');
+      if (stored) return JSON.parse(stored);
+    } catch {
+      // ignore
+    }
+    if (import.meta.env.MODE === 'test') {
+      return {
+        id: 'usr-owner-001',
+        name: 'Arjun Nair (Owner)',
+        mobile: '9999999999',
+        role: 'OWNER',
+        assigned_grounds: ['MCGA', 'MCGB', 'MCGC'],
+      };
+    }
+    return null;
+  });
+
+  const [, setAuthToken] = useState<string | null>(() => {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem('pitchbox_token') : null;
+  });
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      setCurrentUser(null);
+      setAuthToken(null);
+    };
+    const handleRouteChange = () => {
+      setPublicBookTurfId(extractBookingTurfIdFromLocation());
+      setOnHqRoute(isHqPathname());
+    };
+    window.addEventListener('pitchbox-unauthorized', handleUnauthorized);
+    window.addEventListener('hashchange', handleRouteChange);
+    window.addEventListener('popstate', handleRouteChange);
+    return () => {
+      window.removeEventListener('pitchbox-unauthorized', handleUnauthorized);
+      window.removeEventListener('hashchange', handleRouteChange);
+      window.removeEventListener('popstate', handleRouteChange);
+    };
+  }, []);
+
+  const handleLoginSuccess = (user: AuthUser, token: string) => {
+    setCurrentUser(user);
+    setAuthToken(token);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('pitchbox:auth-change'));
+    }
+    const roleUpper = user.role?.toUpperCase() || '';
+    if (roleUpper === 'SUPER_ADMIN') {
+      setOnHqRoute(true);
+      if (typeof window !== 'undefined' && window.location.pathname !== '/hq') {
+        try {
+          window.history.replaceState({}, '', '/hq');
+        } catch {
+          // ignore in restricted environments
+        }
+      }
+      return;
+    }
+    if (roleUpper === 'CARETAKER') {
+      setInitialVenueTab('pos');
+    } else if (roleUpper === 'MANAGER') {
+      setInitialVenueTab('calendar');
+    } else {
+      setInitialVenueTab('dashboard');
+    }
+  };
+
+  const handleSignOut = () => {
+    localStorage.removeItem('pitchbox_token');
+    localStorage.removeItem('pitchbox_user');
+    setCurrentUser(null);
+    setAuthToken(null);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('pitchbox:auth-change'));
+    }
+  };
+
+  if (publicBookTurfId) {
+    const waNumber =
+      (import.meta.env && import.meta.env.VITE_WHATSAPP_NUMBER) || '919876543210';
+    return (
+      <PublicBookingPortalView
+        turf_id={publicBookTurfId}
+        turf_name="PitchBox Neon Arena"
+        turf_city="Bengaluru"
+        whatsapp_number={waNumber}
+        maps_url="https://maps.google.com"
+      />
+    );
+  }
+
+  if (!currentUser) {
+    return <LoginView onLoginSuccess={handleLoginSuccess} />;
+  }
+
+  const isSuperAdmin = currentUser.role?.toUpperCase() === 'SUPER_ADMIN';
+
+  // Auto-route SUPER_ADMIN directly to PitchBox HQ without mounting venue CRM polling or WebSockets
+  if (isSuperAdmin) {
+    return <PitchBoxHQView currentUser={currentUser} onSignOut={handleSignOut} />;
+  }
+
+  // Guard /hq path for non-SUPER_ADMIN accounts
+  if (onHqRoute) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl shadow-sm p-6 text-center space-y-4">
+          <h1 className="text-lg font-extrabold text-slate-900">
+            PitchBox HQ Restricted
+          </h1>
+          <p className="text-xs text-slate-600">
+            This control plane is restricted to SUPER_ADMIN operators. Signed in
+            as <span className="font-bold">{currentUser.name}</span> (
+            {currentUser.role}).
+          </p>
+          <div className="flex items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setOnHqRoute(false);
+                try {
+                  window.history.replaceState({}, '', '/');
+                } catch {
+                  // ignore
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold cursor-pointer"
+            >
+              Open Venue Workspace
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <VenueCrmWorkspace
+      currentUser={currentUser}
+      onSignOut={handleSignOut}
+      initialSlotsOverride={initialSlotsOverride}
+      initialTab={initialVenueTab}
+    />
   );
 };
 

@@ -1,9 +1,12 @@
 """PitchBox Cryptographic Security & Webhook Signature Validation.
 Adheres to RFC 2104 constant-time HMAC-SHA256 comparison.
 """
+import base64
 import hmac
 import hashlib
 from typing import Optional
+
+from cryptography.fernet import Fernet, InvalidToken
 
 
 def verify_meta_signature(
@@ -119,6 +122,34 @@ def verify_match_pass_signature(
         if hmac.compare_digest(sig_clean, legacy_expected.lower()):
             return True
     return False
+
+
+def _get_waba_fernet() -> Fernet:
+    """Builds a Fernet cipher keyed from WABA_ENCRYPTION_KEY or SECRET_KEY via SHA-256."""
+    from backend.app.core.config import settings
+
+    raw_secret = (settings.WABA_ENCRYPTION_KEY or "").strip() or (settings.SECRET_KEY or "")
+    if not raw_secret:
+        raise ValueError("WABA_ENCRYPTION_KEY or SECRET_KEY must be configured for WABA token encryption.")
+    key_bytes = base64.urlsafe_b64encode(hashlib.sha256(raw_secret.encode("utf-8")).digest())
+    return Fernet(key_bytes)
+
+
+def encrypt_waba_token(plaintext: str) -> str:
+    """Encrypts a plaintext WABA access token for storage at rest."""
+    if not plaintext:
+        return ""
+    return _get_waba_fernet().encrypt(plaintext.encode("utf-8")).decode("utf-8")
+
+
+def decrypt_waba_token(ciphertext: str) -> str:
+    """Decrypts an encrypted WABA access token stored at rest."""
+    if not ciphertext:
+        return ""
+    try:
+        return _get_waba_fernet().decrypt(ciphertext.encode("utf-8")).decode("utf-8")
+    except InvalidToken as exc:
+        raise ValueError("Unable to decrypt WABA access token: invalid ciphertext or key.") from exc
 
 
 def mask_phone_number(phone: Optional[str]) -> str:

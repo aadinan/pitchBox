@@ -165,6 +165,10 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("META_PHONE_ID", "META_PHONE_NUMBER_ID", "WHATSAPP_PHONE_NUMBER_ID"),
         description="WhatsApp Business Phone Number ID",
     )
+    META_TEST_PHONE_NUMBER_ID: str = Field(
+        default="",
+        description="Meta WhatsApp Test Phone Number ID for sandbox/demo routing",
+    )
     META_APP_SECRET: str = Field(default="", description="Meta App Secret for HMAC-SHA256 signature verification")
     META_WEBHOOK_VERIFY_TOKEN: str = Field(
         default="pitchbox_verify_token_secure",
@@ -175,6 +179,10 @@ class Settings(BaseSettings):
         default="pitchbox_verify_token_secure",
         validation_alias=AliasChoices("META_VERIFY_TOKEN", "META_WEBHOOK_VERIFY_TOKEN", "WHATSAPP_VERIFY_TOKEN"),
         description="Meta Webhook subscription handshake verification token",
+    )
+    WABA_ENCRYPTION_KEY: str = Field(
+        default="",
+        description="Symmetric key material for encrypting tenant WABA access tokens at rest",
     )
 
     @property
@@ -208,6 +216,22 @@ class Settings(BaseSettings):
     CASHFREE_SECRET_KEY: str = Field(
         default="",
         description="Cashfree Secret Key (Client Secret)",
+    )
+    CASHFREE_SANDBOX_APP_ID: str = Field(
+        default="",
+        description="Cashfree Sandbox App ID (Client ID)",
+    )
+    CASHFREE_SANDBOX_SECRET_KEY: str = Field(
+        default="",
+        description="Cashfree Sandbox Secret Key (Client Secret)",
+    )
+    CASHFREE_LIVE_APP_ID: str = Field(
+        default="",
+        description="Cashfree Production/Live App ID (Client ID)",
+    )
+    CASHFREE_LIVE_SECRET_KEY: str = Field(
+        default="",
+        description="Cashfree Production/Live Secret Key (Client Secret)",
     )
     CASHFREE_API_VERSION: str = Field(
         default="2025-01-01",
@@ -267,11 +291,11 @@ class Settings(BaseSettings):
 
             cf_env = (self.CASHFREE_ENV or "sandbox").strip().lower()
             if cf_env == "production":
-                cf_app = (self.CASHFREE_APP_ID or "").strip()
-                cf_sec = (self.CASHFREE_SECRET_KEY or "").strip()
+                cf_app = (self.CASHFREE_LIVE_APP_ID or self.CASHFREE_APP_ID or "").strip()
+                cf_sec = (self.CASHFREE_LIVE_SECRET_KEY or self.CASHFREE_SECRET_KEY or "").strip()
                 if not cf_app or not cf_sec:
                     raise ValueError(
-                        "CASHFREE_APP_ID and CASHFREE_SECRET_KEY must be configured when CASHFREE_ENV is 'production'."
+                        "CASHFREE_APP_ID and CASHFREE_SECRET_KEY (or CASHFREE_LIVE_APP_ID and CASHFREE_LIVE_SECRET_KEY) must be configured when CASHFREE_ENV is 'production'."
                     )
         return self
 

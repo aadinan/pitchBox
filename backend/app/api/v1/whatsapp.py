@@ -11,10 +11,13 @@ Supports both:
 import asyncio
 import hmac
 import httpx
+import inspect
 import math
 import time
 import uuid
 import logging
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta, date as dt_date
 from typing import Optional, List, Dict, Any
 
@@ -31,9 +34,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
 
 from backend.app.core.config import settings
-from backend.app.core.database import async_session_factory
-from backend.app.core.security import verify_meta_signature, generate_match_pass_signature
+from backend.app.core.database import async_session_factory, get_db
+from backend.app.core.security import (
+    verify_meta_signature,
+    generate_match_pass_signature,
+    decrypt_waba_token,
+)
 from backend.app.models.slot import Slot
+from backend.app.models.turf import Turf
+from backend.app.models.customer import Customer
 from backend.app.services.jev_triage import JevTriageEngine, IntentEnum, Intent
 from backend.app.services.whatsapp_client import WhatsAppClient
 from backend.app.services.whatsapp_deck import (
@@ -102,18 +111,243 @@ def _mark_message_processed(msg_id: str) -> None:
         _PROCESSED_MSG_IDS[msg_id] = time.time()
 
 
-def get_or_create_session(phone: str) -> BookingSessionState:
+@dataclass
+class VenueContext:
+    """Resolved tenant & venue context for an inbound WhatsApp phone_number_id."""
+    customer_id: str = "cust_demo_001"
+    turf_id: uuid.UUID = DEFAULT_TURF_ID
+    venue_name: str = "GreenPlay Arena"
+    is_demo: bool = True
+    is_active: bool = True
+    routed: bool = True
+    phone_number_id: str = ""
+    access_token: str = ""
+    standard_rate: Optional[float] = None
+    prime_rate: Optional[float] = None
+    cashfree_vendor_id: Optional[str] = None
+    turf: Optional[Any] = None
+    customer: Optional[Any] = None
+
+
+def _session_key(phone: str, turf_id: Optional[uuid.UUID] = None) -> str:
+    """Keys SESSION_STORE by raw phone for DEFAULT_TURF_ID (backward-compatible) and '{turf_id}:{phone}' otherwise."""
+    if turf_id is None or turf_id == DEFAULT_TURF_ID:
+        return phone
+    return f"{turf_id}:{phone}"
+
+
+def _apply_venue_context(
+    session: BookingSessionState,
+    venue_ctx: Optional[VenueContext],
+) -> BookingSessionState:
+    """Hydrates resolved venue/tenant metadata onto BookingSessionState."""
+    if venue_ctx is None:
+        return session
+    session.customer_id = venue_ctx.customer_id
+    session.turf_id = venue_ctx.turf_id
+    session.is_demo = venue_ctx.is_demo
+    if venue_ctx.venue_name:
+        session.venue_name = venue_ctx.venue_name
+    session.standard_rate = venue_ctx.standard_rate
+    session.prime_rate = venue_ctx.prime_rate
+    session.cashfree_vendor_id = venue_ctx.cashfree_vendor_id
+    return session
+
+
+@asynccontextmanager
+async def _get_db_session(explicit_session: Optional[AsyncSession] = None):
+    """Obtains an AsyncSession from explicit arg, FastAPI get_db override (test env), or async_session_factory."""
+    if explicit_session is not None:
+        yield explicit_session
+        return
+
+    override_fn = None
+    try:
+        from backend.app.main import app as fastapi_app
+        override_fn = fastapi_app.dependency_overrides.get(get_db)
+    except Exception:
+        override_fn = None
+
+    if override_fn is not None:
+        dep = override_fn()
+        if hasattr(dep, "__anext__"):
+            try:
+                db = await dep.__anext__()
+                yield db
+            finally:
+                try:
+                    await dep.aclose()
+                except Exception:
+                    pass
+            return
+        if hasattr(dep, "__aenter__"):
+            async with dep as db:
+                yield db
+            return
+        db = await dep if asyncio.iscoroutine(dep) else dep
+        yield db
+        return
+
+    async with async_session_factory() as db:
+        yield db
+
+
+def _build_demo_venue_context(phone_number_id: Optional[str]) -> VenueContext:
+    default_token = getattr(settings, "META_WHATSAPP_TOKEN", "") or getattr(settings, "WHATSAPP_ACCESS_TOKEN", "")
+    resolved_pid = phone_number_id or getattr(settings, "META_TEST_PHONE_NUMBER_ID", None) or settings.META_PHONE_ID or ""
+    return VenueContext(
+        customer_id="cust_demo_001",
+        turf_id=DEFAULT_TURF_ID,
+        venue_name="GreenPlay Arena",
+        is_demo=True,
+        is_active=True,
+        routed=True,
+        phone_number_id=resolved_pid,
+        access_token=default_token,
+        standard_rate=None,
+        prime_rate=None,
+        cashfree_vendor_id=None,
+    )
+
+
+async def resolve_venue_from_phone_number_id(
+    phone_number_id: Optional[str],
+    db: Optional[AsyncSession] = None,
+) -> VenueContext:
+    """Resolves dedicated per-venue WABA phone_number_id to (Turf, Customer) & decrypted credentials."""
+    env_lower = (getattr(settings, "ENVIRONMENT", "") or "").strip().lower()
+    is_non_prod = env_lower in ("test", "development", "dev", "local", "")
+    default_token = getattr(settings, "META_WHATSAPP_TOKEN", "") or getattr(settings, "WHATSAPP_ACCESS_TOKEN", "")
+    test_phone_id = getattr(settings, "META_TEST_PHONE_NUMBER_ID", None)
+    default_phone_id = getattr(settings, "META_PHONE_ID", None)
+
+    pid = (phone_number_id or "").strip()
+
+    # 1. Explicit Meta Test Phone Number -> strictly Demo Tenant
+    if test_phone_id and pid == str(test_phone_id).strip():
+        return _build_demo_venue_context(pid)
+
+    # 2. Empty phone_number_id -> Demo fallback in test/dev only; unrouted in prod
+    if not pid:
+        if is_non_prod:
+            return _build_demo_venue_context(default_phone_id)
+        logger.warning("Inbound WhatsApp webhook missing phone_number_id in %s — unrouted.", env_lower)
+        return VenueContext(routed=False, is_active=False, phone_number_id="", access_token="")
+
+    # 3. Query DB for dedicated per-venue WhatsApp Phone Number ID
+    row = None
+    try:
+        async with _get_db_session(db) as session:
+            stmt = (
+                select(Turf, Customer)
+                .join(Customer, Turf.customer_id == Customer.id)
+                .where(Turf.whatsapp_phone_number_id == pid)
+            )
+            res = await session.execute(stmt)
+            row = res.first()
+    except Exception as e:
+        logger.warning("Venue resolution DB query failed for phone_number_id=%s: %s", pid, e)
+        if is_non_prod and default_phone_id and pid == str(default_phone_id).strip():
+            return _build_demo_venue_context(pid)
+        return VenueContext(routed=False, is_active=False, phone_number_id=pid, access_token="")
+
+    if row is not None:
+        turf, customer = row[0], row[1]
+        cust_id = str(getattr(customer, "id", None) or getattr(turf, "customer_id", "cust_demo_001"))
+        is_demo = bool(getattr(customer, "is_demo", False)) or cust_id == "cust_demo_001"
+
+        turf_active = bool(getattr(turf, "is_active", True))
+        sub_status = str(getattr(customer, "subscription_status", "") or "").strip().upper()
+        cust_active = bool(getattr(customer, "is_active", True)) and sub_status != "SUSPENDED"
+        venue_active = turf_active and cust_active
+
+        # Decrypt per-venue WABA access token (fallback to META_WHATSAPP_TOKEN for Demo Tenant)
+        enc_token = getattr(turf, "waba_access_token_enc", None)
+        access_token = default_token if is_demo else ""
+        if enc_token:
+            try:
+                decrypted = decrypt_waba_token(enc_token)
+                if decrypted:
+                    access_token = decrypted
+            except Exception as e:
+                logger.warning("Failed to decrypt waba_access_token_enc for turf %s: %s", turf.id, e)
+                access_token = default_token if is_demo else ""
+        elif is_non_prod and not access_token:
+            access_token = default_token
+
+        std_rate = (
+            float(turf.hourly_rate_standard)
+            if (not is_demo and getattr(turf, "hourly_rate_standard", None) is not None)
+            else None
+        )
+        prm_rate = (
+            float(turf.hourly_rate_prime)
+            if (not is_demo and getattr(turf, "hourly_rate_prime", None) is not None)
+            else None
+        )
+        cf_vendor_id = (
+            getattr(turf, "cashfree_vendor_id", None)
+            or getattr(customer, "cashfree_vendor_id", None)
+        )
+
+        return VenueContext(
+            customer_id=cust_id,
+            turf_id=turf.id,
+            venue_name=getattr(turf, "name", None) or "GreenPlay Arena",
+            is_demo=is_demo,
+            is_active=venue_active,
+            routed=True,
+            phone_number_id=pid,
+            access_token=access_token,
+            standard_rate=std_rate,
+            prime_rate=prm_rate,
+            cashfree_vendor_id=cf_vendor_id,
+            turf=turf,
+            customer=customer,
+        )
+
+    # 4. Unmatched phone_number_id: Demo fallback ONLY for default META_PHONE_ID in test/development
+    if is_non_prod and default_phone_id and pid == str(default_phone_id).strip():
+        return _build_demo_venue_context(pid)
+
+    logger.warning(
+        "Unmatched WhatsApp phone_number_id=%s (env=%s) — ignoring without creating holds.",
+        pid,
+        env_lower,
+    )
+    return VenueContext(routed=False, is_active=False, phone_number_id=pid, access_token="")
+
+
+def get_or_create_session(
+    phone: str,
+    turf_id: Optional[uuid.UUID] = None,
+    venue_ctx: Optional[VenueContext] = None,
+) -> BookingSessionState:
     """Retrieves or initializes a player's Omni-Step BookingSessionState."""
-    if phone not in SESSION_STORE:
-        SESSION_STORE[phone] = BookingSessionState(customer_phone=phone)
-    return SESSION_STORE[phone]
+    effective_turf_id = venue_ctx.turf_id if venue_ctx else turf_id
+    key = _session_key(phone, effective_turf_id)
+    if key not in SESSION_STORE:
+        SESSION_STORE[key] = BookingSessionState(
+            customer_phone=phone,
+            turf_id=effective_turf_id,
+        )
+    return _apply_venue_context(SESSION_STORE[key], venue_ctx)
 
 
-def reset_session(phone: str) -> BookingSessionState:
+def reset_session(
+    phone: str,
+    turf_id: Optional[uuid.UUID] = None,
+    venue_ctx: Optional[VenueContext] = None,
+) -> BookingSessionState:
     """Releases any active holds and resets the player's session to GREETING."""
-    INVENTORY_MANAGER.release_customer_holds(phone)
-    SESSION_STORE[phone] = BookingSessionState(customer_phone=phone)
-    return SESSION_STORE[phone]
+    effective_turf_id = venue_ctx.turf_id if venue_ctx else turf_id
+    key = _session_key(phone, effective_turf_id)
+    BOOKING_ENGINE._get_inventory(effective_turf_id).release_customer_holds(phone)
+    SESSION_STORE[key] = BookingSessionState(
+        customer_phone=phone,
+        turf_id=effective_turf_id,
+    )
+    return _apply_venue_context(SESSION_STORE[key], venue_ctx)
 
 
 class OmniStepBookingEngine:
@@ -128,36 +362,84 @@ class OmniStepBookingEngine:
         self.inventory = inventory if inventory is not None else INVENTORY_MANAGER
         self.parser = parser if parser is not None else OMNI_PARSER
         self.sessions = sessions if sessions is not None else SESSION_STORE
+        self._venue_inventories: Dict[str, LinkedInventoryManager] = {}
 
-    def get_session(self, phone: str) -> BookingSessionState:
-        if phone not in self.sessions:
-            self.sessions[phone] = BookingSessionState(customer_phone=phone)
-        return self.sessions[phone]
+    def _get_inventory(self, turf_id: Optional[uuid.UUID] = None) -> LinkedInventoryManager:
+        """Returns default singleton inventory for DEFAULT_TURF_ID/None, or isolated inventory per dedicated venue."""
+        if turf_id is None or turf_id == DEFAULT_TURF_ID:
+            return self.inventory
+        key = str(turf_id)
+        if key not in self._venue_inventories:
+            self._venue_inventories[key] = LinkedInventoryManager()
+        return self._venue_inventories[key]
 
-    def reset_session(self, phone: str, preserve_ground: bool = False) -> BookingSessionState:
-        """Releases any active holds and resets the player's session to GREETING."""
-        prev_ground = self.sessions[phone].ground_id if (preserve_ground and phone in self.sessions) else None
-        self.inventory.release_customer_holds(phone)
-        new_session = BookingSessionState(customer_phone=phone)
+    def get_session(
+        self,
+        phone: str,
+        turf_id: Optional[uuid.UUID] = None,
+        venue_ctx: Optional[VenueContext] = None,
+    ) -> BookingSessionState:
+        effective_turf_id = venue_ctx.turf_id if venue_ctx else turf_id
+        key = _session_key(phone, effective_turf_id)
+        if key not in self.sessions:
+            self.sessions[key] = BookingSessionState(
+                customer_phone=phone,
+                turf_id=effective_turf_id,
+            )
+        return _apply_venue_context(self.sessions[key], venue_ctx)
+
+    def reset_session(
+        self,
+        phone: str,
+        preserve_ground: bool = False,
+        turf_id: Optional[uuid.UUID] = None,
+        venue_ctx: Optional[VenueContext] = None,
+    ) -> BookingSessionState:
+        """Releases any active holds and resets the player's session to GREETING while preserving venue context."""
+        effective_turf_id = venue_ctx.turf_id if venue_ctx else turf_id
+        key = _session_key(phone, effective_turf_id)
+        prev = self.sessions.get(key)
+        prev_ground = prev.ground_id if (preserve_ground and prev) else None
+
+        self._get_inventory(effective_turf_id).release_customer_holds(phone)
+
+        new_session = BookingSessionState(
+            customer_phone=phone,
+            turf_id=effective_turf_id or (prev.turf_id if prev else None),
+            customer_id=prev.customer_id if prev else "cust_demo_001",
+            is_demo=prev.is_demo if prev else True,
+            venue_name=prev.venue_name if prev else "GreenPlay Arena",
+            standard_rate=prev.standard_rate if prev else None,
+            prime_rate=prev.prime_rate if prev else None,
+            cashfree_vendor_id=prev.cashfree_vendor_id if prev else None,
+        )
         if prev_ground:
             new_session.ground_id = prev_ground
-        self.sessions[phone] = new_session
+        _apply_venue_context(new_session, venue_ctx)
+        self.sessions[key] = new_session
         return new_session
 
-    async def _sync_db_slots_to_inventory(self, date_str: Optional[str]) -> None:
-        """Queries PostgreSQL turf_slots so CRM bookings and BLOCKED slots are respected by WhatsApp."""
+    async def _sync_db_slots_to_inventory(
+        self,
+        date_str: Optional[str],
+        turf_id: Optional[uuid.UUID] = None,
+        db: Optional[AsyncSession] = None,
+    ) -> None:
+        """Queries PostgreSQL turf_slots for the venue so CRM bookings and BLOCKED slots are respected by WhatsApp."""
         if not date_str:
             return
         try:
             target_d = dt_date.fromisoformat(date_str)
         except Exception:
             return
+        effective_turf_id = turf_id or DEFAULT_TURF_ID
+        inv = self._get_inventory(effective_turf_id)
         try:
-            async with async_session_factory() as session:
+            async with _get_db_session(db) as session:
                 start_dt = datetime(target_d.year, target_d.month, target_d.day, 0, 0, tzinfo=timezone.utc)
                 end_dt = start_dt + timedelta(days=1)
                 stmt = select(Slot).where(
-                    Slot.turf_id == DEFAULT_TURF_ID,
+                    Slot.turf_id == effective_turf_id,
                     Slot.start_time >= start_dt,
                     Slot.start_time < end_dt,
                     Slot.status.in_(["BOOKED", "HELD", "IN_PLAY", "LATE_OVERDUE", "BLOCKED"]),
@@ -169,10 +451,10 @@ class OmniStepBookingEngine:
                     st_ist = s.start_time.astimezone(IST) if getattr(s.start_time, "tzinfo", None) else s.start_time
                     hour_str = st_ist.strftime("%H:%M")
                     dur = max(60, int((s.end_time - s.start_time).total_seconds() / 60))
-                    g_code = _infer_slot_ground_code(s, turf_id=DEFAULT_TURF_ID)
+                    g_code = _infer_slot_ground_code(s, turf_id=effective_turf_id)
                     units = ["MCGA", "MCGB"] if g_code == "FULL_7S" else [g_code]
                     for unit in units:
-                        self.inventory.register_external_lock(
+                        inv.register_external_lock(
                             date_str=date_str,
                             start_time_24=hour_str,
                             duration_minutes=dur,
@@ -197,6 +479,8 @@ class OmniStepBookingEngine:
         """
         outbound_payloads: List[dict] = []
         phone = session.customer_phone
+        effective_turf_id = session.turf_id or DEFAULT_TURF_ID
+        inv = self._get_inventory(effective_turf_id)
         target_step = session.missing_step()
 
         # STEP 1: Missing Ground
@@ -228,7 +512,7 @@ class OmniStepBookingEngine:
             session.current_step = FunnelStep.TIME_SELECT.value
             # Send single-day 800x1000 schedule timeline card if base_url is available
             if base_url and session.ground_id and session.date:
-                card_url = f"{base_url}/api/v1/schedule/day-card/{DEFAULT_TURF_ID}?ground_id={session.ground_id}&date={session.date}"
+                card_url = f"{base_url}/api/v1/schedule/day-card/{effective_turf_id}?ground_id={session.ground_id}&date={session.date}"
                 ground_info = GROUND_CATALOG.get(session.ground_id, {})
                 ground_title = ground_info.get("short_title", "Pitch")
                 try:
@@ -255,8 +539,8 @@ class OmniStepBookingEngine:
         # STEP 4: Have Ground, Date, Day-Part, but missing exact Start Time
         if target_step == FunnelStep.SLOT_SELECT:
             session.current_step = FunnelStep.SLOT_SELECT.value
-            await self._sync_db_slots_to_inventory(session.date)
-            open_slots = self.inventory.list_available_slots(
+            await self._sync_db_slots_to_inventory(session.date, turf_id=effective_turf_id)
+            open_slots = inv.list_available_slots(
                 ground_id=session.ground_id,
                 date_str=session.date,
                 day_part=session.day_part or DayPart.FLOODLIGHT.value,
@@ -285,8 +569,8 @@ class OmniStepBookingEngine:
         # STEP 5: Have Ground, Date, and Start Time -> Acquire 5-Min Atomic Linked Hold & Show Preview
         if target_step == FunnelStep.PREVIEW_HELD:
             session.day_part = infer_day_part(session.start_time)
-            await self._sync_db_slots_to_inventory(session.date)
-            ok, held_ids, expires_at = self.inventory.acquire_hold(
+            await self._sync_db_slots_to_inventory(session.date, turf_id=effective_turf_id)
+            ok, held_ids, expires_at = inv.acquire_hold(
                 ground_id=session.ground_id,
                 date_str=session.date,
                 start_time_24=session.start_time,
@@ -305,7 +589,7 @@ class OmniStepBookingEngine:
                 await client.send_text_message(phone, conflict_msg)
                 session.start_time = None
                 session.current_step = FunnelStep.SLOT_SELECT.value
-                open_slots = self.inventory.list_available_slots(
+                open_slots = inv.list_available_slots(
                     ground_id=session.ground_id,
                     date_str=session.date,
                     day_part=session.day_part,
@@ -350,15 +634,20 @@ class OmniStepBookingEngine:
         paid_full: bool = False,
         client: Optional[WhatsAppClient] = None,
         base_url: Optional[str] = None,
+        turf_id: Optional[uuid.UUID] = None,
+        venue_ctx: Optional[VenueContext] = None,
+        persist_db: bool = True,
     ) -> Optional[dict]:
         """Called when payment webhook verifies settlement: confirms hold, marks PAID, and sends Match Pass."""
-        session = self.get_session(sender)
-        self.inventory.confirm_customer_holds(sender, booking_ref=session.booking_ref)
+        session = self.get_session(sender, turf_id=turf_id, venue_ctx=venue_ctx)
+        self._get_inventory(session.turf_id).confirm_customer_holds(sender, booking_ref=session.booking_ref)
         session.current_step = FunnelStep.PAID.value
 
         effective_client = client or WhatsAppClient(
-            token=getattr(settings, "META_WHATSAPP_TOKEN", "") or getattr(settings, "WHATSAPP_ACCESS_TOKEN", ""),
-            phone_number_id=settings.META_PHONE_ID,
+            token=(venue_ctx.access_token if venue_ctx else None)
+            or getattr(settings, "META_WHATSAPP_TOKEN", "")
+            or getattr(settings, "WHATSAPP_ACCESS_TOKEN", ""),
+            phone_number_id=(venue_ctx.phone_number_id if venue_ctx and venue_ctx.phone_number_id else settings.META_PHONE_ID),
         )
 
         ticket_payload = WhatsAppDeckBuilder.build_step6_match_ticket(
@@ -379,16 +668,17 @@ class OmniStepBookingEngine:
             except Exception as e:
                 logger.warning("Failed to dispatch match-pass image: %s", e)
 
-        try:
-            from backend.app.api.v1.caretaker import record_whatsapp_booking_to_store
-            await record_whatsapp_booking_to_store(
-                session,
-                status_str="Confirmed",
-                paid_full=paid_full,
-                txn_ref=txn_ref,
-            )
-        except Exception as e:
-            logger.exception("Failed to record confirmed whatsapp booking to store: %s", e)
+        if persist_db:
+            try:
+                from backend.app.api.v1.caretaker import record_whatsapp_booking_to_store
+                await record_whatsapp_booking_to_store(
+                    session,
+                    status_str="Confirmed",
+                    paid_full=paid_full,
+                    txn_ref=txn_ref,
+                )
+            except Exception as e:
+                logger.exception("Failed to record confirmed whatsapp booking to store: %s", e)
 
         return ticket_payload
 
@@ -399,12 +689,13 @@ class OmniStepBookingEngine:
         client: WhatsAppClient,
         reference_date: Optional[dt_date] = None,
         base_url: Optional[str] = None,
+        venue_ctx: Optional[VenueContext] = None,
     ) -> List[dict]:
         """Handles all interactive list selections and button replies across the 6-Step Funnel & Legacy IDs."""
-        session = self.get_session(sender)
+        session = self.get_session(sender, venue_ctx=venue_ctx)
         # Auto-reset if user initiates a new funnel selection after previous completed booking
         if session.current_step == FunnelStep.PAID.value and not (item_id.startswith("pay_adv_") or item_id.startswith("pay_full_")):
-            session = self.reset_session(sender, preserve_ground=False)
+            session = self.reset_session(sender, preserve_ground=False, venue_ctx=venue_ctx)
         outbound: List[dict] = []
 
         # --- NEW 6-STEP FUNNEL INTERACTIVE IDS ---
@@ -486,7 +777,7 @@ class OmniStepBookingEngine:
             if session.cashfree_link_id:
                 try:
                     from backend.app.services.cashfree_service import cashfree_service
-                    await cashfree_service.cancel_payment_link(session.cashfree_link_id)
+                    await cashfree_service.cancel_payment_link(session.cashfree_link_id, is_demo=session.is_demo)
                 except Exception as e:
                     logger.warning("Error cancelling cashfree payment link: %s", e)
             try:
@@ -496,7 +787,7 @@ class OmniStepBookingEngine:
                         meta["status"] = "Cancelled"
             except Exception:
                 pass
-            new_sess = self.reset_session(sender, preserve_ground=False)
+            new_sess = self.reset_session(sender, preserve_ground=False, venue_ctx=venue_ctx)
             banner = "🔄 Hold released! You can pick a new pitch below or type your preferred time & ground:"
             return await self.advance_to_next_missing_step(
                 new_sess, client, reference_date=reference_date, notice_banner=banner, base_url=base_url
@@ -506,7 +797,7 @@ class OmniStepBookingEngine:
         if (item_id.startswith("pay_adv_") or item_id.startswith("pay_full_")) and session.ground_id and session.start_time:
             now_utc = datetime.now(timezone.utc)
             held_locks = [
-                v for v in self.inventory._locks.values()
+                v for v in self._get_inventory(session.turf_id)._locks.values()
                 if v.get("owner_phone") == sender
                 and v.get("status") == "HELD"
                 and (not v.get("expires_at") or v["expires_at"] > now_utc)
@@ -531,24 +822,49 @@ class OmniStepBookingEngine:
             clean_bref = (session.booking_ref or uuid.uuid4().hex[:6]).replace("#", "").upper()
             link_id = f"PBX_{clean_bref}_{int(time.time())}"
 
-            # Create Cashfree Payment Link (rupees with 2 decimals, 6-min expiry IST)
+            # Build tenant-aware link_notes (+ Easy Split fields when not is_demo)
+            hours_int = max(1, int(round(session.duration_minutes / 60.0)))
+            effective_turf_id = session.turf_id or DEFAULT_TURF_ID
+            link_notes: Dict[str, str] = {
+                "customer_id": str(session.customer_id or "cust_demo_001"),
+                "turf_id": str(effective_turf_id),
+                "is_demo": "true" if session.is_demo else "false",
+                "booking_id": str(session.booking_ref or clean_bref),
+                "ground_code": str(session.ground_id),
+                "payment_type": "FULL" if is_full else "ADVANCE",
+                "hours": str(hours_int),
+            }
+            owner_share_inr = max(0.0, round(float(amt) - (20.0 * hours_int), 2))
+            if not session.is_demo:
+                if session.cashfree_vendor_id:
+                    link_notes["vendor_id"] = str(session.cashfree_vendor_id)
+                link_notes["owner_share_inr"] = f"{owner_share_inr:.2f}"
+
             from backend.app.services.cashfree_service import cashfree_service
             ground_title = GROUND_CATALOG[session.ground_id]["title"] if session.ground_id in GROUND_CATALOG else session.ground_id
             start_12 = format_12hr(session.start_time)
-            cf_res = await cashfree_service.create_payment_link(
-                link_id=link_id,
-                link_amount=amt,
-                link_purpose=f"PitchBox {session.venue_name} - {ground_title} ({session.date} {start_12})",
-                customer_phone=sender,
-                customer_name=session.customer_name or "Squad Captain",
-                link_expiry_minutes=6,
-                link_notes={
-                    "booking_id": session.booking_ref or clean_bref,
-                    "ground_code": session.ground_id,
-                    "payment_type": "FULL" if is_full else "ADVANCE",
-                    "hours": str(max(1, int(round(session.duration_minutes / 60.0)))),
-                },
-            )
+
+            cf_kwargs: Dict[str, Any] = {
+                "link_id": link_id,
+                "link_amount": amt,
+                "link_purpose": f"PitchBox {session.venue_name} - {ground_title} ({session.date} {start_12})",
+                "customer_phone": sender,
+                "customer_name": session.customer_name or "Squad Captain",
+                "link_expiry_minutes": 6,
+                "link_notes": link_notes,
+            }
+            try:
+                sig_params = inspect.signature(cashfree_service.create_payment_link).parameters
+                if "vendor_id" in sig_params and not session.is_demo and session.cashfree_vendor_id:
+                    cf_kwargs["vendor_id"] = session.cashfree_vendor_id
+                if "owner_share_inr" in sig_params and not session.is_demo:
+                    cf_kwargs["owner_share_inr"] = owner_share_inr
+                if "is_demo" in sig_params:
+                    cf_kwargs["is_demo"] = session.is_demo
+            except Exception:
+                pass
+
+            cf_res = await cashfree_service.create_payment_link(**cf_kwargs)
 
             session.cashfree_link_id = cf_res.get("link_id") or link_id
             session.cashfree_cf_link_id = cf_res.get("cf_link_id")
@@ -557,7 +873,7 @@ class OmniStepBookingEngine:
             session.pending_paid_full = is_full
 
             upi_vpa = getattr(settings, "TURF_UPI_VPA", None) or getattr(settings, "UPI_VPA", "8921075089@upi")
-            upi_payee = getattr(settings, "TURF_UPI_PAYEE_NAME", None) or getattr(settings, "UPI_PAYEE_NAME", "GreenPlay Arena")
+            upi_payee = getattr(settings, "TURF_UPI_PAYEE_NAME", None) or getattr(settings, "UPI_PAYEE_NAME", session.venue_name)
             upi_str = build_upi_payload(
                 vpa=upi_vpa,
                 payee_name=upi_payee,
@@ -579,7 +895,13 @@ class OmniStepBookingEngine:
             return [{"type": "payment_prompt", "txn_ref": session.cashfree_link_id, "link_url": pay_link_url}]
 
         # --- LEGACY DB-BACKED INTERACTIVE IDS (filter_*, slot_<uuid>, pay_adv_<uuid>) ---
-        await handle_legacy_interactive_or_button(sender, item_id, client)
+        await handle_legacy_interactive_or_button(
+            sender,
+            item_id,
+            client,
+            turf_id=session.turf_id,
+            venue_name=session.venue_name,
+        )
         return outbound
 
     async def handle_natural_language(
@@ -589,12 +911,13 @@ class OmniStepBookingEngine:
         client: WhatsAppClient,
         base_url: Optional[str] = None,
         reference_date: Optional[dt_date] = None,
+        venue_ctx: Optional[VenueContext] = None,
     ) -> List[dict]:
         """Processes free-form text or transcribed voice notes at ANY step in the funnel."""
-        session = self.get_session(sender)
+        session = self.get_session(sender, venue_ctx=venue_ctx)
         # Repeat Customer Deadlock Auto-Reset (PB-HIGH-05)
         if session.current_step == FunnelStep.PAID.value:
-            session = self.reset_session(sender, preserve_ground=False)
+            session = self.reset_session(sender, preserve_ground=False, venue_ctx=venue_ctx)
 
         ref_date = reference_date or datetime.now(timezone.utc).date()
 
@@ -604,7 +927,7 @@ class OmniStepBookingEngine:
             await client.send_text_message(sender, guidance)
             # If user had an active hold or was mid-funnel, re-prompt current step without losing state
             if session.ground_id or session.held_slot_ids:
-                return await self.advance_to_next_missing_step(session, client, reference_date=ref_date)
+                return await self.advance_to_next_missing_step(session, client, reference_date=ref_date, base_url=base_url)
             return []
 
         if intent == Intent.AGENT_HANDOFF and guidance:
@@ -632,7 +955,7 @@ class OmniStepBookingEngine:
             else:
                 await client.send_text_message(sender, faq_reply)
                 if session.current_step != FunnelStep.GREETING.value:
-                    return await self.advance_to_next_missing_step(session, client, reference_date=ref_date)
+                    return await self.advance_to_next_missing_step(session, client, reference_date=ref_date, base_url=base_url)
                 return []
 
         # Explicit Cancel Request
@@ -643,7 +966,7 @@ class OmniStepBookingEngine:
             if session.cashfree_link_id:
                 try:
                     from backend.app.services.cashfree_service import cashfree_service
-                    await cashfree_service.cancel_payment_link(session.cashfree_link_id)
+                    await cashfree_service.cancel_payment_link(session.cashfree_link_id, is_demo=session.is_demo)
                 except Exception as e:
                     logger.warning("Error cancelling cashfree payment link: %s", e)
             try:
@@ -653,8 +976,8 @@ class OmniStepBookingEngine:
                         meta["status"] = "Cancelled"
             except Exception:
                 pass
-            released = self.inventory.release_customer_holds(sender)
-            self.reset_session(sender, preserve_ground=False)
+            released = self._get_inventory(session.turf_id).release_customer_holds(sender)
+            self.reset_session(sender, preserve_ground=False, venue_ctx=venue_ctx)
             cancel_msg = (
                 "ℹ️ *Cancellation & Rescheduling Policy*\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
@@ -771,20 +1094,24 @@ async def handle_legacy_interactive_or_button(
     sender: str,
     item_id: str,
     client: WhatsAppClient,
+    turf_id: Optional[uuid.UUID] = None,
+    venue_name: str = "GreenPlay Arena",
 ) -> None:
     """Backward-compatible handler for legacy DB-backed interactive IDs (filter_*, slot_<uuid>, pay_adv_<uuid>)."""
     logger.info("Processing interactive action: from=%s, item_id=%s", sender, item_id)
     if not item_id:
         return
 
-    async with async_session_factory() as session:
+    effective_turf_id = turf_id or DEFAULT_TURF_ID
+
+    async with _get_db_session() as session:
         if item_id.startswith("filter_"):
             day_part = item_id.replace("filter_", "").lower()
             stmt = (
                 select(Slot)
                 .where(
                     and_(
-                        Slot.turf_id == DEFAULT_TURF_ID,
+                        Slot.turf_id == effective_turf_id,
                         Slot.status == "AVAILABLE",
                     )
                 )
@@ -811,7 +1138,7 @@ async def handle_legacy_interactive_or_button(
                     sender,
                     f"⚠️ No open slots available in the {day_part.capitalize()} session. Please try another session!",
                 )
-                await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
+                await client.send_daypart_filter_list(sender, venue_name, "Today")
                 return
 
             open_slot_rows = [
@@ -824,7 +1151,7 @@ async def handle_legacy_interactive_or_button(
             ]
             await client.send_slot_availability_list(
                 sender,
-                turf_name="GreenPlay Arena",
+                turf_name=venue_name,
                 target_date_str="Today",
                 open_slots=open_slot_rows,
                 day_part=day_part,
@@ -834,7 +1161,9 @@ async def handle_legacy_interactive_or_button(
             slot_id_str = item_id.replace("slot_", "")
             try:
                 slot_uuid = uuid.UUID(slot_id_str)
-                stmt = select(Slot).where(Slot.id == slot_uuid)
+                stmt = select(Slot).where(
+                    and_(Slot.id == slot_uuid, Slot.turf_id == effective_turf_id)
+                )
                 result = await session.execute(stmt)
                 slot = result.scalar_one_or_none()
                 if not slot:
@@ -845,7 +1174,7 @@ async def handle_legacy_interactive_or_button(
                         sender,
                         "⚠️ This slot was just reserved by another squad. Please choose another open slot below:",
                     )
-                    await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
+                    await client.send_daypart_filter_list(sender, venue_name, "Today")
                     return
 
                 match_date = slot.start_time.strftime("%A, %d %b")
@@ -853,7 +1182,7 @@ async def handle_legacy_interactive_or_button(
                 await client.send_dual_payment_deck(
                     recipient_phone=sender,
                     slot_id=str(slot.id),
-                    turf_name="GreenPlay Arena",
+                    turf_name=venue_name,
                     match_date_str=match_date,
                     kickoff_time_str=kickoff,
                     hourly_rate=float(slot.hourly_rate),
@@ -885,7 +1214,7 @@ async def handle_legacy_interactive_or_button(
                 txn_ref = f"PBX{uuid.uuid4().hex[:6].upper()}"
 
                 upi_vpa = getattr(settings, "TURF_UPI_VPA", None) or getattr(settings, "UPI_VPA", "8921075089@upi")
-                upi_payee = getattr(settings, "TURF_UPI_PAYEE_NAME", None) or getattr(settings, "UPI_PAYEE_NAME", "GreenPlay Arena")
+                upi_payee = getattr(settings, "TURF_UPI_PAYEE_NAME", None) or getattr(settings, "UPI_PAYEE_NAME", venue_name)
                 upi_str = build_upi_payload(
                     vpa=upi_vpa,
                     payee_name=upi_payee,
@@ -897,7 +1226,7 @@ async def handle_legacy_interactive_or_button(
                 pay_text = (
                     f"🔒 *SLOT HELD FOR 5 MINUTES!*\n"
                     f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"⚽ *GreenPlay Arena* — 7s Football\n"
+                    f"⚽ *{venue_name}* — 7s Football\n"
                     f"⏱️ *Kickoff:* {slot.start_time.strftime('%I:%M %p')}\n"
                     f"💳 *Advance Required:* ₹{int(amt):,}\n"
                     f"━━━━━━━━━━━━━━━━━━━━\n"
@@ -912,7 +1241,7 @@ async def handle_legacy_interactive_or_button(
                     sender,
                     "⚠️ This slot is no longer available. Please select another slot below:",
                 )
-                await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
+                await client.send_daypart_filter_list(sender, venue_name, "Today")
 
 
 async def handle_interactive_or_button(
@@ -920,56 +1249,102 @@ async def handle_interactive_or_button(
     item_id: str,
     client: WhatsAppClient,
     base_url: Optional[str] = None,
+    venue_ctx: Optional[VenueContext] = None,
 ) -> None:
     """Unified entry point for interactive list choices and button taps."""
     if not item_id:
         return
-    # Check if this is a legacy UUID-based slot/payment button
-    if item_id.startswith("filter_"):
-        await handle_legacy_interactive_or_button(sender, item_id, client)
-        return
-    if item_id.startswith("slot_"):
-        await handle_legacy_interactive_or_button(sender, item_id, client)
+
+    legacy_turf_id = venue_ctx.turf_id if venue_ctx else None
+    legacy_venue_name = venue_ctx.venue_name if venue_ctx else "GreenPlay Arena"
+
+    if item_id.startswith("filter_") or item_id.startswith("slot_"):
+        await handle_legacy_interactive_or_button(
+            sender, item_id, client, turf_id=legacy_turf_id, venue_name=legacy_venue_name
+        )
         return
     if item_id.startswith("pay_adv_") or item_id.startswith("pay_full_"):
         suffix = item_id.replace("pay_full_", "").replace("pay_adv_", "")
         try:
             uuid.UUID(suffix)
-            await handle_legacy_interactive_or_button(sender, item_id, client)
+            await handle_legacy_interactive_or_button(
+                sender, item_id, client, turf_id=legacy_turf_id, venue_name=legacy_venue_name
+            )
             return
         except ValueError:
             pass
 
-    await BOOKING_ENGINE.handle_interactive_action(sender, item_id, client, base_url=base_url)
+    await BOOKING_ENGINE.handle_interactive_action(
+        sender, item_id, client, base_url=base_url, venue_ctx=venue_ctx
+    )
 
 
 async def process_single_whatsapp_message(
     msg: dict,
     metadata: Optional[dict] = None,
     base_url: Optional[str] = None,
+    db: Optional[AsyncSession] = None,
 ) -> None:
-    """Processes a single incoming WhatsApp message and dispatches responses."""
+    """Processes a single incoming WhatsApp message routed via dedicated per-venue phone_number_id."""
     msg_id = msg.get("id", "unknown_id")
     if _is_duplicate_message(msg_id):
         logger.info("Duplicate WhatsApp msg %s ignored", msg_id)
         return
 
-    phone_id = (metadata or {}).get("phone_number_id") or settings.META_PHONE_ID
-    token = getattr(settings, "META_WHATSAPP_TOKEN", "") or getattr(settings, "WHATSAPP_ACCESS_TOKEN", "")
-    client = WhatsAppClient(token=token, phone_number_id=phone_id)
     sender = msg.get("from", "unknown_sender")
     msg_type = msg.get("type", "")
+    raw_phone_id = (metadata or {}).get("phone_number_id")
 
-    async with _get_sender_lock(sender):
+    # Resolve dedicated venue & customer tenant from metadata.phone_number_id
+    venue_ctx = await resolve_venue_from_phone_number_id(raw_phone_id, db=db)
+    if not venue_ctx.routed:
+        logger.warning(
+            "Ignoring unrouted WhatsApp msg_id=%s from=%s phone_number_id=%s",
+            msg_id,
+            sender,
+            raw_phone_id,
+        )
+        _mark_message_processed(msg_id)
+        return
+
+    client = WhatsAppClient(
+        token=venue_ctx.access_token,
+        phone_number_id=venue_ctx.phone_number_id or settings.META_PHONE_ID,
+    )
+
+    lock_key = _session_key(sender, venue_ctx.turf_id)
+    async with _get_sender_lock(lock_key):
         try:
+            # Venue / Tenant pause guard: do not create any hold or session booking
+            if not venue_ctx.is_active:
+                logger.info(
+                    "Venue paused/suspended for phone_number_id=%s (turf_id=%s, customer_id=%s)",
+                    venue_ctx.phone_number_id,
+                    venue_ctx.turf_id,
+                    venue_ctx.customer_id,
+                )
+                await client.send_text_message(
+                    sender,
+                    "Bookings for this venue are temporarily paused.",
+                )
+                _mark_message_processed(msg_id)
+                return
+
             if msg_type == "text":
                 text_body = msg.get("text", {}).get("body", "").strip()
-                logger.info("WhatsApp text event: msg_id=%s, from=%s, body=%s", msg_id, sender, text_body)
+                logger.info(
+                    "WhatsApp text event: msg_id=%s, from=%s, turf_id=%s, body=%s",
+                    msg_id,
+                    sender,
+                    venue_ctx.turf_id,
+                    text_body,
+                )
                 await BOOKING_ENGINE.handle_natural_language(
                     sender=sender,
                     text_body=text_body,
                     client=client,
                     base_url=base_url,
+                    venue_ctx=venue_ctx,
                 )
 
             elif msg_type == "interactive":
@@ -980,12 +1355,16 @@ async def process_single_whatsapp_message(
                     item_id = interactive.get("button_reply", {}).get("id", "")
                 elif itype == "list_reply":
                     item_id = interactive.get("list_reply", {}).get("id", "")
-                await handle_interactive_or_button(sender, item_id, client, base_url=base_url)
+                await handle_interactive_or_button(
+                    sender, item_id, client, base_url=base_url, venue_ctx=venue_ctx
+                )
 
             elif msg_type == "button":
                 btn = msg.get("button", {})
                 payload_id = btn.get("payload") or btn.get("text", "")
-                await handle_interactive_or_button(sender, payload_id, client, base_url=base_url)
+                await handle_interactive_or_button(
+                    sender, payload_id, client, base_url=base_url, venue_ctx=venue_ctx
+                )
 
             elif msg_type == "audio":
                 audio_info = msg.get("audio", {})
@@ -1011,6 +1390,7 @@ async def process_single_whatsapp_message(
                         text_body=caption_or_transcript,
                         client=client,
                         base_url=base_url,
+                        venue_ctx=venue_ctx,
                     )
                 elif media_id:
                     logger.info(
@@ -1046,6 +1426,7 @@ async def process_single_whatsapp_message(
                             text_body=synth_text,
                             client=client,
                             base_url=base_url,
+                            venue_ctx=venue_ctx,
                         )
                     except Exception as e:
                         logger.warning("Audio note parsing failed for msg_id=%s: %s", msg_id, e)
@@ -1055,14 +1436,14 @@ async def process_single_whatsapp_message(
                             "or choose a session below:"
                         )
                         await client.send_text_message(sender, fallback_msg)
-                        await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
+                        await client.send_daypart_filter_list(sender, venue_ctx.venue_name, "Today")
                 else:
                     fallback_msg = (
                         "🎙️ *Voice note could not be read.*\n"
                         "Please type your preferred pitch & time or choose a session below:"
                     )
                     await client.send_text_message(sender, fallback_msg)
-                    await client.send_daypart_filter_list(sender, "GreenPlay Arena", "Today")
+                    await client.send_daypart_filter_list(sender, venue_ctx.venue_name, "Today")
             else:
                 logger.info(
                     "WhatsApp event with unhandled type: msg_id=%s, from=%s, type=%s",
@@ -1104,7 +1485,12 @@ async def dispatch_whatsapp_event(
             for msg in messages:
                 if not isinstance(msg, dict):
                     continue
-                await process_single_whatsapp_message(msg, metadata=metadata, base_url=base_url)
+                await process_single_whatsapp_message(
+                    msg,
+                    metadata=metadata,
+                    base_url=base_url,
+                    db=session,
+                )
 
 
 class TriagePreviewRequest(BaseModel):

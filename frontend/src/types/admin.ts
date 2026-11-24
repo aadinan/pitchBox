@@ -7,9 +7,9 @@ export interface LedgerSummary {
   owner_net_share: number;
   platform_fee_total: number;
   monthly_platform_fee: number;
-  monthly_fee_cap: number;
-  is_cap_reached: boolean;
-  fee_cap_progress: number;
+  monthly_fee_cap?: number | null;
+  is_cap_reached?: boolean;
+  fee_cap_progress?: number;
   soundbox_upi_total: number;
   cash_total: number;
   split_total: number;

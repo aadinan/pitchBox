@@ -421,12 +421,15 @@ async def test_tier1_hq_revenue_summary(client: AsyncClient, db_session: AsyncSe
     summary = rev_resp.json()
     assert float(summary["total_gmv"]) >= 2000.0
     assert float(summary["total_platform_fees"]) >= 100.0
-    assert float(summary["fee_cap_limit"]) == 2999.0
+    assert float(summary["total_booked_hours"]) >= 5.0
+    assert "fee_cap_limit" not in summary
     assert len(summary["venues"]) >= 1
     venue = next(v for v in summary["venues"] if v["turf_id"] == str(turf_uuid))
-    assert float(venue["gmv"]) == 2000.0
-    assert float(venue["platform_fees"]) == 100.0
-    assert venue["fee_cap_progress_pct"] > 0.0
+    assert float(venue["gross_gmv"]) == 2000.0
+    assert float(venue["platform_fee_earned"]) == 100.0
+    assert float(venue["booked_hours"]) == 5.0
+    assert float(venue["owner_payout_total"]) == 1900.0
+    assert venue["easy_split_status"] in ("ACTIVE", "NOT_CONFIGURED")
 
 
 @pytest.mark.asyncio

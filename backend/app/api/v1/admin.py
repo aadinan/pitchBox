@@ -1,6 +1,6 @@
 """PitchBox Admin, Manager & Owner Operations API Endpoints.
 
-Provides financial ledger aggregation, ₹2,999/month platform fee cap tracking,
+Provides financial ledger aggregation, uncapped ₹20/hr platform fee tracking,
 caretaker shift handover variance auditing, atomic cash handover requests,
 bulk slot blocking, voucher search, 1-tap Flash-Fill discount broadcasts,
 operating expense logging & approval, partner profit split reconciliation,
@@ -52,8 +52,6 @@ staff_router = APIRouter(
     dependencies=[Depends(require_roles("OWNER", "MANAGER", "CARETAKER"))],
 )
 
-MONTHLY_PLATFORM_FEE_CAP = 2999.00
-MONTHLY_PLATFORM_FEE_CAP_DEC = Decimal("2999.00")
 PLATFORM_FEE_PER_HOUR_DEC = Decimal("20.00")
 DEFAULT_TURF_ID = uuid.UUID("11111111-2222-3333-4444-555555555555")
 DATA_DIR = Path("data")
@@ -71,6 +69,38 @@ def _q2(val: Any) -> Decimal:
         return Decimal("0.00")
 
 
+def _booking_duration_hours(booking: Any) -> Decimal:
+    """Returns exact quantized booking duration in hours if numeric/datetime bounds exist, else 0.00."""
+    meta = _BOOKING_EXT_METADATA.get(str(getattr(booking, "id", "")), {})
+    raw_hours = meta.get("duration_hours")
+    if isinstance(raw_hours, (int, float, Decimal)):
+        hours_dec = _q2(raw_hours)
+        if hours_dec > Decimal("0.00"):
+            return hours_dec
+
+    attr_hours = getattr(booking, "duration_hours", None)
+    if isinstance(attr_hours, (int, float, Decimal)):
+        hours_dec = _q2(attr_hours)
+        if hours_dec > Decimal("0.00"):
+            return hours_dec
+
+    dur_mins = getattr(booking, "duration_minutes", None)
+    if isinstance(dur_mins, (int, float, Decimal)) and not isinstance(dur_mins, bool) and dur_mins > 0:
+        hours_dec = (Decimal(str(dur_mins)) / Decimal("60")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if hours_dec > Decimal("0.00"):
+            return hours_dec
+
+    start_dt = getattr(booking, "start_time", None)
+    end_dt = getattr(booking, "end_time", None)
+    if isinstance(start_dt, datetime) and isinstance(end_dt, datetime) and end_dt > start_dt:
+        seconds_dec = Decimal(str((end_dt - start_dt).total_seconds()))
+        hours_dec = (seconds_dec / Decimal("3600")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if hours_dec > Decimal("0.00"):
+            return hours_dec
+
+    return Decimal("0.00")
+
+
 # ==========================================
 # Pydantic Schemas
 # ==========================================
@@ -82,9 +112,9 @@ class LedgerSummaryResponse(BaseModel):
     owner_net_share: float
     platform_fee_total: float
     monthly_platform_fee: float
-    monthly_fee_cap: float = MONTHLY_PLATFORM_FEE_CAP
-    is_cap_reached: bool
-    fee_cap_progress: float
+    monthly_fee_cap: Optional[float] = None
+    is_cap_reached: bool = False
+    fee_cap_progress: float = 0.0
     soundbox_upi_total: float
     cash_total: float
     split_total: float
@@ -306,7 +336,7 @@ class PartnerProfitResponse(BaseModel):
     gross_revenue: float
     total_expenses: float
     platform_fee: float = 0.0
-    platform_fee_cap: float = MONTHLY_PLATFORM_FEE_CAP
+    platform_fee_cap: Optional[float] = None
     net_profit: float
     partners: List[PartnerShare]
 
@@ -544,27 +574,32 @@ async def get_ledger_summary(
     session: AsyncSession = Depends(get_db),
     current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
 ):
-    """Computes daily and monthly financial metrics, UPI vs Cash splits, and ₹2,999 fee cap status."""
+    """Computes daily and monthly financial metrics, UPI vs Cash splits, and uncapped ₹20/hr platform fee."""
     turf_id = coerce_uuid(resolve_tenant_scope(current_user, turf_id))
+    excluded_booking_statuses = {"HELD", "CANCELLED", "FORFEITED", "NO_SHOW", "NO_SHOW_RELEASED"}
+    excluded_escrow_statuses = {"REVERSED_CANCELLED", "OFFSET_RECOVERED", "CANCELLED", "FORFEITED"}
+
     escrow_stmt = select(EscrowLedger).where(EscrowLedger.turf_id == turf_id)
     escrow_res = await session.execute(escrow_stmt)
     escrow_rows = escrow_res.scalars().all()
 
     advances_count = len(escrow_rows)
-    advances_total = sum((_q2(r.total_collected) for r in escrow_rows), Decimal("0.00"))
-    owner_net_share = sum((_q2(r.turf_owner_share) for r in escrow_rows), Decimal("0.00"))
-    raw_platform_fee = sum((_q2(r.platform_fee) for r in escrow_rows), Decimal("0.00"))
+    advances_total = _q2(sum((_q2(r.total_collected) for r in escrow_rows), Decimal("0.00")))
+    owner_net_share = _q2(sum((_q2(r.turf_owner_share) for r in escrow_rows), Decimal("0.00")))
+    escrow_platform_fee = _q2(
+        sum(
+            (
+                _q2(r.platform_fee)
+                for r in escrow_rows
+                if (getattr(r, "settlement_status", "") or "").upper() not in excluded_escrow_statuses
+            ),
+            Decimal("0.00"),
+        )
+    )
 
     bal_stmt = select(TurfBalance).where(TurfBalance.turf_id == turf_id)
     bal_res = await session.execute(bal_stmt)
     turf_bal = bal_res.scalar_one_or_none()
-
-    if turf_bal and _q2(getattr(turf_bal, "platform_revenue", None)) > raw_platform_fee:
-        raw_platform_fee = _q2(turf_bal.platform_revenue)
-
-    monthly_platform_fee = min(raw_platform_fee, MONTHLY_PLATFORM_FEE_CAP_DEC)
-    is_cap_reached = raw_platform_fee >= MONTHLY_PLATFORM_FEE_CAP_DEC
-    fee_cap_progress = _q2(min((raw_platform_fee / MONTHLY_PLATFORM_FEE_CAP_DEC) * Decimal("100.00"), Decimal("100.00")))
 
     offset_stmt = select(OwnerAutoOffsetLedger).where(
         OwnerAutoOffsetLedger.turf_id == turf_id,
@@ -572,7 +607,7 @@ async def get_ledger_summary(
     )
     offset_res = await session.execute(offset_stmt)
     offset_rows = offset_res.scalars().all()
-    auto_offset_balance = sum((_q2(r.platform_fee_due) for r in offset_rows), Decimal("0.00"))
+    auto_offset_balance = _q2(sum((_q2(r.platform_fee_due) for r in offset_rows), Decimal("0.00")))
 
     if turf_bal and _q2(turf_bal.platform_dues) > auto_offset_balance:
         auto_offset_balance = _q2(turf_bal.platform_dues)
@@ -585,35 +620,47 @@ async def get_ledger_summary(
     cash_total = Decimal("0.00")
     split_total = Decimal("0.00")
     completed_matches_count = 0
+    confirmed_booked_hours = Decimal("0.00")
 
     for b in bookings:
-        if getattr(b, "settled_at", None) is not None and getattr(b, "checkin_status", "") not in ("CANCELLED", "FORFEITED"):
+        checkin_status = (getattr(b, "checkin_status", "") or "").upper()
+        booking_status = (getattr(b, "status", "") or "").upper()
+        if checkin_status not in excluded_booking_statuses and booking_status not in excluded_booking_statuses:
+            confirmed_booked_hours = _q2(confirmed_booked_hours + _booking_duration_hours(b))
+
+        if getattr(b, "settled_at", None) is not None and checkin_status not in ("CANCELLED", "FORFEITED"):
             completed_matches_count += 1
             mode = (getattr(b, "payment_mode", None) or getattr(b, "settlement_mode", None) or "UPI_SOUNDBOX").upper()
             settled_amt = _q2(getattr(b, "settled_amount", None) or getattr(b, "balance_due", Decimal("0.00")) or Decimal("0.00"))
             if mode == "UPI_SOUNDBOX":
-                soundbox_upi_total += settled_amt
+                soundbox_upi_total = _q2(soundbox_upi_total + settled_amt)
             elif mode == "CASH":
-                cash_total += settled_amt
+                cash_total = _q2(cash_total + settled_amt)
             elif mode == "SPLIT":
-                split_total += settled_amt
+                split_total = _q2(split_total + settled_amt)
+
+    hours_platform_fee = _q2(confirmed_booked_hours * PLATFORM_FEE_PER_HOUR_DEC)
+    turf_bal_platform_fee = (
+        _q2(getattr(turf_bal, "platform_revenue", None)) if turf_bal else Decimal("0.00")
+    )
+    uncapped_platform_fee = _q2(max(escrow_platform_fee, turf_bal_platform_fee, hours_platform_fee))
 
     today_total_revenue = _q2(advances_total + soundbox_upi_total + cash_total + split_total)
 
     return LedgerSummaryResponse(
         turf_id=turf_id,
         advances_count=advances_count,
-        advances_total=float(_q2(advances_total)),
-        owner_net_share=float(_q2(owner_net_share)),
-        platform_fee_total=float(_q2(raw_platform_fee)),
-        monthly_platform_fee=float(_q2(monthly_platform_fee)),
-        monthly_fee_cap=MONTHLY_PLATFORM_FEE_CAP,
-        is_cap_reached=is_cap_reached,
-        fee_cap_progress=float(fee_cap_progress),
-        soundbox_upi_total=float(_q2(soundbox_upi_total)),
-        cash_total=float(_q2(cash_total)),
-        split_total=float(_q2(split_total)),
-        auto_offset_balance=float(_q2(auto_offset_balance)),
+        advances_total=float(advances_total),
+        owner_net_share=float(owner_net_share),
+        platform_fee_total=float(uncapped_platform_fee),
+        monthly_platform_fee=float(uncapped_platform_fee),
+        monthly_fee_cap=None,
+        is_cap_reached=False,
+        fee_cap_progress=0.0,
+        soundbox_upi_total=float(soundbox_upi_total),
+        cash_total=float(cash_total),
+        split_total=float(split_total),
+        auto_offset_balance=float(auto_offset_balance),
         today_total_revenue=float(today_total_revenue),
         completed_matches_count=completed_matches_count,
     )
@@ -1348,7 +1395,7 @@ async def get_partner_profit_split(
     session: AsyncSession = Depends(get_db),
     current_user: UserAuthProfile = Depends(require_roles("OWNER")),
 ):
-    """Computes monthly gross revenue, approved expenses, capped PitchBox fee, and partner profit splits."""
+    """Computes monthly gross revenue, approved expenses, uncapped ₹20/hr PitchBox fee, and partner profit splits."""
     turf_id = coerce_uuid(resolve_tenant_scope(current_user, turf_id))
     excluded_booking_statuses = {"HELD", "CANCELLED", "FORFEITED", "NO_SHOW", "NO_SHOW_RELEASED"}
     excluded_escrow_statuses = {"REVERSED_CANCELLED", "OFFSET_RECOVERED", "CANCELLED", "FORFEITED"}
@@ -1378,23 +1425,22 @@ async def get_partner_profit_split(
             continue
         created_dt = getattr(r, "created_at", None)
         if created_dt is None or (created_dt.month == month and created_dt.year == year):
-            advances_total += _q2(getattr(r, "total_collected", Decimal("0.00")))
+            advances_total = _q2(advances_total + _q2(getattr(r, "total_collected", Decimal("0.00"))))
             filtered_escrow_rows.append(r)
 
-    raw_platform_fee = sum(
-        (
-            _q2(getattr(r, "platform_fee", 0.0))
-            for r in filtered_escrow_rows
-            if getattr(r, "platform_fee", None) is not None
-        ),
-        Decimal("0.00"),
+    escrow_platform_fee = _q2(
+        sum(
+            (
+                _q2(getattr(r, "platform_fee", Decimal("0.00")))
+                for r in filtered_escrow_rows
+                if getattr(r, "platform_fee", None) is not None
+            ),
+            Decimal("0.00"),
+        )
     )
-    if raw_platform_fee > Decimal("0.00"):
-        platform_fee = _q2(min(raw_platform_fee, MONTHLY_PLATFORM_FEE_CAP_DEC))
-    else:
-        platform_fee = Decimal("0.00")
 
     settlement_total = Decimal("0.00")
+    confirmed_booked_hours = Decimal("0.00")
     for b in bookings:
         b_dt = getattr(b, "settled_at", None) or getattr(b, "created_at", None)
         if b_dt is not None and (b_dt.month != month or b_dt.year != year):
@@ -1403,9 +1449,13 @@ async def get_partner_profit_split(
         booking_status = (getattr(b, "status", "") or "").upper()
         if checkin_status in excluded_booking_statuses or booking_status in excluded_booking_statuses:
             continue
+        confirmed_booked_hours = _q2(confirmed_booked_hours + _booking_duration_hours(b))
         if getattr(b, "settled_at", None) is not None:
             settled_amt = _q2(getattr(b, "settled_amount", None) or getattr(b, "balance_due", Decimal("0.00")) or Decimal("0.00"))
-            settlement_total += settled_amt
+            settlement_total = _q2(settlement_total + settled_amt)
+
+    hours_platform_fee = _q2(confirmed_booked_hours * PLATFORM_FEE_PER_HOUR_DEC)
+    platform_fee = _q2(max(escrow_platform_fee, hours_platform_fee))
 
     gross_revenue = _q2(advances_total + settlement_total)
 
@@ -1419,7 +1469,7 @@ async def get_partner_profit_split(
         except (KeyError, ValueError):
             continue
         if exp_date.month == month and exp_date.year == year:
-            total_expenses += _q2(item.get("amount", 0.0))
+            total_expenses = _q2(total_expenses + _q2(item.get("amount", 0.0)))
 
     total_expenses = _q2(total_expenses)
     net_profit = _q2(gross_revenue - total_expenses - platform_fee)
@@ -1445,22 +1495,22 @@ async def get_partner_profit_split(
         })
 
     if temp_shares:
-        total_profit_allocated = sum((item["profit_share"] for item in temp_shares), Decimal("0.00"))
+        total_profit_allocated = _q2(sum((item["profit_share"] for item in temp_shares), Decimal("0.00")))
         remainder_profit = _q2(net_profit - total_profit_allocated)
         if remainder_profit != Decimal("0.00"):
             temp_shares[0]["profit_share"] = _q2(temp_shares[0]["profit_share"] + remainder_profit)
 
-        total_rev_allocated = sum((item["revenue_share"] for item in temp_shares), Decimal("0.00"))
+        total_rev_allocated = _q2(sum((item["revenue_share"] for item in temp_shares), Decimal("0.00")))
         remainder_rev = _q2(gross_revenue - total_rev_allocated)
         if remainder_rev != Decimal("0.00"):
             temp_shares[0]["revenue_share"] = _q2(temp_shares[0]["revenue_share"] + remainder_rev)
 
-        total_exp_allocated = sum((item["expense_share"] for item in temp_shares), Decimal("0.00"))
+        total_exp_allocated = _q2(sum((item["expense_share"] for item in temp_shares), Decimal("0.00")))
         remainder_exp = _q2(total_expenses - total_exp_allocated)
         if remainder_exp != Decimal("0.00"):
             temp_shares[0]["expense_share"] = _q2(temp_shares[0]["expense_share"] + remainder_exp)
 
-        total_fee_allocated = sum((item["fee_share"] for item in temp_shares), Decimal("0.00"))
+        total_fee_allocated = _q2(sum((item["fee_share"] for item in temp_shares), Decimal("0.00")))
         remainder_fee = _q2(platform_fee - total_fee_allocated)
         if remainder_fee != Decimal("0.00"):
             temp_shares[0]["fee_share"] = _q2(temp_shares[0]["fee_share"] + remainder_fee)
@@ -1488,7 +1538,7 @@ async def get_partner_profit_split(
         gross_revenue=float(gross_revenue),
         total_expenses=float(total_expenses),
         platform_fee=float(platform_fee),
-        platform_fee_cap=MONTHLY_PLATFORM_FEE_CAP,
+        platform_fee_cap=None,
         net_profit=float(net_profit),
         partners=partners,
     )
