@@ -498,6 +498,8 @@ Before ANY production deployment:
 | **Normalized Empty Identifier Bypass** | Normalizing non-digit strings (`"---"`) produces `""`, which can match uninitialized empty fields. | Validate that cleaned mobile contains at least 7-10 digits (`len(cleaned) >= 7`); reject empty normalized strings immediately with 401. |
 | **Image Pass Parameter Tampering** | Trusting URL query parameters (`?paid=0&due=0`) allows forging paid game passes. | Load booking, slot, and payment amounts strictly from PostgreSQL by `booking_ref` and sign URLs with domain-separated HMAC (`b"match-pass-v1:" + clean_ref.encode()`). |
 | **Caretaker Cross-Ground Scope Leak** | Omitting ground filter (`ground_id="all"` or `None`) returns all turf pitches to caretaker. | For `CARETAKER` accounts, filter slot queries, bookings list, and WebSocket events strictly to `current_user.assigned_grounds` and authorized `turf_id`. |
+| **Multi-Tenant Asymmetric IDOR** | Validating only slot or only booking `turf_id` allows callers to pass foreign linked entities in multi-entity actions. | Enforce dual scoping: independently verify `slot.turf_id == effective_turf` AND `booking.turf_id == effective_turf` (raise 403 Forbidden on any mismatch). |
+| **Cross-Tenant Phone Collision** | Formatted vs unformatted phone numbers (e.g. `+91 98765-43210` vs `9876543210`) can bypass unique mobile checks across tenants. | Normalize all incoming phone inputs with `_clean_mobile` before lookup/upsert, stripping non-digits and ensuring standard 10-digit format. |
 
 ---
 
