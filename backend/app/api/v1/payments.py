@@ -794,6 +794,7 @@ async def _process_cashfree_event(
     # Extract customer_phone early so we can log it and use it as session-lookup fallback
     _raw_cust_phone = (
         (data.get("customer_details") or {}).get("customer_phone")
+        or (order_data.get("customer_details") or {}).get("customer_phone")
         or (payload.get("customer_details") or {}).get("customer_phone")
         or ""
     )
@@ -861,10 +862,18 @@ async def _process_cashfree_event(
                 break
 
         # Phase-2 fallback: match by customer_phone when link_id lookup found nothing
+        _raw_digits = "".join(filter(str.isdigit, _raw_cust_phone))
+        _raw_last10 = _raw_digits[-10:] if len(_raw_digits) >= 10 else _raw_digits
         if not matching_session and _norm_phone:
             for phone, sess in list(BOOKING_ENGINE.sessions.items()):
                 sess_cust_phone = getattr(sess, "customer_phone", None) or phone
-                if sess_cust_phone in (_norm_phone, _raw_cust_phone) or phone in (_norm_phone, _raw_cust_phone):
+                sess_digits = "".join(filter(str.isdigit, str(sess_cust_phone)))
+                phone_digits = "".join(filter(str.isdigit, str(phone)))
+                if (
+                    sess_cust_phone in (_norm_phone, _raw_cust_phone)
+                    or phone in (_norm_phone, _raw_cust_phone)
+                    or (_raw_last10 and (sess_digits.endswith(_raw_last10) or phone_digits.endswith(_raw_last10)))
+                ):
                     matching_session = sess
                     matching_phone = sess_cust_phone
                     logger.info(
