@@ -1,70 +1,72 @@
 # PitchBox — System Architecture Document (SAD)
 
 **Document Status:** Production-Ready Baseline  
-**Version:** 1.2.0  
+**Version:** 2.0.0 (Multi-Tenant SaaS & Cashfree Easy Split)  
 **Author:** Principal AI Systems Engineer & Cloud Solutions Architect  
-**Target Environment:** Single-tenant / Multi-tenant Lean VPS (₹450/mo, 1–2 GB RAM, 1 vCPU, Ubuntu 24.04 LTS), FastAPI, PostgreSQL 16 (Local Socket), React Caretaker PWA  
+**Target Environment:** Multi-Tenant Lean VPS (Ubuntu 24.04 LTS), FastAPI (Python 3.12+), PostgreSQL 16 (Local Unix Socket), React/Vite Caretaker PWA & Command Center  
 
 ---
 
 ## 1. High-Level Architecture & Subsystem Decomposition
 
-PitchBox is designed around an ultra-lean, decoupled, event-driven architecture that achieves low latency ($<1.5\text{s}$ E2E voice booking, $<30\text{ms}$ PIL matrix rendering, $<20\text{ms}$ webhook ACK) while operating strictly within a **₹450/month VPS footprint** (1 vCPU, 1–2 GB RAM, 25 GB SSD). 
+PitchBox is designed around an ultra-lean, decoupled, event-driven multi-tenant SaaS architecture that achieves low latency ($<1.5\text{s}$ E2E voice booking, $<30\text{ms}$ PIL matrix rendering, $<20\text{ms}$ webhook ACK) while enforcing strict `turf_id` tenant isolation and operating efficiently on a lean VPS footprint.
 
 ```mermaid
 flowchart TB
     subgraph Presentation_Clients ["1. Client & Presentation Layer"]
-        UserWA["WhatsApp Player Client (Azd)"]
-        CarePWA["Caretaker Mobile PWA (Ramesh)<br/>(Dual-Pill Live Switch | No Offline Holds)"]
-        OwnerDash["Venue Owner Console (Vikram)"]
+        UserWA["WhatsApp Player Client"]
+        PublicWeb["Public Web Booking Portal"]
+        CarePWA["Caretaker Mobile PWA & POS<br/>(Dual-Pill Live Switch | No Offline Holds)"]
+        OwnerDash["Manager & Owner Command Center"]
+        HQDash["PitchBox HQ (SUPER_ADMIN)<br/>(Tenants, Trace & Funnel)"]
     end
 
     subgraph Ingestion_Layer ["2. Webhook & Ingestion Layer"]
-        MetaGW["Meta WhatsApp Cloud API"]
-        PayGW["Payment Gateway (Razorpay/Cashfree)"]
-        Router["FastAPI Ingestion Gateway (:8000)<br/>(<20ms Webhook ACK SLA)"]
+        MetaGW["Meta WhatsApp Cloud API<br/>(Multi-Venue WABA Routing)"]
+        PayGW["Cashfree PG & Easy Split"]
+        Router["FastAPI Ingestion Gateway (:8000)<br/>(<20ms Webhook ACK SLA | JWT RBAC)"]
         HMACAuth["HMAC SHA-256 Auth & Deduplicator"]
     end
 
     subgraph Orchestration_Layer ["3. Orchestration & State Machine"]
         JevTriage["Jev Sub-200ms Fast Triage"]
-        Dispatcher["Hybrid Execution Dispatcher"]
-        SlotFSM["Atomic Slot FSM (5-Minute Hold TTL)"]
-        TaskQueue["FastAPI Async Priority Tasks"]
+        Dispatcher["Hybrid 6-Step Deck & NLP Router"]
+        SlotFSM["Atomic Slot FSM (10-Minute / 600s Hold TTL)"]
+        Sweeper["30s Background Sweeper<br/>(Hold Release + Overdue Ladder)"]
     end
 
     subgraph Inference_Pipelines ["4. AI & Media Inference Engines"]
-        AudioBuffer["Silent Speedster In-Memory Pipe<br/>(io.BytesIO | <=20s Guard | <=200KB)"]
-        PromptContext["Zero-DB Venue Rules Prompt Context<br/>(2-3 Page Direct Prompt Injection)"]
-        GeminiAudio["Gemini 1.5 Flash (Multimodal Audio)"]
-        PILRenderer["PIL Matrix Generator (<30ms)<br/>(7-Day Matrix + Prime Rescue Radar)"]
-        QRGen["Dynamic UPI QR Generator (₹100/hr)"]
+        AudioBuffer["In-Memory Audio Pipe<br/>(io.BytesIO | <=20s Guard | <=200KB)"]
+        GeminiAudio["Gemini 1.5 Flash (Multimodal Audio & NLP)"]
+        PILRenderer["PIL Matrix & Match Pass Generator (<30ms)<br/>(7-Day Grid + Day Card + HMAC Match Pass)"]
+        QRGen["Dynamic UPI QR & Cashfree Link Generator"]
         OutputValidator["Pydantic v2 Schema Guardrail"]
     end
 
-    subgraph Persistence_Layer ["5. Storage, Persistence & Cloud Backup"]
-        PGDB[("PostgreSQL 16 Engine (Local Socket)<br/>shared_buffers=128MB | max_conn=30<br/>FOR UPDATE SKIP LOCKED")]
+    subgraph Persistence_Layer ["5. Storage, Observability & Backup"]
+        PGDB[("PostgreSQL 16 Engine (Local Socket)<br/>FOR UPDATE SKIP LOCKED | Multi-Tenant")]
         LRUCache["In-Memory PIL Image Cache (60s TTL)"]
-        VoucherTable["turf_credit_vouchers (30-Day Expiry)"]
-        AutoOffsetTable["owner_auto_offset_ledger (dues_balance)"]
-        CronBackup["Nightly 03:00 AM IST Backup<br/>(pg_backup_r2.sh | rclone to R2)"]
+        EventLog["Append-Only booking_events<br/>(Funnel & Trace Telemetry)"]
+        LedgerTables["turf_credit_vouchers | payments<br/>turf_escrow_ledger | owner_auto_offset_ledger"]
+        CronBackup["Nightly 03:00 AM IST Backup<br/>(rclone to Cloudflare R2)"]
         R2Storage[("Cloudflare R2 Object Storage<br/>(14-Day Rolling Retention)")]
     end
 
     %% Wiring
     UserWA <-->|Meta HTTPS| MetaGW
-    CarePWA <-->|WebSocket / REST| Router
-    OwnerDash <-->|REST API| Router
+    PublicWeb <-->|REST API| Router
+    CarePWA <-->|WebSocket /api/v1/ws/{turf_id} & REST| Router
+    OwnerDash <-->|JWT REST API| Router
+    HQDash <-->|SUPER_ADMIN JWT| Router
     MetaGW -->|POST /webhook/whatsapp| Router
-    PayGW -->|POST /api/payments/webhook| Router
+    PayGW -->|POST /api/v1/payments/webhook/cashfree| Router
     
     Router --> HMACAuth
     HMACAuth --> JevTriage
     
-    JevTriage -->|80% Deterministic Buttons & Lists| Dispatcher
-    JevTriage -->|20% Audio / Unstructured| AudioBuffer
+    JevTriage -->|Deterministic Buttons & Lists| Dispatcher
+    JevTriage -->|Audio / Unstructured| AudioBuffer
     AudioBuffer --> GeminiAudio
-    PromptContext -.-> GeminiAudio
     
     GeminiAudio --> OutputValidator
     OutputValidator --> Dispatcher
@@ -75,12 +77,12 @@ flowchart TB
     
     PILRenderer <--> LRUCache
     SlotFSM <--> PGDB
-    SlotFSM <--> VoucherTable
-    SlotFSM <--> AutoOffsetTable
-    SlotFSM --> TaskQueue
+    SlotFSM <--> LedgerTables
+    SlotFSM --> EventLog
+    Sweeper <--> PGDB
     
-    TaskQueue -->|WebSocket Broadcast <300ms| CarePWA
-    TaskQueue -->|Outbound Send API (Meta)| MetaGW
+    SlotFSM -->|WebSocket Broadcast <300ms| CarePWA
+    Dispatcher -->|Outbound Send API (Meta)| MetaGW
     PGDB --> CronBackup
     CronBackup --> R2Storage
 ```

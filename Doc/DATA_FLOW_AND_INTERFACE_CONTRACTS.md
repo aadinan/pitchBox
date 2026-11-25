@@ -1,9 +1,9 @@
 # PitchBox — Data Flow & Interface Contracts (APIs)
 
 **Document Status:** Production-Ready Baseline  
-**Version:** 1.2.0  
+**Version:** 2.0.0  
 **Author:** Principal AI Systems Engineer & Cloud Solutions Architect  
-**Scope:** OpenAPI 3.1 Schemas, WhatsApp Interactive UI Caps, Ledger & Voucher SQL Models, WebSocket Protocol  
+**Scope:** OpenAPI 3.1 Schemas, Multi-Tenant REST & WebSocket Endpoints, Cashfree Webhooks, Ledger & Voucher SQL Models  
 
 ---
 
@@ -471,3 +471,78 @@ CREATE INDEX idx_vouchers_phone_turf ON turf_credit_vouchers(customer_phone, tur
    WHERE voucher_id = :voucher_id AND status = 'ACTIVE';
    ```
    Locks the slot to `BOOKED` immediately without payment gateway invocation.
+
+---
+
+## 3. Production API Endpoint Inventory (v2.0.0)
+
+All authenticated endpoints require `Authorization: Bearer <jwt_token>` issued via `/api/v1/auth/login`. Tenant scoping (`turf_id`) is enforced strictly from JWT claims (`SUPER_ADMIN` may query cross-tenant via `/api/v1/hq/*`).
+
+### 3.1 Authentication & RBAC (`/api/v1/auth`)
+| Method | Endpoint | Auth / Role | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/auth/login` | Public | Authenticates staff via mobile & Argon2 password; returns HS256 JWT + `UserAuthProfile`. |
+| `GET` | `/api/v1/auth/me` | Authenticated | Returns current user profile, `turf_id`, role (`SUPER_ADMIN`/`OWNER`/`MANAGER`/`CARETAKER`), and `assigned_grounds`. |
+
+### 3.2 PitchBox HQ — Multi-Tenant & Observability (`/api/v1/hq`)
+| Method | Endpoint | Auth / Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/hq/tenants` | `SUPER_ADMIN` | Lists all onboarded venues with WABA routing, Cashfree Easy Split vendor status, and booking counts. |
+| `POST` | `/api/v1/hq/tenants` | `SUPER_ADMIN` | Onboards a new turf tenant, creates default grounds, owner user, and WABA routing config. |
+| `PATCH` | `/api/v1/hq/tenants/{turf_id}` | `SUPER_ADMIN` | Updates tenant settings (WABA `phone_number_id`, encrypted token, Cashfree `easy_split_vendor_id`). |
+| `PATCH` | `/api/v1/hq/tenants/{turf_id}/status` | `SUPER_ADMIN` | Activates or suspends a tenant venue. |
+| `GET` | `/api/v1/hq/revenue-summary` | `SUPER_ADMIN` | Cross-tenant platform fee (₹20/hr) and GMV revenue summary. |
+| `GET` | `/api/v1/hq/events/trace/{booking_ref}` | `SUPER_ADMIN` | Chronological `booking_events` timeline for a specific booking reference. |
+| `GET` | `/api/v1/hq/events/funnel` | `SUPER_ADMIN` | Conversion funnel metrics (Inbound -> Held -> Payment Link -> Confirmed -> Checked-In -> Completed). |
+| `GET` | `/api/v1/hq/events/errors` | `SUPER_ADMIN` | Live sanitized error feed from `booking_events`. |
+
+### 3.3 Caretaker CRM, Bookings & Real-Time WebSocket (`/api/v1`)
+| Method | Endpoint | Auth / Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/slots/{turf_id}` | Public / Staff | Fetches 1-hour and cross-midnight slot availability matrix for a date/ground. |
+| `POST` | `/api/v1/bookings` | Staff / Portal | Creates a booking (supports multi-hour 1h slot splitting and ground-scoped validation). |
+| `GET` | `/api/v1/bookings` | Staff | Lists bookings filtered by date, status, or ground (caretakers scoped to `assigned_grounds`). |
+| `POST` | `/api/v1/bookings/{booking_id}/cancel` | Staff | Executes tiered cancellation (>24h, 12–24h, <12h) and issues 30-day credit voucher if eligible. |
+| `POST` | `/api/v1/bookings/{booking_id}/pay` | Staff | Records advance/balance payment on an existing booking. |
+| `POST` | `/api/v1/live-ping` | Staff | Mandatory live availability check before caretaker walk-in holds. |
+| `POST` | `/api/v1/checkin` | Staff | Marks `BOOKED` match as `IN_PLAY` (turns slot Blue). |
+| `POST` | `/api/v1/settle` | Staff | Settles remaining balance (`UPI`/`CASH`) and marks `COMPLETED`. |
+| `POST` | `/api/v1/settle-offline` | Staff | Logs offline settlement drain when connectivity resumes (check-in/settle only; no offline holds). |
+| `POST` | `/api/v1/call-attempt` | Staff | Records overdue SOS call attempt at $T+5\text{m}$ / $T+10\text{m}$. |
+| `POST` | `/api/v1/no-show-release` | Staff | Forfeits advance and releases slot after unanswered overdue ladder. |
+| `WS` | `/api/v1/ws/{turf_id}` | JWT Token | Real-time WebSocket push (`?token=<jwt>`). Closes with `1008` on invalid/expired token. |
+
+### 3.4 Payments & Cashfree Webhooks (`/api/v1/payments`)
+| Method | Endpoint | Auth / Role | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/payments/order` | Staff / Portal | Creates Cashfree Payment Link (or dynamic UPI QR) for ₹100/hr advance or full fee. |
+| `POST` | `/api/v1/payments/webhook` | Gateway HMAC | Legacy/generic payment gateway webhook. |
+| `POST` | `/api/v1/payments/webhook/cashfree` | Cashfree HMAC | Verifies `x-webhook-signature` + `x-webhook-timestamp` (300s replay guard); confirms `BOOKED` & dispatches Match Pass. |
+| `POST` | `/api/v1/payments/offline` | Staff | Records offline counter payment for manager/owner approval. |
+| `GET` | `/api/v1/payments/records` | Manager / Owner | Lists payment records and ledger entries. |
+| `POST` | `/api/v1/payments/{payment_id}/approve` | Manager / Owner | Approves pending offline payment. |
+| `GET` | `/api/v1/payments/daily-register` | Manager / Owner | Returns daily cash/UPI register reconciliation. |
+
+### 3.5 Schedule Grids, Match Pass & Public Portal (`/api/v1`)
+| Method | Endpoint | Auth / Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/public/availability` | Public | Returns public-safe vacant/occupied slot availability for the Public Booking Portal. |
+| `GET` | `/api/v1/schedule/grid-image/{turf_id}` | Public | Renders 800x600 7-day PIL schedule PNG in $<30\text{ms}$. |
+| `GET` | `/api/v1/schedule/day-card/{turf_id}` | Public | Renders single-day timeline PNG card. |
+| `GET` | `/api/v1/schedule/match-pass` | HMAC Signed | Renders branded Match Pass PNG slip with QR verification (protected by domain HMAC signature). |
+
+### 3.6 Admin & Owner Operations (`/api/v1/admin`)
+| Method | Endpoint | Auth / Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/admin/financial-snapshot` | Manager / Owner | Real-time revenue, advance vs counter split, and platform fee summary. |
+| `GET` / `POST` | `/api/v1/admin/cash-handovers` | Staff / Owner | Submits and approves/rejects caretaker shift cash handovers. |
+| `POST` | `/api/v1/admin/shift-close` | Staff | Closes caretaker shift and computes cash variance. |
+| `POST` | `/api/v1/admin/bulk-block` | Manager / Owner | Blocks slots in bulk for maintenance or tournaments. |
+| `GET` / `POST` | `/api/v1/admin/vouchers` | Manager / Owner | Lists, creates, and redeems 30-day credit vouchers/coupons. |
+| `POST` | `/api/v1/admin/flash-fill` | Manager / Owner | Triggers discounted Flash-Fill WhatsApp broadcast for vacant/forfeited slots. |
+| `GET` / `POST` / `PATCH` | `/api/v1/admin/expenses` | Manager / Owner | Tracks facility expenses (electricity, maintenance, salaries) with approval status. |
+| `GET` / `POST` | `/api/v1/admin/partner-profit` | Owner | Calculates partner profit splits after expenses. |
+| `GET` | `/api/v1/admin/reports` | Owner | Date-range financial & occupancy reports (supports CSV export). |
+| `GET` / `POST` / `PUT` / `DELETE` | `/api/v1/admin/grounds` | Owner | Manages turf grounds/pitches, operating hours, and standard/prime pricing. |
+| `GET` / `POST` / `DELETE` | `/api/v1/admin/users` | Owner | Manages staff accounts (`OWNER`, `MANAGER`, `CARETAKER`) and ground assignments. |
+| `GET` / `POST` | `/api/v1/admin/settings` | Owner | Configures venue rules, UPI VPA, and operational settings. |

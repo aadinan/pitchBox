@@ -1,49 +1,46 @@
 # PitchBox — Model Observability & Monitoring Plan
 
 **Document Status:** Production-Ready Baseline  
-**Version:** 1.0.0  
+**Version:** 2.0.0  
 **Author:** Lead MLOps / Platform Reliability Engineer  
-**Scope:** Operational Telemetry, Semantic Drift Detection, Feedback Loops, Alerting Rules  
-**Target Environment:** FastAPI, Prometheus, Grafana, SQLite WAL, Gemini 1.5 Flash  
+**Scope:** Operational Telemetry, Append-Only `booking_events` Traceability, Funnel Analytics, PII Masking  
+**Target Environment:** FastAPI (`ObservabilityMiddleware`), PostgreSQL 16 (Local Socket), Prometheus `/metrics`, PitchBox HQ Trace & Funnel Tab  
 
 ---
 
 ## 1. Observability Architecture Overview
 
-PitchBox monitors production AI and transactional workflows across three distinct telemetry planes:
-1. **Operational Telemetry:** Service-level metrics (latency, HTTP error codes, token throughput, SQLite WAL lock contention, PIL image cache efficiency).
-2. **Semantic & Quality Telemetry:** Output validation errors, entity extraction confidence scores, embedding drift, and hallucination spikes.
-3. **Business & Feedback Telemetry:** Realized booking conversions, payment timeout drops, and explicit/implicit user sentiment.
+PitchBox monitors production AI and transactional workflows across three telemetry planes:
+1. **Operational Telemetry:** `ObservabilityMiddleware` (`backend/app/core/logging.py`) injects `X-Correlation-ID` on every request, emits structured JSON logs via `PIIMaskingFormatter` (redacting phone numbers and UPI VPAs), and exposes Prometheus metrics at `/metrics`.
+2. **Booking Event Traceability (`booking_events`):** Rollback-safe append-only `BookingEvent` records (`backend/app/services/event_logger.py`) track every booking lifecycle transition, WhatsApp webhook, Cashfree payment link/webhook, and error with sanitized payloads ($\le 1\text{ KB}$).
+3. **HQ Funnel & Error Analytics:** PitchBox HQ (`SUPER_ADMIN`) queries `/api/v1/hq/events/trace/{booking_ref}`, `/api/v1/hq/events/funnel`, and `/api/v1/hq/events/errors` in real time.
 
 ```mermaid
 flowchart TD
     subgraph Data_Collection ["1. Telemetry Ingestion"]
-        API["FastAPI Webhook & Ingestion Layer"]
+        API["FastAPI Webhook & Ingestion Layer<br/>(ObservabilityMiddleware + PIIMaskingFormatter)"]
         Gemini["Gemini 1.5 Flash Parser"]
-        DB["SQLite WAL Transaction Engine"]
-        Cache["PIL Image In-Memory Cache"]
+        DB["PostgreSQL 16 (Local Socket)"]
+        EventSvc["Rollback-Safe EventLogger"]
     end
 
-    subgraph Metrics_Pipeline ["2. Metrics Aggregator & Storage"]
-        Prometheus["Prometheus Metrics Server (:9090)<br/>(Scrapes /metrics every 15s)"]
-        EventLog["SQLite Structured Audit Log (audit_log.db)"]
+    subgraph Metrics_Pipeline ["2. Metrics & Trace Storage"]
+        Prometheus["Prometheus Endpoint (/metrics)"]
+        BookingEvents[("booking_events Table<br/>(Append-Only Trace)")]
     end
 
-    subgraph Visualization_Alerts ["3. Dashboards & Incident Alerting"]
-        Grafana["Grafana SRE Dashboard (:3000)"]
-        Alertmanager["Prometheus Alertmanager"]
-        PagerDuty["Telegram / PagerDuty On-Call Alerts"]
+    subgraph Visualization_Alerts ["3. Dashboards & HQ Console"]
+        HQConsole["PitchBox HQ View<br/>(Trace & Funnel Tab)"]
+        ErrorFeed["Error Feed (/api/v1/hq/events/errors)"]
     end
 
     API -->|prometheus_client| Prometheus
-    Gemini -->|Inference Latency & Tokens| Prometheus
-    DB -->|Lock Waits & File Size| Prometheus
-    Cache -->|Hits / Misses| Prometheus
-
-    API -->|JSON Audit Records| EventLog
-    Prometheus --> Grafana
-    Prometheus --> Alertmanager
-    Alertmanager -->|Severity: P1/P2| PagerDuty
+    API --> EventSvc
+    Gemini -->|Inference Latency & Confidence| EventSvc
+    DB -->|Slot & Payment Transitions| EventSvc
+    EventSvc --> BookingEvents
+    BookingEvents --> HQConsole
+    BookingEvents --> ErrorFeed
 ```
 
 ---

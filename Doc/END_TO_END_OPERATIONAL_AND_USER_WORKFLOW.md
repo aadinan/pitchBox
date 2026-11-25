@@ -81,11 +81,11 @@ sequenceDiagram
         PIL-->>API: Return schedule_20261009.png
     end
 
-    %% Step 4: ACID Verification & 5-Minute Hold
+    %% Step 4: ACID Verification & 10-Minute Hold
     API->>DB: BEGIN; SELECT ... FOR UPDATE SKIP LOCKED;
     alt Slot is Available
-        DB->>DB: UPDATE turf_slots SET status = 'HELD', hold_expires_at = NOW() + INTERVAL '5 minutes'
-        DB-->>API: Slot Reserved (5-Minute Hold ID: #HLD849)
+        DB->>DB: UPDATE turf_slots SET status = 'HELD', hold_expires_at = NOW() + INTERVAL '10 minutes'
+        DB-->>API: Slot Reserved (10-Minute Hold ID: #HLD849)
         API->>DB: COMMIT;
     else Slot Already Occupied
         DB-->>API: Slot Conflict (Already Booked/Held)
@@ -94,27 +94,27 @@ sequenceDiagram
         Meta->>Player: Display Alternatives
     end
 
-    %% Step 5: Dual-Payment Deck & QR Dispatch
-    API->>PG: Generate Dynamic UPI Order (₹100, Ref: #HLD849)
-    PG-->>API: UPI Intent Payload
+    %% Step 5: Dual-Payment Deck & Cashfree Link Dispatch
+    API->>PG: Create Cashfree Payment Link (₹100/hr, Easy Split Vendor, Ref: #HLD849)
+    PG-->>API: Payment Link URL + Dynamic UPI QR
     API->>Meta: Send PIL Schedule Card + Dual-Payment 3-Button Deck
     Meta->>Player: Display 3 Buttons: [💳 Pay ₹100] [💰 Pay Full] [🔄 Change/Cancel]
 
-    %% Step 6: Payment Realization
-    Player->>PG: Pays ₹100 Advance via UPI Intent / QR
-    PG->>API: POST /api/payments/webhook/gateway (X-Payment-Signature)
-    API->>API: Validate Gateway Signature
+    %% Step 6: Payment Realization (Webhook + Poller Fallback)
+    Player->>PG: Pays ₹100/hr Advance via Cashfree UPI Link / QR
+    PG->>API: POST /api/v1/payments/webhook/cashfree (x-webhook-signature + ms-timestamp)
+    API->>API: Validate HMAC-SHA256 Signature & 300s Replay Window
     API-->>PG: HTTP 200 OK
     
-    %% Step 7: Booking Lock & Real-Time Sync
-    API->>DB: UPDATE turf_slots SET status = 'BOOKED' WHERE slot_id = '#HLD849'
+    %% Step 7: Booking Lock, Match Pass & Real-Time Sync
+    API->>DB: UPDATE turf_slots SET status = 'BOOKED' + Log booking_events
     DB-->>API: Status = BOOKED (Ticket ID: #AZD92)
     
-    par Dispatch Itemized Match Slip & Real-Time Sync
-        API->>Meta: Send Match Ticket Pass (Booking #AZD92, Venue Pin, Balance Due: ₹1,100)
+    par Dispatch HMAC-Signed Match Pass & Real-Time Sync
+        API->>Meta: Send Branded Match Pass PNG (/api/v1/schedule/match-pass) + Balance Due
         Meta->>Player: Deliver Branded Match Slip
     and PWA WebSocket Push (<300ms)
-        API->>PWA: WS Broadcast: {event: "SLOT_BOOKED", slot: "Pitch 1 (8 PM)", status: "GREEN"}
+        API->>PWA: WS Broadcast (/api/v1/ws/{turf_id}): {event: "SLOT_BOOKED", status: "GREEN"}
         PWA->>Caretaker: Screen flashes Green, vibrates: "Pitch 1 reserved by Azd"
     end
 

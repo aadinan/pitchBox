@@ -1,22 +1,22 @@
 # PitchBox — AI Product Requirements Document (PRD)
 
 **Document Status:** Production-Ready Baseline  
-**Version:** 1.1.0  
+**Version:** 2.0.0 (Multi-Tenant SaaS, JWT RBAC, Cashfree Easy Split & Public Portal)  
 **Author:** Principal AI Product Manager & Systems Architect  
-**Target Environment:** Meta WhatsApp Cloud API, FastAPI Backend, PostgreSQL 16 (Local Socket), React/Tailwind Caretaker PWA  
+**Target Environment:** Meta WhatsApp Cloud API, FastAPI Backend, PostgreSQL 16 (Local Socket), React/Tailwind Caretaker PWA & Command Center  
 
 ---
 
 ## 1. Executive Summary & Problem Statement
 
 ### 1.1 Executive Summary
-**PitchBox** is a hybrid Sports Facility Operations Suite and FinTech engine built specifically for box cricket and 5s/7s/11s football turfs across Indian urban and semi-urban clusters. It bridges a consumer-facing **WhatsApp AI Concierge** with a lightweight **Caretaker Mobile Web CRM (PWA)** and an **Owner Financial Governance & Anti-Leakage Ledger**. 
+**PitchBox** is a multi-tenant Sports Facility Operations Suite and FinTech engine built specifically for box cricket and 5s/7s/11s football turfs across Indian urban and semi-urban clusters. It bridges a consumer-facing **WhatsApp AI Concierge** and **Public Web Booking Portal** with a **Caretaker Mobile Web CRM (PWA)**, **Manager/Owner Command Center**, and **PitchBox HQ (`SUPER_ADMIN`)** observability console.
 
 The platform operates on a high-velocity micro-advance financial model:
-- Customers lock peak and non-peak slots via WhatsApp by paying an automated **linear ₹100/hr micro-advance** generated through dynamic UPI QR codes.
-- The remaining **balance fee** ($\text{Hourly Rate} \times \text{Hours} - \text{Advance}$) is settled peer-to-peer (P2P UPI / Cash) on-site directly at the venue counter before or immediately after game time.
-- The platform collects a **pure ₹20 take rate per booked hour**, with venue owners receiving a guaranteed **clean ₹80 net per advance deposited**. PitchBox absorbs payment gateway MDR (~₹2.36) out of its ₹20 platform fee. An optional manual ₹2,999 monthly fee cap is retained strictly as an onboarding/marketing perk for select venues.
-- Ground staff and caretakers interact with an ultra-lightweight mobile PWA designed for low-end Android hardware ($<₹10,000$) operating in direct sunlight on 4G networks, utilizing a **Dual-Pill Live Switch Drawer** with real-time slot verification.
+- Customers lock peak and non-peak slots via WhatsApp or the Public Web Portal by paying an automated **linear ₹100/hr micro-advance** via **Cashfree Payment Links** (with Easy Split vendor settlement) or dynamic UPI QR codes.
+- The remaining **balance fee** ($\text{Hourly Rate} \times \text{Hours} - \text{Advance}$) is settled peer-to-peer (P2P Soundbox UPI / Cash) on-site directly at the venue counter before or immediately after game time.
+- The platform collects a **pure ₹20 take rate per booked hour** (with no monthly fee cap), with venue owners receiving a guaranteed **clean ₹80 net per advance deposited** via Cashfree Easy Split or ledger settlement.
+- Ground staff, managers, and owners authenticate via **Argon2 + HS256 JWT RBAC** (`SUPER_ADMIN`, `OWNER`, `MANAGER`, `CARETAKER`) with strict `turf_id` tenant isolation and ground-level scoping.
 
 ### 1.2 Problem Statement
 Operating a box cricket or football turf in India is fraught with structural financial leakage and operational friction:

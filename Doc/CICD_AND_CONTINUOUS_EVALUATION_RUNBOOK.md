@@ -1,48 +1,35 @@
 # PitchBox — CI/CD & Continuous Evaluation Runbook
 
 **Document Status:** Production-Ready Baseline  
-**Version:** 1.0.0  
+**Version:** 2.0.0  
 **Author:** Lead MLOps / Platform Reliability Engineer  
-**Scope:** Automated Pipeline Stages, Adversarial Red-Teaming, Automated Rollback Gates, Production Hotfix SOP  
-**Target Environment:** GitHub Actions, Docker, FastAPI, DeepEval, Gemini 1.5 Flash  
+**Scope:** Automated GitHub Actions Pipeline (`.github/workflows/ci.yml`), Secret Gate, Pytest & Vitest Suites, Production Deployment  
+**Target Environment:** GitHub Actions (`ubuntu-latest`), Python 3.12, Node.js 20 LTS, FastAPI, React/Vite  
 
 ---
 
 ## 1. Automated CI/CD Pipeline Architecture
 
-PitchBox implements an automated 4-stage deployment pipeline to ensure that prompt updates, model revisions, and code changes never introduce regressions, double-bookings, or prompt injection vulnerabilities into production.
+PitchBox implements an automated **3-stage GitHub Actions CI & Security Gate** (`.github/workflows/ci.yml`) triggered on every push and pull request to `main`, ensuring zero regressions, zero syntax errors, and zero leaked secrets.
 
 ```mermaid
 flowchart TD
-    subgraph Stage1 ["Stage 1: Static Analysis & Secret Scan (< 2 mins)"]
-        Lint["Ruff Linter & Formatter"]
-        TypeCheck["Mypy Strict Type Checking"]
-        SecretScan["TruffleHog Git Secret Check"]
-        DepAudit["pip-audit CVE Vulnerability Scan"]
+    subgraph Stage1 ["Stage 1: Static Analysis & Secret Scan (< 1 min)"]
+        Ruff["Ruff Critical Lint & Syntax (E9, F63, F7, F82 | py312)"]
+        SecretScan["Pre-Stage Secret & Credential Leakage Gate<br/>(AIzaSy, ghp_, sk-, EAAB, PRIVATE KEY)"]
     end
 
-    subgraph Stage2 ["Stage 2: Deterministic Unit Tests (< 3 mins)"]
-        JevTest["Jev Fast Triage Regex Unit Tests (250 cases)"]
-        PydanticTest["Pydantic Schema Validation Tests"]
-        HMACMock["Webhook HMAC & Idempotency Tests"]
-        PILTest["PIL 7-Day Grid Benchmark (<30ms)"]
+    subgraph Stage2 ["Stage 2: Backend Unit & Integration Tests (< 2 mins)"]
+        Pytest["Pytest Suite (backend/tests)<br/>(SQLite aiosqlite in-memory | Concurrency, RBAC, Webhooks, Cashfree)"]
     end
 
-    subgraph Stage3 ["Stage 3: Golden Regression & Red-Teaming (< 8 mins)"]
-        DeepEval["DeepEval Golden Dataset Suite (1,000 cases)"]
-        F1Gate["Date/Time F1 >= 0.985 | Sport F1 >= 0.99"]
-        RedTeam["Automated Adversarial Prompt Fuzzing (100 attacks)"]
-        ZeroBypass["0% Prompt Injection Bypass Gate"]
+    subgraph Stage3 ["Stage 3: Frontend PWA Tests & Production Build (< 2 mins)"]
+        Vitest["Vitest Suite (npm test -- --run)"]
+        ViteBuild["TypeScript + Vite Production Bundle (npm run build)"]
     end
 
-    subgraph Stage4 ["Stage 4: Staged Deployment & Canary (< 2 hours)"]
-        BuildDocker["Docker Image Build & Multi-Arch Push"]
-        DeployCanary["Canary Deployment (10% Traffic, 2hr Soak)"]
-        HealthMonitor["Prometheus Health & Latency Verification"]
-        FullPromote["Full Production Promotion (100% Traffic)"]
-    end
-
-    Stage1 --> Stage2 --> Stage3 --> Stage4
+    Stage1 --> Stage2
+    Stage1 --> Stage3
 ```
 
 ---
