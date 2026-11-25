@@ -10,6 +10,7 @@ from backend.app.models.base import (
     VoucherStatus,
 )
 from backend.app.models.booking import Booking
+from backend.app.models.booking_event import BookingEvent
 from backend.app.models.customer import Customer
 from backend.app.models.ledger import (
     AutoOffsetLedger,
@@ -35,6 +36,7 @@ __all__ = [
     "AutoOffsetLedger",
     "Base",
     "Booking",
+    "BookingEvent",
     "CheckinStatus",
     "Court",
     "CreditVoucher",

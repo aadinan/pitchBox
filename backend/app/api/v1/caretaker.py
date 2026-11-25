@@ -32,6 +32,7 @@ from backend.app.crud.booking import (
     SlotStateError,
 )
 from backend.app.services.websocket_manager import ws_manager
+from backend.app.services.event_logger import log_booking_event
 from backend.app.services.ground_registry import ground_registry
 from backend.app.services.auth_service import (
     require_roles,
@@ -1279,6 +1280,22 @@ async def create_crm_booking(
         data=response_data.model_dump(),
     )
 
+    await log_booking_event(
+        booking_ref=booking_ref,
+        channel="CRM",
+        stage="BOOKING_CONFIRMED",
+        status="OK",
+        customer_id=new_booking.customer_id,
+        turf_id=payload.turf_id,
+        booking_id=booking_id,
+        payload={
+            "ground_id": ground_code,
+            "total_amount": total_amount,
+            "advance_paid": float(advance_dec),
+            "source": "CRM",
+        },
+    )
+
     return response_data
 
 
@@ -1904,6 +1921,17 @@ async def checkin_match(
     try:
         booking = await caretaker_checkin_match(session, payload.booking_id)
 
+        await log_booking_event(
+            booking_ref=booking.booking_ref,
+            channel="CRM",
+            stage="CHECKED_IN",
+            status="OK",
+            customer_id=booking.customer_id,
+            turf_id=booking.turf_id,
+            booking_id=booking.id,
+            payload={"ground_id": inferred_ground},
+        )
+
         # Broadcast slot in play
         await ws_manager.broadcast_event(
             turf_id=str(booking.turf_id),
@@ -1998,6 +2026,20 @@ async def settle_match(
                 "payment_id": payment_rec["payment_id"],
             },
         )
+        await log_booking_event(
+            booking_ref=booking.booking_ref,
+            channel="CRM",
+            stage="SETTLED",
+            status="OK",
+            customer_id=booking.customer_id,
+            turf_id=booking.turf_id,
+            booking_id=booking.id,
+            payload={
+                "settled_amount": float(settled_dec),
+                "settlement_mode": payload.payment_mode,
+                "payment_id": payment_rec["payment_id"],
+            },
+        )
         return {
             "status": "completed",
             "booking_ref": booking.booking_ref,
@@ -2071,6 +2113,20 @@ async def drain_offline_settlements(
                     collected_by_user=current_user,
                     txn_ref=item.swipe_token,
                     notes="Offline IndexedDB settlement drain",
+                )
+                await log_booking_event(
+                    booking_ref=settled_booking.booking_ref,
+                    channel="CRM",
+                    stage="SETTLED",
+                    status="OK",
+                    customer_id=settled_booking.customer_id,
+                    turf_id=settled_booking.turf_id,
+                    booking_id=settled_booking.id,
+                    payload={
+                        "settled_amount": float(settled_dec),
+                        "settlement_mode": item.payment_mode,
+                        "offline_drain": True,
+                    },
                 )
             reconciled_count += 1
         except HTTPException:

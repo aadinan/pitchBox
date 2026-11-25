@@ -20,6 +20,10 @@ import {
   KeyRound,
   Sparkles,
   Wifi,
+  Activity,
+  Clock,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { AuthUser } from '../types/turfbox';
 import { formatINR } from '../utils/formatters';
@@ -29,7 +33,57 @@ interface PitchBoxHQViewProps {
   onSignOut: () => void;
 }
 
-type HQTab = 'directory' | 'onboard' | 'revenue' | 'integrations';
+type HQTab = 'directory' | 'onboard' | 'revenue' | 'integrations' | 'observability';
+
+interface BookingEventItem {
+  id: number;
+  customer_id?: string | null;
+  turf_id?: string | null;
+  turf_name?: string | null;
+  is_demo: boolean;
+  booking_ref: string;
+  booking_id?: string | null;
+  channel: string;
+  stage: string;
+  status: string;
+  error_code?: string | null;
+  latency_ms?: number | null;
+  payload_json?: Record<string, unknown> | null;
+  created_at: string;
+}
+
+interface FunnelVenueMetrics {
+  turf_id: string;
+  turf_name: string;
+  customer_id?: string | null;
+  is_demo: boolean;
+  slot_held: number;
+  payment_link_created: number;
+  booking_confirmed: number;
+  checked_in: number;
+  settled: number;
+  hold_expired: number;
+  hold_to_link_pct: number;
+  link_to_paid_pct: number;
+  hold_to_paid_pct: number;
+  paid_to_checkin_pct: number;
+  checkin_to_settled_pct: number;
+  hold_dropoff_pct: number;
+}
+
+interface FunnelAnalyticsData {
+  days: number;
+  include_demo: boolean;
+  totals: FunnelVenueMetrics;
+  venues: FunnelVenueMetrics[];
+}
+
+interface ErrorFeedData {
+  hours: number;
+  include_demo: boolean;
+  total_count: number;
+  errors: BookingEventItem[];
+}
 
 interface TurfSummary {
   id: string;
@@ -153,6 +207,19 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
   const [isSavingIntegrations, setIsSavingIntegrations] =
     useState<boolean>(false);
 
+  // Trace & Funnel observability state
+  const [traceQuery, setTraceQuery] = useState<string>('');
+  const [traceResult, setTraceResult] = useState<{
+    booking_ref: string;
+    events: BookingEventItem[];
+  } | null>(null);
+  const [isLoadingTrace, setIsLoadingTrace] = useState<boolean>(false);
+  const [expandedEventIds, setExpandedEventIds] = useState<Record<number, boolean>>({});
+  const [funnelDays, setFunnelDays] = useState<number>(30);
+  const [funnelData, setFunnelData] = useState<FunnelAnalyticsData | null>(null);
+  const [errorFeed, setErrorFeed] = useState<ErrorFeedData | null>(null);
+  const [isLoadingObservability, setIsLoadingObservability] = useState<boolean>(false);
+
   const fetchTenants = useCallback(async (includeDemoFlag: boolean) => {
     const res = await fetch(
       `/api/v1/hq/tenants?include_demo=${includeDemoFlag ? 'true' : 'false'}`,
@@ -200,6 +267,74 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
   useEffect(() => {
     refreshAllData();
   }, [refreshAllData]);
+
+  const fetchObservabilityData = useCallback(
+    async (includeDemoFlag: boolean, daysVal: number) => {
+      setIsLoadingObservability(true);
+      try {
+        const [funnelRes, errorsRes] = await Promise.all([
+          fetch(
+            `/api/v1/hq/events/funnel?days=${daysVal}&include_demo=${
+              includeDemoFlag ? 'true' : 'false'
+            }`,
+            { headers: buildHqHeaders(false) }
+          ),
+          fetch(
+            `/api/v1/hq/events/errors?hours=24&include_demo=${
+              includeDemoFlag ? 'true' : 'false'
+            }`,
+            { headers: buildHqHeaders(false) }
+          ),
+        ]);
+        if (funnelRes.ok) {
+          const fData: FunnelAnalyticsData = await funnelRes.json();
+          setFunnelData(fData);
+        }
+        if (errorsRes.ok) {
+          const eData: ErrorFeedData = await errorsRes.json();
+          setErrorFeed(eData);
+        }
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Failed to load observability feed'
+        );
+      } finally {
+        setIsLoadingObservability(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (activeTab === 'observability') {
+      fetchObservabilityData(showDemo, funnelDays);
+    }
+  }, [activeTab, showDemo, funnelDays, fetchObservabilityData]);
+
+  const loadBookingTrace = useCallback(async (rawRef: string) => {
+    const cleaned = rawRef.trim().replace(/^#/, '').toUpperCase();
+    if (!cleaned) return;
+    setTraceQuery(cleaned);
+    setIsLoadingTrace(true);
+    try {
+      const res = await fetch(
+        `/api/v1/hq/events/trace/${encodeURIComponent(cleaned)}`,
+        { headers: buildHqHeaders(false) }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to load booking trace');
+      }
+      const data = await res.json();
+      setTraceResult(data);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Failed to load booking trace'
+      );
+    } finally {
+      setIsLoadingTrace(false);
+    }
+  }, []);
 
   // Keep selected integration tenant synced with latest tenant list
   useEffect(() => {
@@ -941,6 +1076,20 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
               <Sliders className="w-3.5 h-3.5" />
               <span>Integration Settings</span>
             </button>
+
+            <button
+              type="button"
+              data-testid="hq-tab-observability"
+              onClick={() => setActiveTab('observability')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer ${
+                activeTab === 'observability'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5" />
+              <span>Trace &amp; Funnel</span>
+            </button>
           </nav>
         </div>
 
@@ -1629,6 +1778,375 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
                 </p>
               </div>
               {renderIntegrationForm(false)}
+            </div>
+          </section>
+        )}
+
+        {/* TAB (e): Trace & Funnel Observability */}
+        {activeTab === 'observability' && (
+          <section className="space-y-6" data-testid="hq-observability-panel">
+            {/* 1-Click Booking Trace */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    1-Click Booking Trace
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Inspect chronological pipeline events, latency, and payloads by{' '}
+                    <code className="font-mono text-indigo-600">booking_ref</code>.
+                  </p>
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    loadBookingTrace(traceQuery);
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={traceQuery}
+                      onChange={(e) => setTraceQuery(e.target.value)}
+                      placeholder="e.g. PB-42AFB4"
+                      data-testid="hq-trace-search-input"
+                      className="pl-9 pr-3 py-2 text-xs font-mono border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 w-48 sm:w-56"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={isLoadingTrace || !traceQuery.trim()}
+                    data-testid="hq-trace-search-btn"
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+                  >
+                    {isLoadingTrace ? 'Tracing...' : 'Trace'}
+                  </button>
+                </form>
+              </div>
+
+              {traceResult ? (
+                traceResult.events.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                    No events recorded for{' '}
+                    <span className="font-mono font-bold text-slate-700">
+                      #{traceResult.booking_ref}
+                    </span>
+                    .
+                  </div>
+                ) : (
+                  <div className="relative pl-6 border-l-2 border-slate-200 space-y-4 mt-4">
+                    {traceResult.events.map((ev) => {
+                      const isExpanded = Boolean(expandedEventIds[ev.id]);
+                      const statusStyle =
+                        ev.status === 'OK'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : ev.status === 'FAILED'
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : ev.status === 'EXPIRED'
+                              ? 'bg-amber-50 text-amber-700 border-amber-200'
+                              : 'bg-slate-100 text-slate-700 border-slate-200';
+                      const dotColor =
+                        ev.status === 'OK'
+                          ? 'bg-emerald-500'
+                          : ev.status === 'FAILED'
+                            ? 'bg-rose-500'
+                            : ev.status === 'EXPIRED'
+                              ? 'bg-amber-500'
+                              : 'bg-slate-400';
+
+                      return (
+                        <div
+                          key={ev.id}
+                          className="relative bg-slate-50 border border-slate-200 rounded-xl p-3.5"
+                        >
+                          <span
+                            className={`absolute -left-[31px] top-4 w-3 h-3 rounded-full border-2 border-white shadow-sm ${dotColor}`}
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-extrabold text-slate-900 font-mono">
+                                {ev.stage}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${statusStyle}`}
+                              >
+                                {ev.status}
+                              </span>
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                {ev.channel}
+                              </span>
+                              {ev.error_code && (
+                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                                  {ev.error_code}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                              {ev.latency_ms != null && (
+                                <span className="inline-flex items-center gap-1 font-mono text-slate-600">
+                                  <Clock className="w-3 h-3" />
+                                  {ev.latency_ms}ms
+                                </span>
+                              )}
+                              <span>
+                                {ev.created_at
+                                  ? new Date(ev.created_at).toLocaleString()
+                                  : ''}
+                              </span>
+                            </div>
+                          </div>
+
+                          {ev.payload_json && (
+                            <div className="mt-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedEventIds((prev) => ({
+                                    ...prev,
+                                    [ev.id]: !prev[ev.id],
+                                  }))
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {isExpanded ? 'Hide payload' : 'Inspect payload'}
+                                </span>
+                              </button>
+                              {isExpanded && (
+                                <pre className="mt-2 p-2.5 rounded-lg bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto">
+                                  {JSON.stringify(ev.payload_json, null, 2)}
+                                </pre>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              ) : (
+                <div className="py-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                  Enter a booking reference above or click any failed event below to
+                  open its trace.
+                </div>
+              )}
+            </div>
+
+            {/* Per-Turf Conversion Funnel + 24-Hour Error Alert Feed */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <div>
+                    <h2 className="text-base font-extrabold text-slate-900">
+                      Per-Turf Conversion Funnel
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Hold → Payment Link → Paid → Check-in → Settled (last{' '}
+                      {funnelDays} days)
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={funnelDays}
+                      onChange={(e) => setFunnelDays(Number(e.target.value))}
+                      aria-label="Funnel window days"
+                      className="text-xs font-semibold border border-slate-200 rounded-xl px-3 py-1.5 bg-slate-50 text-slate-700"
+                    >
+                      <option value={7}>Last 7 days</option>
+                      <option value={30}>Last 30 days</option>
+                      <option value={90}>Last 90 days</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => fetchObservabilityData(showDemo, funnelDays)}
+                      className="p-1.5 rounded-xl border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-50 cursor-pointer"
+                      title="Refresh funnel & error feed"
+                    >
+                      <RefreshCw
+                        className={`w-4 h-4 ${
+                          isLoadingObservability ? 'animate-spin' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                {funnelData && (
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 mb-4">
+                    {[
+                      { label: 'Held', val: funnelData.totals.slot_held, cls: 'text-slate-900' },
+                      {
+                        label: 'Link',
+                        val: funnelData.totals.payment_link_created,
+                        cls: 'text-indigo-700',
+                      },
+                      {
+                        label: 'Paid',
+                        val: funnelData.totals.booking_confirmed,
+                        cls: 'text-emerald-700',
+                      },
+                      {
+                        label: 'Check-in',
+                        val: funnelData.totals.checked_in,
+                        cls: 'text-sky-700',
+                      },
+                      {
+                        label: 'Settled',
+                        val: funnelData.totals.settled,
+                        cls: 'text-teal-700',
+                      },
+                      {
+                        label: 'Expired',
+                        val: funnelData.totals.hold_expired,
+                        cls: 'text-amber-700',
+                      },
+                    ].map((stat) => (
+                      <div
+                        key={stat.label}
+                        className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-center"
+                      >
+                        <div className="text-[10px] font-bold uppercase text-slate-500">
+                          {stat.label}
+                        </div>
+                        <div className={`text-base font-extrabold ${stat.cls}`}>
+                          {stat.val}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                        <th className="py-2 pr-3 font-bold">Venue</th>
+                        <th className="py-2 px-2 font-bold text-right">Held</th>
+                        <th className="py-2 px-2 font-bold text-right">Paid</th>
+                        <th className="py-2 px-2 font-bold text-right">Check-in</th>
+                        <th className="py-2 px-2 font-bold text-right">Hold→Paid</th>
+                        <th className="py-2 pl-2 font-bold text-right">Drop-off</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {!funnelData || funnelData.venues.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={6}
+                            className="py-6 text-center text-slate-500"
+                          >
+                            No funnel events in this window.
+                          </td>
+                        </tr>
+                      ) : (
+                        funnelData.venues.map((v) => (
+                          <tr key={v.turf_id} className="hover:bg-slate-50/70">
+                            <td className="py-2.5 pr-3">
+                              <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                                <span>{v.turf_name}</span>
+                                {v.is_demo && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                                    DEMO
+                                  </span>
+                                )}
+                              </div>
+                              <div className="w-full h-1.5 bg-slate-100 rounded-full mt-1 overflow-hidden">
+                                <div
+                                  className="h-full bg-emerald-500 rounded-full"
+                                  style={{ width: `${v.hold_to_paid_pct}%` }}
+                                />
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-semibold text-slate-700">
+                              {v.slot_held}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-semibold text-emerald-700">
+                              {v.booking_confirmed}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-semibold text-sky-700">
+                              {v.checked_in}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-bold text-slate-900">
+                              {v.hold_to_paid_pct}%
+                            </td>
+                            <td className="py-2.5 pl-2 text-right font-semibold text-amber-700">
+                              {v.hold_dropoff_pct}%
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
+                <div className="flex items-center justify-between mb-4">
+                  <div>
+                    <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-600" />
+                      <span>24-Hour Error Alert Feed</span>
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Click any booking ref to inspect its full trace.
+                    </p>
+                  </div>
+                  <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                    {errorFeed?.total_count ?? 0} failed
+                  </span>
+                </div>
+
+                <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                  {!errorFeed || errorFeed.errors.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                      No failed events in the last 24 hours.
+                    </div>
+                  ) : (
+                    errorFeed.errors.map((errEv) => (
+                      <div
+                        key={errEv.id}
+                        className="p-3 rounded-xl border border-rose-200 bg-rose-50/40 hover:bg-rose-50 transition"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => loadBookingTrace(errEv.booking_ref)}
+                            data-testid={`hq-error-ref-${errEv.booking_ref}`}
+                            className="font-mono text-xs font-extrabold text-indigo-700 hover:underline cursor-pointer"
+                          >
+                            #{errEv.booking_ref}
+                          </button>
+                          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-rose-100 text-rose-800">
+                            {errEv.error_code || 'FAILED'}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-slate-600">
+                          <span className="font-semibold">
+                            {errEv.stage} · {errEv.channel}
+                          </span>
+                          <span>
+                            {errEv.created_at
+                              ? new Date(errEv.created_at).toLocaleTimeString()
+                              : ''}
+                          </span>
+                        </div>
+                        {errEv.turf_name && (
+                          <div className="mt-0.5 text-[11px] text-slate-500">
+                            {errEv.turf_name}
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
             </div>
           </section>
         )}

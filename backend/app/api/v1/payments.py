@@ -56,6 +56,7 @@ from backend.app.crud.booking import (
     ZERO,
 )
 from backend.app.services.websocket_manager import ws_manager
+from backend.app.services.event_logger import log_booking_event
 from backend.app.services.upi_qr import build_upi_payload, generate_upi_qr_png
 from backend.app.services.auth_service import (
     require_roles,
@@ -674,6 +675,7 @@ async def cashfree_webhook(
     Transitions Slot HELD -> BOOKED on PAID, or issues late voucher.
     Releases HELD slots on EXPIRED / CANCELLED.
     """
+    t_wh = time.perf_counter()
     raw_body = await request.body()
     signature = x_webhook_signature or request.headers.get("x-webhook-signature", "")
     timestamp = x_webhook_timestamp or request.headers.get("x-webhook-timestamp", "")
@@ -691,6 +693,29 @@ async def cashfree_webhook(
 
     peek_notes = _extract_cashfree_link_notes(peeked_payload)
     resolved_is_demo = await _resolve_webhook_is_demo(peek_notes, session)
+    peek_data = peeked_payload.get("data") if isinstance(peeked_payload.get("data"), dict) else peeked_payload
+    peek_ref = str(
+        peek_notes.get("booking_id")
+        or (peek_data.get("link_id") if isinstance(peek_data, dict) else None)
+        or "CASHFREE_WEBHOOK"
+    )
+    peek_turf_id = peek_notes.get("turf_id")
+    peek_cust_id = peek_notes.get("customer_id")
+
+    async def _log_wh_fail(err_code: str, detail_msg: str):
+        await log_booking_event(
+            booking_ref=peek_ref,
+            channel="WHATSAPP",
+            stage="WEBHOOK_FAILED",
+            status="FAILED",
+            customer_id=peek_cust_id,
+            turf_id=peek_turf_id,
+            is_demo=resolved_is_demo,
+            error_code=err_code,
+            latency_ms=int((time.perf_counter() - t_wh) * 1000),
+            payload={"reason": detail_msg},
+        )
+
     logger.info(
         "Cashfree webhook hit | type=%r | has_ts=%s | has_sig=%s | is_demo=%s",
         peeked_payload.get("type"),
@@ -701,6 +726,7 @@ async def cashfree_webhook(
 
     if not (is_test and test_bypass):
         if not timestamp:
+            await _log_wh_fail("WEBHOOK_MISSING_TIMESTAMP", "Missing webhook timestamp header")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Missing webhook timestamp header (x-webhook-timestamp)",
@@ -710,17 +736,20 @@ async def cashfree_webhook(
             if ts_int > 10**11:
                 ts_int //= 1000
             if abs(time.time() - ts_int) > 300:
+                await _log_wh_fail("WEBHOOK_STALE_TIMESTAMP", "Stale webhook timestamp (> 300s drift)")
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Stale webhook timestamp (> 300s drift)",
                 )
         except ValueError:
+            await _log_wh_fail("WEBHOOK_INVALID_TIMESTAMP", "Invalid webhook timestamp format")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid webhook timestamp format",
             )
 
         if not signature:
+            await _log_wh_fail("WEBHOOK_MISSING_SIGNATURE", "Missing webhook signature header")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Missing webhook signature header (x-webhook-signature)",
@@ -732,6 +761,7 @@ async def cashfree_webhook(
                 "Cashfree secret key not configured in settings (is_demo=%s).",
                 resolved_is_demo,
             )
+            await _log_wh_fail("WEBHOOK_UNCONFIGURED_SECRET", "Unconfigured Cashfree secret")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid Cashfree signature (unconfigured secret)",
@@ -744,6 +774,7 @@ async def cashfree_webhook(
             secret_key=secret,
         ):
             logger.warning("Invalid Cashfree webhook signature (is_demo=%s).", resolved_is_demo)
+            await _log_wh_fail("WEBHOOK_INVALID_SIGNATURE", "Invalid Cashfree signature")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid Cashfree signature",
@@ -752,6 +783,7 @@ async def cashfree_webhook(
     try:
         payload = json.loads(raw_body.decode("utf-8"))
     except Exception:
+        await _log_wh_fail("WEBHOOK_INVALID_JSON", "Invalid JSON payload")
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload")
 
     return await _process_cashfree_event(
@@ -769,6 +801,7 @@ async def _process_cashfree_event(
     bypass_env_check: bool = False,
 ) -> dict:
     """Core processor for Cashfree webhook events and on-demand status syncs."""
+    t_ev = time.perf_counter()
     data = payload.get("data", payload)
     event_type = str(payload.get("type") or "").upper()
     link_status = str(data.get("link_status") or payload.get("link_status") or "").upper()
@@ -871,8 +904,10 @@ async def _process_cashfree_event(
         # Phase-2 fallback: match by customer_phone when link_id lookup found nothing
         _raw_digits = "".join(filter(str.isdigit, _raw_cust_phone))
         _raw_last10 = _raw_digits[-10:] if len(_raw_digits) >= 10 else _raw_digits
-        if not matching_session and _norm_phone:
+        if not matching_session and _norm_phone and not slot_id_note:
             for phone, sess in list(BOOKING_ENGINE.sessions.items()):
+                if turf_id_note_uuid is not None and getattr(sess, "turf_id", None) != turf_id_note_uuid:
+                    continue
                 sess_cust_phone = getattr(sess, "customer_phone", None) or phone
                 sess_digits = "".join(filter(str.isdigit, str(sess_cust_phone)))
                 phone_digits = "".join(filter(str.isdigit, str(phone)))
@@ -959,6 +994,18 @@ async def _process_cashfree_event(
             effective_is_demo,
             turf_id_val,
         )
+        await log_booking_event(
+            booking_ref=str(booking_id_note or link_id or txn_ref or "CASHFREE_WEBHOOK"),
+            channel="WHATSAPP",
+            stage="WEBHOOK_FAILED",
+            status="FAILED",
+            customer_id=customer_id_note,
+            turf_id=turf_id_val,
+            is_demo=effective_is_demo,
+            error_code="WEBHOOK_ENV_MISMATCH",
+            latency_ms=int((time.perf_counter() - t_ev) * 1000),
+            payload={"verified_is_demo": is_demo, "authoritative_is_demo": effective_is_demo},
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Cashfree webhook environment mismatch",
@@ -1018,6 +1065,24 @@ async def _process_cashfree_event(
     )
 
     now_utc = datetime.now(timezone.utc)
+    ev_corr_ref = str(
+        (getattr(matching_session, "booking_ref", None) if matching_session else None)
+        or booking_id_note
+        or link_id
+        or txn_ref
+        or "CASHFREE_WEBHOOK"
+    )
+    await log_booking_event(
+        booking_ref=ev_corr_ref,
+        channel="WHATSAPP",
+        stage="WEBHOOK_RECEIVED",
+        status="OK",
+        customer_id=customer_id_val,
+        turf_id=turf_id_val,
+        is_demo=effective_is_demo,
+        latency_ms=int((time.perf_counter() - t_ev) * 1000),
+        payload={"link_id": link_id, "link_status": link_status, "txn_ref": txn_ref},
+    )
 
     # Branch 1: Link is PAID
     if link_status == "PAID":
@@ -1028,6 +1093,18 @@ async def _process_cashfree_event(
                 matching_session.total_amount if paid_full_flag else matching_session.advance_amount
             )
             if req_amt > ZERO and amount_paid < req_amt:
+                await log_booking_event(
+                    booking_ref=ev_corr_ref,
+                    channel="WHATSAPP",
+                    stage="WEBHOOK_FAILED",
+                    status="FAILED",
+                    customer_id=customer_id_val,
+                    turf_id=turf_id_val,
+                    is_demo=effective_is_demo,
+                    error_code="UNDERPAYMENT",
+                    latency_ms=int((time.perf_counter() - t_ev) * 1000),
+                    payload={"amount_paid": float(amount_paid), "required": float(req_amt)},
+                )
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Underpayment: paid {amount_paid}, required {req_amt}",
@@ -1035,6 +1112,18 @@ async def _process_cashfree_event(
         elif slot is not None:
             req_amt = to_money(slot.price) if is_full_payment else to_money(Decimal("100.00") * Decimal(str(hours)))
             if amount_paid < req_amt:
+                await log_booking_event(
+                    booking_ref=ev_corr_ref,
+                    channel="WHATSAPP",
+                    stage="WEBHOOK_FAILED",
+                    status="FAILED",
+                    customer_id=customer_id_val,
+                    turf_id=turf_id_val,
+                    is_demo=effective_is_demo,
+                    error_code="UNDERPAYMENT",
+                    latency_ms=int((time.perf_counter() - t_ev) * 1000),
+                    payload={"amount_paid": float(amount_paid), "required": float(req_amt)},
+                )
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Underpayment: paid {amount_paid}, required {req_amt}",
@@ -1095,6 +1184,19 @@ async def _process_cashfree_event(
                 except Exception as e:
                     logger.warning("Error dispatching late voucher notice: %s", e)
 
+            await log_booking_event(
+                booking_ref=ev_corr_ref,
+                channel="WHATSAPP",
+                stage="HOLD_EXPIRED",
+                status="EXPIRED",
+                customer_id=customer_id_val,
+                turf_id=turf_id_val,
+                is_demo=effective_is_demo,
+                error_code="HOLD_EXPIRED",
+                latency_ms=int((time.perf_counter() - t_ev) * 1000),
+                payload={"voucher_code": v_code, "txn_ref": txn_ref, "late_payment": True},
+            )
+
             return {
                 "status": "voucher_issued",
                 "voucher_id": str(voucher.id),
@@ -1106,6 +1208,7 @@ async def _process_cashfree_event(
         # Active Hold: Confirm booking, lock slot, update ledger, dispatch pass
         booking_ref = ""
         bal_due = 0.0
+        confirmed_booking_id = None
 
         if slot:
             booking = await confirm_booking(
@@ -1119,6 +1222,7 @@ async def _process_cashfree_event(
                 transaction_id=txn_ref,
             )
             booking_ref = booking.booking_ref
+            confirmed_booking_id = booking.id
             bal_due = float(to_money(booking.balance_due))
             if matching_session is not None:
                 matching_session.booking_ref = booking_ref
@@ -1200,6 +1304,23 @@ async def _process_cashfree_event(
                 session.add(tb)
             await session.commit()
 
+        await log_booking_event(
+            booking_ref=booking_ref or ev_corr_ref,
+            channel="WHATSAPP",
+            stage="BOOKING_CONFIRMED",
+            status="OK",
+            customer_id=customer_id_val,
+            turf_id=turf_id_val,
+            is_demo=effective_is_demo,
+            booking_id=confirmed_booking_id,
+            latency_ms=int((time.perf_counter() - t_ev) * 1000),
+            payload={
+                "txn_ref": txn_ref,
+                "amount_paid": float(amount_paid),
+                "settlement_status": settlement_status,
+            },
+        )
+
         # ---- WhatsApp: Confirm session hold + dispatch Match Pass text & Light-Theme PNG ----
         base_url = settings.BASE_URL.rstrip("/")
         if matching_phone and matching_session:
@@ -1224,6 +1345,9 @@ async def _process_cashfree_event(
                     "Cashfree PAID: no session found, dispatching Match Pass directly | phone=%r | booking_ref=%r | txn_ref=%r",
                     cust_phone, booking_ref, txn_ref,
                 )
+                t_fb = time.perf_counter()
+                fb_ok = True
+                fb_err: Optional[str] = None
                 try:
                     from backend.app.core.security import generate_match_pass_signature
                     wa_client = _build_venue_whatsapp_client()
@@ -1253,8 +1377,25 @@ async def _process_cashfree_event(
                             )
                         except Exception as img_err:
                             logger.warning("Failed to send match-pass PNG (fallback path): %s", img_err)
+                            fb_ok = False
+                            fb_err = "META_SEND_FAIL"
                 except Exception as wa_err:
                     logger.warning("Error dispatching Match Pass via fallback WhatsApp path: %s", wa_err)
+                    fb_ok = False
+                    fb_err = "META_SEND_FAIL"
+                await log_booking_event(
+                    booking_ref=booking_ref or ev_corr_ref,
+                    channel="WHATSAPP",
+                    stage="MATCH_PASS_DISPATCHED",
+                    status="OK" if fb_ok else "FAILED",
+                    customer_id=customer_id_val,
+                    turf_id=turf_id_val,
+                    is_demo=effective_is_demo,
+                    booking_id=confirmed_booking_id,
+                    error_code=fb_err,
+                    latency_ms=int((time.perf_counter() - t_fb) * 1000),
+                    payload={"txn_ref": txn_ref, "fallback": True},
+                )
 
         # Real-time WebSocket Broadcast (<300ms)
         await ws_manager.broadcast_event(
@@ -1312,6 +1453,18 @@ async def _process_cashfree_event(
                 "slot_id": slot_id_str,
                 "status": "AVAILABLE",
             },
+        )
+        await log_booking_event(
+            booking_ref=ev_corr_ref,
+            channel="WHATSAPP",
+            stage="HOLD_EXPIRED",
+            status="EXPIRED",
+            customer_id=customer_id_val,
+            turf_id=turf_id_val,
+            is_demo=effective_is_demo,
+            error_code="HOLD_EXPIRED",
+            latency_ms=int((time.perf_counter() - t_ev) * 1000),
+            payload={"link_status": link_status, "link_id": link_id, "slot_id": slot_id_str},
         )
 
         return {

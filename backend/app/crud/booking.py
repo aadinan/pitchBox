@@ -227,6 +227,12 @@ async def release_expired_holds(
     if turf_id is not None:
         conditions.append(Slot.turf_id == turf_id)
 
+    expired_rows = (
+        await session.execute(
+            select(Slot.id, Slot.turf_id, Slot.booking_id).where(and_(*conditions))
+        )
+    ).all()
+
     stmt = (
         update(Slot)
         .where(and_(*conditions))
@@ -240,6 +246,22 @@ async def release_expired_holds(
 
     result = await session.execute(stmt)
     await session.commit()
+
+    if expired_rows:
+        from backend.app.services.event_logger import log_booking_event
+
+        for s_id, s_turf_id, s_booking_id in expired_rows:
+            await log_booking_event(
+                booking_ref=f"SLOT-{str(s_id)[:8].upper()}",
+                channel="CRM",
+                stage="HOLD_EXPIRED",
+                status="EXPIRED",
+                turf_id=s_turf_id,
+                booking_id=s_booking_id,
+                error_code="HOLD_EXPIRED",
+                payload={"slot_id": str(s_id)},
+            )
+
     return result.rowcount
 
 

@@ -45,6 +45,7 @@ from backend.app.models.turf import Turf
 from backend.app.models.customer import Customer
 from backend.app.services.jev_triage import JevTriageEngine, IntentEnum, Intent
 from backend.app.services.whatsapp_client import WhatsAppClient
+from backend.app.services.event_logger import log_booking_event
 from backend.app.services.whatsapp_deck import (
     GroundId,
     DayPart,
@@ -670,6 +671,23 @@ class OmniStepBookingEngine:
             except Exception as e:
                 logger.warning("Could not record whatsapp hold to store: %s", e)
 
+            await log_booking_event(
+                booking_ref=getattr(session, "booking_ref", None) or (held_ids[0] if held_ids else f"HOLD-{effective_turf_id.hex[:6].upper()}"),
+                channel="WHATSAPP",
+                stage="SLOT_HELD",
+                status="OK",
+                customer_id=session.customer_id,
+                turf_id=effective_turf_id,
+                is_demo=session.is_demo,
+                payload={
+                    "ground_id": session.ground_id,
+                    "date": session.date,
+                    "start_time": session.start_time,
+                    "duration_minutes": session.duration_minutes,
+                    "held_slot_count": len(held_ids),
+                },
+            )
+
             payload = WhatsAppDeckBuilder.build_step5_preview_and_payment_deck(
                 phone,
                 session=session,
@@ -704,10 +722,30 @@ class OmniStepBookingEngine:
             phone_number_id=(venue_ctx.phone_number_id if venue_ctx and venue_ctx.phone_number_id else settings.META_PHONE_ID),
         )
 
+        t_pass = time.perf_counter()
         ticket_payload = WhatsAppDeckBuilder.build_step6_match_ticket(
             sender, session=session, paid_full=paid_full, upi_txn_id=txn_ref
         )
-        await effective_client.send_message(ticket_payload)
+        pass_ok = True
+        pass_err: Optional[str] = None
+        try:
+            await effective_client.send_message(ticket_payload)
+        except Exception as send_err:
+            pass_ok = False
+            pass_err = "META_SEND_FAIL"
+            await log_booking_event(
+                booking_ref=session.booking_ref or txn_ref,
+                channel="WHATSAPP",
+                stage="MATCH_PASS_DISPATCHED",
+                status="FAILED",
+                customer_id=session.customer_id,
+                turf_id=session.turf_id,
+                is_demo=session.is_demo,
+                error_code=pass_err,
+                latency_ms=int((time.perf_counter() - t_pass) * 1000),
+                payload={"txn_ref": txn_ref, "error": str(send_err)[:180]},
+            )
+            raise
 
         if base_url and session.booking_ref:
             clean_bref = session.booking_ref.replace("#", "")
@@ -721,6 +759,21 @@ class OmniStepBookingEngine:
                 )
             except Exception as e:
                 logger.warning("Failed to dispatch match-pass image: %s", e)
+                pass_ok = False
+                pass_err = "META_SEND_FAIL"
+
+        await log_booking_event(
+            booking_ref=session.booking_ref or txn_ref,
+            channel="WHATSAPP",
+            stage="MATCH_PASS_DISPATCHED",
+            status="OK" if pass_ok else "FAILED",
+            customer_id=session.customer_id,
+            turf_id=session.turf_id,
+            is_demo=session.is_demo,
+            error_code=pass_err,
+            latency_ms=int((time.perf_counter() - t_pass) * 1000),
+            payload={"txn_ref": txn_ref, "paid_full": paid_full},
+        )
 
         if persist_db:
             try:
@@ -918,13 +971,47 @@ class OmniStepBookingEngine:
             except Exception:
                 pass
 
-            cf_res = await cashfree_service.create_payment_link(**cf_kwargs)
+            t_link = time.perf_counter()
+            try:
+                cf_res = await cashfree_service.create_payment_link(**cf_kwargs)
+            except Exception as cf_err:
+                status_code = getattr(getattr(cf_err, "response", None), "status_code", None)
+                err_code = f"CASHFREE_{status_code}" if status_code else "CASHFREE_LINK_FAIL"
+                await log_booking_event(
+                    booking_ref=session.booking_ref or clean_bref or link_id,
+                    channel="WHATSAPP",
+                    stage="PAYMENT_LINK_CREATED",
+                    status="FAILED",
+                    customer_id=session.customer_id,
+                    turf_id=effective_turf_id,
+                    is_demo=session.is_demo,
+                    error_code=err_code,
+                    latency_ms=int((time.perf_counter() - t_link) * 1000),
+                    payload={"link_id": link_id, "amount": float(amt), "error": str(cf_err)[:180]},
+                )
+                raise
 
             session.cashfree_link_id = cf_res.get("link_id") or link_id
             session.cashfree_cf_link_id = cf_res.get("cf_link_id")
             session.cashfree_link_url = cf_res.get("link_url")
             session.pending_txn_ref = session.cashfree_link_id
             session.pending_paid_full = is_full
+
+            await log_booking_event(
+                booking_ref=session.booking_ref or clean_bref or session.cashfree_link_id,
+                channel="WHATSAPP",
+                stage="PAYMENT_LINK_CREATED",
+                status="OK",
+                customer_id=session.customer_id,
+                turf_id=effective_turf_id,
+                is_demo=session.is_demo,
+                latency_ms=int((time.perf_counter() - t_link) * 1000),
+                payload={
+                    "link_id": session.cashfree_link_id,
+                    "amount": float(amt),
+                    "payment_type": "FULL" if is_full else "ADVANCE",
+                },
+            )
 
             upi_vpa = getattr(settings, "TURF_UPI_VPA", None) or getattr(settings, "UPI_VPA", "8921075089@upi")
             upi_payee = getattr(settings, "TURF_UPI_PAYEE_NAME", None) or getattr(settings, "UPI_PAYEE_NAME", session.venue_name)

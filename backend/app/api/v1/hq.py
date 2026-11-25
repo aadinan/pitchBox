@@ -5,7 +5,7 @@ and cross-tenant revenue aggregation strictly guarded by SUPER_ADMIN role.
 """
 import secrets
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -17,10 +17,12 @@ from sqlalchemy.orm import selectinload
 
 from backend.app.core.database import get_db
 from backend.app.core.security import encrypt_waba_token
+from backend.app.models.booking_event import BookingEvent
 from backend.app.models.customer import Customer
 from backend.app.models.ledger import TurfBalance, TurfEscrowLedger
 from backend.app.models.pitch import Pitch
 from backend.app.models.turf import Turf
+from backend.app.services.event_logger import normalize_booking_ref
 from backend.app.services.auth_service import (
     get_staff_by_mobile,
     require_roles,
@@ -542,4 +544,283 @@ async def get_revenue_summary(
         total_booked_hours=round(total_booked_hours, 2),
         total_owner_payout=round(total_owner_payout, 2),
         venues=venues,
+    )
+
+
+# ============================================================================
+# Booking Observability: Trace, Funnel Analytics & Error Feed (Phase 2)
+# ============================================================================
+
+
+class BookingEventResponse(BaseModel):
+    id: int
+    customer_id: str | None = None
+    turf_id: str | None = None
+    turf_name: str | None = None
+    is_demo: bool = False
+    booking_ref: str
+    booking_id: str | None = None
+    channel: str
+    stage: str
+    status: str
+    error_code: str | None = None
+    latency_ms: int | None = None
+    payload_json: dict | None = None
+    created_at: str
+
+
+class BookingTraceResponse(BaseModel):
+    booking_ref: str
+    events: list[BookingEventResponse] = Field(default_factory=list)
+
+
+class FunnelVenueMetrics(BaseModel):
+    turf_id: str
+    turf_name: str
+    customer_id: str | None = None
+    is_demo: bool = False
+    slot_held: int = 0
+    payment_link_created: int = 0
+    booking_confirmed: int = 0
+    checked_in: int = 0
+    settled: int = 0
+    hold_expired: int = 0
+    hold_to_link_pct: float = 0.0
+    link_to_paid_pct: float = 0.0
+    hold_to_paid_pct: float = 0.0
+    paid_to_checkin_pct: float = 0.0
+    checkin_to_settled_pct: float = 0.0
+    hold_dropoff_pct: float = 0.0
+
+
+class FunnelAnalyticsResponse(BaseModel):
+    days: int
+    include_demo: bool
+    totals: FunnelVenueMetrics
+    venues: list[FunnelVenueMetrics] = Field(default_factory=list)
+
+
+class ErrorFeedResponse(BaseModel):
+    hours: int
+    include_demo: bool
+    total_count: int
+    errors: list[BookingEventResponse] = Field(default_factory=list)
+
+
+def _pct(num: int, den: int) -> float:
+    if den <= 0:
+        return 0.0
+    return round(min(100.0, (num / den) * 100.0), 1)
+
+
+def _to_event_response(ev: BookingEvent, turf_names: dict[str, str]) -> BookingEventResponse:
+    tid_str = str(ev.turf_id) if ev.turf_id else None
+    return BookingEventResponse(
+        id=int(ev.id),
+        customer_id=ev.customer_id,
+        turf_id=tid_str,
+        turf_name=turf_names.get(tid_str) if tid_str else None,
+        is_demo=bool(ev.is_demo),
+        booking_ref=ev.booking_ref,
+        booking_id=str(ev.booking_id) if ev.booking_id else None,
+        channel=ev.channel,
+        stage=ev.stage,
+        status=ev.status,
+        error_code=ev.error_code,
+        latency_ms=ev.latency_ms,
+        payload_json=ev.payload_json,
+        created_at=ev.created_at.isoformat() if ev.created_at else "",
+    )
+
+
+async def _load_turf_map(db: AsyncSession) -> dict[str, tuple[str, str | None, bool]]:
+    rows = (
+        await db.execute(select(Turf.id, Turf.name, Turf.customer_id, Turf.is_demo))
+    ).all()
+    return {
+        str(r.id): (r.name, r.customer_id, bool(r.is_demo))
+        for r in rows
+    }
+
+
+@router.get("/events/trace/{booking_ref}", response_model=BookingTraceResponse)
+async def get_booking_event_trace(
+    booking_ref: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns ordered chronological event timeline for a single booking_ref."""
+    norm_ref = normalize_booking_ref(booking_ref)
+    stmt = (
+        select(BookingEvent)
+        .where(BookingEvent.booking_ref.in_([norm_ref, f"#{norm_ref}"]))
+        .order_by(BookingEvent.created_at.asc(), BookingEvent.id.asc())
+    )
+    events = list((await db.execute(stmt)).scalars().all())
+    turf_map = await _load_turf_map(db)
+    turf_names = {k: v[0] for k, v in turf_map.items()}
+
+    return BookingTraceResponse(
+        booking_ref=norm_ref,
+        events=[_to_event_response(ev, turf_names) for ev in events],
+    )
+
+
+@router.get("/events/funnel", response_model=FunnelAnalyticsResponse)
+async def get_booking_funnel_analytics(
+    turf_id: str | None = Query(default=None),
+    days: int = Query(default=30, ge=1, le=365),
+    include_demo: bool = Query(default=False),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns per-turf funnel counts and conversion/drop-off rates across booking stages."""
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    turf_map = await _load_turf_map(db)
+
+    stmt = select(BookingEvent).where(BookingEvent.created_at >= cutoff)
+    if not include_demo:
+        stmt = stmt.where(BookingEvent.is_demo.is_(False))
+    if turf_id:
+        try:
+            turf_uuid = uuid.UUID(turf_id.strip())
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid turf_id UUID",
+            )
+        stmt = stmt.where(BookingEvent.turf_id == turf_uuid)
+
+    events = list((await db.execute(stmt)).scalars().all())
+
+    # Aggregate unique booking_refs per (turf_id, bucket) so retries don't skew conversion %
+    per_turf_sets: dict[str, dict[str, set[str]]] = {}
+    for tid_str, (_, _, t_is_demo) in turf_map.items():
+        if turf_id and tid_str != str(uuid.UUID(turf_id.strip())):
+            continue
+        if not include_demo and t_is_demo:
+            continue
+        per_turf_sets[tid_str] = {
+            "SLOT_HELD": set(),
+            "PAYMENT_LINK_CREATED": set(),
+            "BOOKING_CONFIRMED": set(),
+            "CHECKED_IN": set(),
+            "SETTLED": set(),
+            "HOLD_EXPIRED": set(),
+        }
+
+    for ev in events:
+        tid_str = str(ev.turf_id) if ev.turf_id else "unassigned"
+        if tid_str not in per_turf_sets:
+            per_turf_sets[tid_str] = {
+                "SLOT_HELD": set(),
+                "PAYMENT_LINK_CREATED": set(),
+                "BOOKING_CONFIRMED": set(),
+                "CHECKED_IN": set(),
+                "SETTLED": set(),
+                "HOLD_EXPIRED": set(),
+            }
+        bucket = per_turf_sets[tid_str]
+        ref_key = ev.booking_ref
+        if ev.stage == "SLOT_HELD" and ev.status == "OK":
+            bucket["SLOT_HELD"].add(ref_key)
+        elif ev.stage == "PAYMENT_LINK_CREATED" and ev.status == "OK":
+            bucket["PAYMENT_LINK_CREATED"].add(ref_key)
+        elif ev.stage == "BOOKING_CONFIRMED" and ev.status == "OK":
+            bucket["BOOKING_CONFIRMED"].add(ref_key)
+        elif ev.stage == "CHECKED_IN" and ev.status == "OK":
+            bucket["CHECKED_IN"].add(ref_key)
+        elif ev.stage == "SETTLED" and ev.status == "OK":
+            bucket["SETTLED"].add(ref_key)
+        elif ev.stage == "HOLD_EXPIRED":
+            bucket["HOLD_EXPIRED"].add(ref_key)
+
+    def _build_metrics(tid_key: str, buckets: dict[str, set[str]]) -> FunnelVenueMetrics:
+        t_name, cust_id, t_demo = turf_map.get(tid_key, (tid_key, None, False))
+        held = len(buckets["SLOT_HELD"])
+        link = len(buckets["PAYMENT_LINK_CREATED"])
+        paid = len(buckets["BOOKING_CONFIRMED"])
+        checkin = len(buckets["CHECKED_IN"])
+        settled = len(buckets["SETTLED"])
+        expired = len(buckets["HOLD_EXPIRED"])
+        return FunnelVenueMetrics(
+            turf_id=tid_key,
+            turf_name=t_name,
+            customer_id=cust_id,
+            is_demo=t_demo,
+            slot_held=held,
+            payment_link_created=link,
+            booking_confirmed=paid,
+            checked_in=checkin,
+            settled=settled,
+            hold_expired=expired,
+            hold_to_link_pct=_pct(link, held),
+            link_to_paid_pct=_pct(paid, link),
+            hold_to_paid_pct=_pct(paid, held),
+            paid_to_checkin_pct=_pct(checkin, paid),
+            checkin_to_settled_pct=_pct(settled, checkin),
+            hold_dropoff_pct=_pct(expired, held),
+        )
+
+    venues = [_build_metrics(tid_key, buckets) for tid_key, buckets in per_turf_sets.items()]
+    venues.sort(key=lambda v: (v.slot_held, v.booking_confirmed, v.turf_name), reverse=True)
+
+    tot_held = sum(v.slot_held for v in venues)
+    tot_link = sum(v.payment_link_created for v in venues)
+    tot_paid = sum(v.booking_confirmed for v in venues)
+    tot_checkin = sum(v.checked_in for v in venues)
+    tot_settled = sum(v.settled for v in venues)
+    tot_expired = sum(v.hold_expired for v in venues)
+
+    totals = FunnelVenueMetrics(
+        turf_id="ALL",
+        turf_name="All Venues" if include_demo else "All Live Venues",
+        customer_id=None,
+        is_demo=False,
+        slot_held=tot_held,
+        payment_link_created=tot_link,
+        booking_confirmed=tot_paid,
+        checked_in=tot_checkin,
+        settled=tot_settled,
+        hold_expired=tot_expired,
+        hold_to_link_pct=_pct(tot_link, tot_held),
+        link_to_paid_pct=_pct(tot_paid, tot_link),
+        hold_to_paid_pct=_pct(tot_paid, tot_held),
+        paid_to_checkin_pct=_pct(tot_checkin, tot_paid),
+        checkin_to_settled_pct=_pct(tot_settled, tot_checkin),
+        hold_dropoff_pct=_pct(tot_expired, tot_held),
+    )
+
+    return FunnelAnalyticsResponse(
+        days=days,
+        include_demo=include_demo,
+        totals=totals,
+        venues=venues,
+    )
+
+
+@router.get("/events/errors", response_model=ErrorFeedResponse)
+async def get_recent_error_events(
+    hours: int = Query(default=24, ge=1, le=720),
+    include_demo: bool = Query(default=False),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns recent FAILED booking pipeline events for HQ alerting."""
+    cutoff = datetime.now(UTC) - timedelta(hours=hours)
+    stmt = select(BookingEvent).where(
+        BookingEvent.status == "FAILED",
+        BookingEvent.created_at >= cutoff,
+    )
+    if not include_demo:
+        stmt = stmt.where(BookingEvent.is_demo.is_(False))
+    stmt = stmt.order_by(BookingEvent.created_at.desc(), BookingEvent.id.desc()).limit(limit)
+
+    events = list((await db.execute(stmt)).scalars().all())
+    turf_map = await _load_turf_map(db)
+    turf_names = {k: v[0] for k, v in turf_map.items()}
+
+    return ErrorFeedResponse(
+        hours=hours,
+        include_demo=include_demo,
+        total_count=len(events),
+        errors=[_to_event_response(ev, turf_names) for ev in events],
     )
