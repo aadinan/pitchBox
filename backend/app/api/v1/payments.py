@@ -691,6 +691,13 @@ async def cashfree_webhook(
 
     peek_notes = _extract_cashfree_link_notes(peeked_payload)
     resolved_is_demo = await _resolve_webhook_is_demo(peek_notes, session)
+    logger.info(
+        "Cashfree webhook hit | type=%r | has_ts=%s | has_sig=%s | is_demo=%s",
+        peeked_payload.get("type"),
+        bool(timestamp),
+        bool(signature),
+        resolved_is_demo,
+    )
 
     if not (is_test and test_bypass):
         if not timestamp:
@@ -1041,9 +1048,28 @@ async def _process_cashfree_event(
                 is_late = True
 
         if not is_late and matching_session:
-            from backend.app.api.v1.whatsapp import BOOKING_ENGINE
+            from backend.app.api.v1.whatsapp import BOOKING_ENGINE, FunnelStep
+            if (
+                getattr(matching_session, "current_step", None) == FunnelStep.PAID.value
+                and getattr(matching_session, "cashfree_link_id", None) == link_id
+            ):
+                logger.info("Cashfree webhook: session already PAID for link_id=%r", link_id)
+                return {"status": "already_processed", "txn_ref": txn_ref}
             if _is_whatsapp_session_hold_expired(matching_session, BOOKING_ENGINE, now_utc):
                 is_late = True
+
+        # If already confirmed by poller or earlier webhook for the same booking_ref, skip late voucher
+        if is_late and booking_id_note:
+            clean_bref = booking_id_note.lstrip("#")
+            dup_b_res = await session.execute(
+                select(Booking).where(
+                    Booking.booking_ref.in_([booking_id_note, clean_bref, f"#{clean_bref}"]),
+                    Booking.checkin_status != "CANCELLED",
+                )
+            )
+            if dup_b_res.scalars().first() is not None:
+                logger.info("Cashfree webhook: booking_ref=%r already exists; skipping late voucher", booking_id_note)
+                return {"status": "already_processed", "txn_ref": txn_ref}
 
         # Late Webhook Handler: Issue Credit Voucher & avoid double-booking
         if is_late:

@@ -540,7 +540,6 @@ async def record_whatsapp_booking_to_store(
                     slot_obj = Slot(
                         id=uuid.uuid4(),
                         turf_id=turf_id,
-                        customer_id=customer_id_val,
                         pitch_id=u_uuid,
                         start_time=sub_st,
                         end_time=sub_et,

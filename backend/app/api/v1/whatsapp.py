@@ -69,6 +69,60 @@ router = APIRouter()
 
 DEFAULT_TURF_ID = uuid.UUID("11111111-2222-3333-4444-555555555555")
 
+_POLL_TASKS: set = set()
+
+
+async def _poll_cashfree_link_until_settled(
+    sender: str,
+    link_id: str,
+    turf_id: uuid.UUID,
+    is_demo: bool,
+) -> None:
+    """Fallback poller for Cashfree Payment Links if webhook delivery is delayed/dropped."""
+    from backend.app.services.cashfree_service import cashfree_service
+    from backend.app.api.v1.payments import _process_cashfree_event
+
+    for _ in range(45):  # Up to ~6 minutes (45 * 8s)
+        await asyncio.sleep(8)
+        try:
+            sess = BOOKING_ENGINE.get_session(sender, turf_id=turf_id)
+            if sess.current_step == FunnelStep.PAID.value or sess.cashfree_link_id != link_id:
+                return
+
+            cf_data = await cashfree_service.get_payment_link(link_id, is_demo=is_demo)
+            if not isinstance(cf_data, dict):
+                continue
+
+            status_str = str(cf_data.get("link_status") or "").upper()
+            if status_str == "PAID":
+                # Re-check in case webhook arrived during the HTTP call
+                sess = BOOKING_ENGINE.get_session(sender, turf_id=turf_id)
+                if sess.current_step == FunnelStep.PAID.value:
+                    return
+                logger.info("Cashfree poller detected PAID link | link_id=%r | sender=%r", link_id, sender)
+                cf_link_id = cf_data.get("cf_link_id") or link_id
+                synthetic_payload = {
+                    "type": "PAYMENT_LINK_EVENT",
+                    "data": {
+                        **cf_data,
+                        "order": {
+                            "transaction_id": f"CF_LINK_{cf_link_id}",
+                        },
+                    },
+                }
+                async with async_session_factory() as db_session:
+                    await _process_cashfree_event(
+                        payload=synthetic_payload,
+                        session=db_session,
+                        is_demo=is_demo,
+                        bypass_env_check=True,
+                    )
+                return
+            if status_str in ("EXPIRED", "CANCELLED"):
+                return
+        except Exception as exc:
+            logger.debug("Cashfree link poller check warning (link_id=%s): %s", link_id, exc)
+
 # Global Singleton Session Store & Linked Ground Inventory Engine
 SESSION_STORE: Dict[str, BookingSessionState] = {}
 INVENTORY_MANAGER = LinkedInventoryManager()
@@ -892,6 +946,19 @@ class OmniStepBookingEngine:
                 f"As soon as your payment settles, your official 🎟️ *Match Pass* will arrive here automatically!"
             )
             await client.send_text_message(sender, pay_link_text)
+
+            if (settings.ENVIRONMENT or "").strip().lower() != "test" and cf_res.get("link_url"):
+                poll_task = asyncio.create_task(
+                    _poll_cashfree_link_until_settled(
+                        sender=sender,
+                        link_id=session.cashfree_link_id,
+                        turf_id=effective_turf_id,
+                        is_demo=bool(session.is_demo),
+                    )
+                )
+                _POLL_TASKS.add(poll_task)
+                poll_task.add_done_callback(_POLL_TASKS.discard)
+
             return [{"type": "payment_prompt", "txn_ref": session.cashfree_link_id, "link_url": pay_link_url}]
 
         # --- LEGACY DB-BACKED INTERACTIVE IDS (filter_*, slot_<uuid>, pay_adv_<uuid>) ---
