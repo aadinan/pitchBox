@@ -455,6 +455,8 @@ async def record_whatsapp_booking_to_store(
     )
     unit_rate_snapshot_dec = _quantize_money(total_dec / Decimal(str(max(1, num_hours))))
 
+    persisted_slots_holder: List[Slot] = []
+
     async def _persist_in_db(db_session: AsyncSession):
         nonlocal booking_id
         from backend.app.models.turf import Turf
@@ -472,7 +474,17 @@ async def record_whatsapp_booking_to_store(
         # Ensure each physical unit Pitch exists in DB
         for u_code, u_uuid in zip(unit_pitch_codes, unit_pitch_uuids):
             u_name = _resolve_ground_name(u_code)
-            u_sport = _resolve_pitch_type(u_code)
+            u_label = _resolve_pitch_type(u_code)
+            u_sport = (
+                "cricket"
+                if ("cricket" in u_label.lower() or "box" in u_label.lower() or u_code == "MCGC")
+                else "football"
+            )
+            u_pitch_type = (
+                "5s"
+                if "5s" in u_label.lower()
+                else ("7s" if "7s" in u_label.lower() else ("box" if "box" in u_label.lower() else u_label[:20]))
+            )
             pitch_stmt = select(Pitch).where(Pitch.turf_id == turf_id, Pitch.id == u_uuid)
             pitch_res = await db_session.execute(pitch_stmt)
             pitch_obj = pitch_res.scalars().first()
@@ -485,8 +497,9 @@ async def record_whatsapp_booking_to_store(
                         id=u_uuid,
                         turf_id=turf_id,
                         customer_id=customer_id_val,
-                        name=u_name,
+                        name=u_name[:50],
                         sport=u_sport,
+                        pitch_type=u_pitch_type,
                     )
                     db_session.add(pitch_obj)
                     await db_session.flush()
@@ -600,6 +613,7 @@ async def record_whatsapp_booking_to_store(
                 s_obj.status = SlotStatus.BOOKED.value
                 s_obj.hold_expires_at = None
 
+        persisted_slots_holder.extend(persisted_slots)
         await db_session.commit()
 
     # Do not swallow IntegrityError so callers can handle race conflicts cleanly
@@ -640,9 +654,17 @@ async def record_whatsapp_booking_to_store(
     except Exception as dbe:
         logger.warning("DB sync warning in record_whatsapp_booking_to_store: %s", dbe)
 
+    primary_slot_id_str = str(persisted_slots_holder[0].id) if persisted_slots_holder else None
+    if primary_slot_id_str:
+        try:
+            setattr(session_state, "db_slot_id", primary_slot_id_str)
+        except Exception:
+            pass
+
     # Update in-memory metadata store
     meta_dict = {
         "booking_id": str(booking_id),
+        "slot_id": primary_slot_id_str,
         "turf_id": str(turf_id),
         "booking_ref": booking_ref,
         "customer_name": cust_name,

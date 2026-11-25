@@ -29,8 +29,8 @@ class Pitch(Base):
         GUID, ForeignKey("turfs.id", ondelete="CASCADE"), nullable=False
     )
     name: Mapped[str] = mapped_column(String(50), nullable=False)  # e.g., "Pitch A", "Court 1"
-    sport: Mapped[str] = mapped_column(String(20), default="football")  # "football", "cricket"
-    pitch_type: Mapped[str] = mapped_column(String(20), default="7s")  # "5s", "7s", "11s", "box"
+    sport: Mapped[str] = mapped_column(String(64), default="football")  # "football", "cricket"
+    pitch_type: Mapped[str] = mapped_column(String(64), default="7s")  # "5s", "7s", "11s", "box"
     created_at: Mapped[datetime] = mapped_column(
         TZDateTime, default=lambda: datetime.now(timezone.utc)
     )

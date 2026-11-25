@@ -122,7 +122,7 @@ async def _poll_cashfree_link_until_settled(
             if status_str in ("EXPIRED", "CANCELLED"):
                 return
         except Exception as exc:
-            logger.debug("Cashfree link poller check warning (link_id=%s): %s", link_id, exc)
+            logger.warning("Cashfree link poller check warning (link_id=%s): %s", link_id, exc)
 
 # Global Singleton Session Store & Linked Ground Inventory Engine
 SESSION_STORE: Dict[str, BookingSessionState] = {}
@@ -722,6 +722,19 @@ class OmniStepBookingEngine:
             phone_number_id=(venue_ctx.phone_number_id if venue_ctx and venue_ctx.phone_number_id else settings.META_PHONE_ID),
         )
 
+        # Persist DB Booking & Slots BEFORE dispatching Match Pass PNG URL so /schedule/match-pass 200s immediately
+        if persist_db:
+            try:
+                from backend.app.api.v1.caretaker import record_whatsapp_booking_to_store
+                await record_whatsapp_booking_to_store(
+                    session,
+                    status_str="Confirmed",
+                    paid_full=paid_full,
+                    txn_ref=txn_ref,
+                )
+            except Exception as e:
+                logger.exception("Failed to record confirmed whatsapp booking to store: %s", e)
+
         t_pass = time.perf_counter()
         ticket_payload = WhatsAppDeckBuilder.build_step6_match_ticket(
             sender, session=session, paid_full=paid_full, upi_txn_id=txn_ref
@@ -749,7 +762,7 @@ class OmniStepBookingEngine:
 
         if base_url and session.booking_ref:
             clean_bref = session.booking_ref.replace("#", "")
-            sig = generate_match_pass_signature(clean_bref, settings.JWT_SECRET)
+            sig = generate_match_pass_signature(clean_bref)
             pass_img_url = f"{base_url}/api/v1/schedule/match-pass/{clean_bref}?sig={sig}"
             try:
                 await effective_client.send_image_message(
@@ -774,18 +787,6 @@ class OmniStepBookingEngine:
             latency_ms=int((time.perf_counter() - t_pass) * 1000),
             payload={"txn_ref": txn_ref, "paid_full": paid_full},
         )
-
-        if persist_db:
-            try:
-                from backend.app.api.v1.caretaker import record_whatsapp_booking_to_store
-                await record_whatsapp_booking_to_store(
-                    session,
-                    status_str="Confirmed",
-                    paid_full=paid_full,
-                    txn_ref=txn_ref,
-                )
-            except Exception as e:
-                logger.exception("Failed to record confirmed whatsapp booking to store: %s", e)
 
         return ticket_payload
 
@@ -941,6 +942,8 @@ class OmniStepBookingEngine:
                 "payment_type": "FULL" if is_full else "ADVANCE",
                 "hours": str(hours_int),
             }
+            if getattr(session, "db_slot_id", None):
+                link_notes["slot_id"] = str(session.db_slot_id)
             owner_share_inr = max(0.0, round(float(amt) - (20.0 * hours_int), 2))
             if not session.is_demo:
                 if session.cashfree_vendor_id:

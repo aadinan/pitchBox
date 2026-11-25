@@ -16,6 +16,7 @@ import time
 import uuid
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -577,3 +578,98 @@ async def test_cashfree_service_create_and_cancel_payment_link():
     cancel_req = captured_requests[1]
     assert cancel_req.url.path == "/pg/links/link_unit_test_1/cancel"
     assert cancel_req.method == "POST"
+
+
+@pytest.mark.asyncio
+async def test_cashfree_2025_payment_success_and_charges_webhook_idempotency(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    """Verifies 2025-01-01 PAYMENT_CHARGES_WEBHOOK is ignored cleanly and PAYMENT_SUCCESS_WEBHOOK
+    confirms WhatsApp FULL_7S holds cleanly with valid match-pass signature matching schedule.py."""
+    from backend.app.core.config import DEFAULT_TURF_ID, settings
+    from backend.app.core.security import generate_match_pass_signature, verify_match_pass_signature
+
+    monkeypatch.setattr(settings, "JWT_SECRET", "different_jwt_secret_key")
+    monkeypatch.setattr(settings, "SECRET_KEY", "canonical_app_secret_key")
+
+    sig = generate_match_pass_signature("PB-SIG999")
+    assert verify_match_pass_signature("PB-SIG999", sig, settings.SECRET_KEY)
+
+    now_ts = str(int(time.time()))
+
+    # 1) PAYMENT_CHARGES_WEBHOOK must be ignored cleanly (200 OK)
+    charges_payload = {
+        "type": "PAYMENT_CHARGES_WEBHOOK",
+        "data": {
+            "order": {
+                "order_id": "order_chg_001",
+                "order_status": "PAID",
+                "order_amount": 200.0,
+                "order_tags": {
+                    "link_id": "PBX_PB-CHG01_1700000001",
+                    "booking_id": "#PB-CHG01",
+                    "turf_id": str(DEFAULT_TURF_ID),
+                    "is_demo": "true",
+                },
+            },
+            "payment": {"cf_payment_id": "99887766", "payment_status": "SUCCESS"},
+        },
+    }
+    raw_charges = json.dumps(charges_payload).encode("utf-8")
+    resp_chg = await client.post(
+        "/api/v1/payments/webhook/cashfree",
+        content=raw_charges,
+        headers={
+            "Content-Type": "application/json",
+            "x-webhook-timestamp": now_ts,
+            "x-webhook-signature": generate_cashfree_signature(TEST_SECRET, now_ts, raw_charges),
+        },
+    )
+    assert resp_chg.status_code == 200, resp_chg.text
+    assert resp_chg.json()["status"] == "ignored_event"
+
+    # 2) PAYMENT_SUCCESS_WEBHOOK with order_tags (no slot_id) confirms with nullable escrow booking_id
+    success_payload = {
+        "type": "PAYMENT_SUCCESS_WEBHOOK",
+        "data": {
+            "order": {
+                "order_id": "order_succ_001",
+                "order_amount": 200.0,
+                "order_tags": {
+                    "link_id": "PBX_PB-SUCC01_1700000002",
+                    "cf_link_id": "7489901",
+                    "booking_id": "#PB-SUCC01",
+                    "customer_id": "cust_demo_001",
+                    "turf_id": str(DEFAULT_TURF_ID),
+                    "is_demo": "true",
+                    "payment_type": "ADVANCE",
+                    "hours": "2",
+                },
+            },
+            "payment": {"cf_payment_id": "1479035644899068999", "payment_status": "SUCCESS"},
+            "customer_details": {"customer_phone": "+919911223344", "customer_name": "Captain"},
+        },
+    }
+    monkeypatch.setattr(
+        "backend.app.services.whatsapp_client.WhatsAppClient.send_text_message",
+        AsyncMock(return_value={"messages": [{"id": "wamid.mock"}]}),
+    )
+    monkeypatch.setattr(
+        "backend.app.services.whatsapp_client.WhatsAppClient.send_image_message",
+        AsyncMock(return_value={"messages": [{"id": "wamid.mock.img"}]}),
+    )
+    raw_succ = json.dumps(success_payload).encode("utf-8")
+    resp_succ = await client.post(
+        "/api/v1/payments/webhook/cashfree",
+        content=raw_succ,
+        headers={
+            "Content-Type": "application/json",
+            "x-webhook-timestamp": now_ts,
+            "x-webhook-signature": generate_cashfree_signature(TEST_SECRET, now_ts, raw_succ),
+        },
+    )
+    assert resp_succ.status_code == 200, resp_succ.text
+    assert resp_succ.json()["status"] == "confirmed"
+    assert resp_succ.json()["booking_ref"] == "#PB-SUCC01"

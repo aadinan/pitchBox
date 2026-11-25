@@ -75,7 +75,7 @@ class TurfEscrowLedger(Base):
     platform_fee: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("20.00"))
     turf_owner_share: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("80.00"))
     settlement_status: Mapped[str] = mapped_column(
-        String(20), default="PENDING_KYC", nullable=False
+        String(32), default="PENDING_KYC", nullable=False
     )
     disbursement_ref: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

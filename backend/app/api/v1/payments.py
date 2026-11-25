@@ -804,6 +804,8 @@ async def _process_cashfree_event(
     t_ev = time.perf_counter()
     data = payload.get("data", payload)
     event_type = str(payload.get("type") or "").upper()
+    if event_type == "PAYMENT_CHARGES_WEBHOOK":
+        return {"status": "ignored_event", "event_type": event_type}
     link_status = str(data.get("link_status") or payload.get("link_status") or "").upper()
     payment_data = data.get("payment") or {}
     order_data = data.get("order") or {}
@@ -907,6 +909,14 @@ async def _process_cashfree_event(
         if not matching_session and _norm_phone and not slot_id_note:
             for phone, sess in list(BOOKING_ENGINE.sessions.items()):
                 if turf_id_note_uuid is not None and getattr(sess, "turf_id", None) != turf_id_note_uuid:
+                    continue
+                sess_link = getattr(sess, "cashfree_link_id", None)
+                if sess_link and link_id and sess_link != link_id:
+                    continue
+                sess_bref = getattr(sess, "booking_ref", None)
+                if sess_bref and booking_id_note and sess_bref.lstrip("#") != booking_id_note.lstrip("#"):
+                    continue
+                if getattr(sess, "current_step", None) != "PREVIEW_HELD" and not sess_link:
                     continue
                 sess_cust_phone = getattr(sess, "customer_phone", None) or phone
                 sess_digits = "".join(filter(str.isdigit, str(sess_cust_phone)))
@@ -1209,8 +1219,100 @@ async def _process_cashfree_event(
         booking_ref = ""
         bal_due = 0.0
         confirmed_booking_id = None
+        db_already_persisted = False
 
-        if slot:
+        # Check if an earlier webhook/poll already confirmed this booking_ref for this turf
+        if booking_id_note:
+            clean_bref_check = booking_id_note.lstrip("#")
+            existing_b_res = await session.execute(
+                select(Booking).where(
+                    Booking.turf_id == turf_id_val,
+                    Booking.booking_ref.in_([booking_id_note, clean_bref_check, f"#{clean_bref_check}"]),
+                    Booking.checkin_status != "CANCELLED",
+                )
+            )
+            if existing_b_res.scalars().first() is not None:
+                logger.info("Cashfree webhook: booking_ref=%r already confirmed; returning already_processed", booking_id_note)
+                return {"status": "already_processed", "booking_ref": booking_id_note, "txn_ref": txn_ref}
+
+        if matching_session is not None:
+            from backend.app.api.v1.caretaker import record_whatsapp_booking_to_store
+
+            effective_full = is_full_payment or getattr(matching_session, "pending_paid_full", False)
+            wa_meta = await record_whatsapp_booking_to_store(
+                matching_session,
+                status_str="Confirmed",
+                paid_full=effective_full,
+                txn_ref=txn_ref,
+                db=session,
+            )
+            db_already_persisted = True
+            booking_ref = (
+                (wa_meta.get("booking_ref") if isinstance(wa_meta, dict) else None)
+                or matching_session.booking_ref
+                or booking_id_note
+                or f"#PB-{txn_ref[:6]}"
+            )
+            bal_due = float(
+                wa_meta.get("due_balance", 0.0) if isinstance(wa_meta, dict) else 0.0
+            )
+            if isinstance(wa_meta, dict) and wa_meta.get("booking_id"):
+                try:
+                    confirmed_booking_id = uuid.UUID(str(wa_meta["booking_id"]))
+                except Exception:
+                    confirmed_booking_id = None
+
+            new_pmt = Payment(
+                id=uuid.uuid4(),
+                customer_id=customer_id_val or "cust_demo_001",
+                turf_id=turf_id_val,
+                booking_id=confirmed_booking_id,
+                amount=amount_paid,
+                payment_mode="CASHFREE_UPI",
+                status=PaymentStatus.COMPLETED.value,
+                transaction_id=txn_ref,
+            )
+            session.add(new_pmt)
+
+            hours_dec = Decimal(str(hours))
+            platform_fee = to_money(Decimal("20.00") * hours_dec)
+            if effective_full:
+                owner_share = max(ZERO, to_money(amount_paid - platform_fee))
+            else:
+                owner_share = to_money(Decimal("80.00") * hours_dec)
+
+            escrow_kwargs: Dict[str, Any] = {
+                "turf_id": turf_id_val,
+                "booking_id": confirmed_booking_id,
+                "total_collected": amount_paid,
+                "turf_owner_share": owner_share,
+                "platform_fee": platform_fee,
+                "settlement_status": settlement_status,
+            }
+            if hasattr(TurfEscrowLedger, "customer_id") and customer_id_val is not None:
+                escrow_kwargs["customer_id"] = customer_id_val
+            session.add(TurfEscrowLedger(**escrow_kwargs))
+
+            tb_stmt = select(TurfBalance).where(TurfBalance.turf_id == turf_id_val).with_for_update()
+            tb_res = await session.execute(tb_stmt)
+            tb = tb_res.scalar_one_or_none()
+            if tb:
+                tb.balance = to_money((tb.balance or Decimal("0.00")) + owner_share)
+                tb.platform_revenue = to_money((tb.platform_revenue or Decimal("0.00")) + platform_fee)
+                if hasattr(tb, "customer_id") and customer_id_val is not None and not getattr(tb, "customer_id", None):
+                    tb.customer_id = customer_id_val
+            else:
+                tb_kwargs: Dict[str, Any] = {
+                    "turf_id": turf_id_val,
+                    "balance": owner_share,
+                    "platform_revenue": platform_fee,
+                    "platform_dues": ZERO,
+                }
+                if hasattr(TurfBalance, "customer_id") and customer_id_val is not None:
+                    tb_kwargs["customer_id"] = customer_id_val
+                session.add(TurfBalance(**tb_kwargs))
+            await session.commit()
+        elif slot:
             booking = await confirm_booking(
                 session=session,
                 slot_id=slot.id,
@@ -1224,8 +1326,6 @@ async def _process_cashfree_event(
             booking_ref = booking.booking_ref
             confirmed_booking_id = booking.id
             bal_due = float(to_money(booking.balance_due))
-            if matching_session is not None:
-                matching_session.booking_ref = booking_ref
 
             # Reconcile Phase 1B customer_id and Easy Split settlement_status on ledger & balance
             ledger_updated = False
@@ -1251,9 +1351,11 @@ async def _process_cashfree_event(
             if ledger_updated:
                 await session.commit()
         else:
-            booking_ref = (matching_session.booking_ref if matching_session else booking_id_note) or f"#PB-{txn_ref[:6]}"
+            booking_ref = booking_id_note or f"#PB-{txn_ref[:6]}"
             new_pmt = Payment(
                 id=uuid.uuid4(),
+                customer_id=customer_id_val or "cust_demo_001",
+                turf_id=turf_id_val,
                 booking_id=None,
                 amount=amount_paid,
                 payment_mode="CASHFREE_UPI",
@@ -1335,7 +1437,7 @@ async def _process_cashfree_event(
                 client=_build_venue_whatsapp_client(),
                 base_url=base_url,
                 turf_id=turf_id_val,
-                persist_db=False if slot is not None else True,
+                persist_db=False if (slot is not None or db_already_persisted) else True,
             )
         else:
             # Fallback path: session was not found in memory (server restarted between hold & payment,
@@ -1367,7 +1469,7 @@ async def _process_cashfree_event(
                     # 2) Light-Theme Match Pass PNG via hosted signed URL
                     clean_bref = booking_ref.replace("#", "")
                     if clean_bref and base_url:
-                        sig = generate_match_pass_signature(clean_bref, settings.JWT_SECRET)
+                        sig = generate_match_pass_signature(clean_bref)
                         pass_img_url = f"{base_url}/api/v1/schedule/match-pass/{clean_bref}?sig={sig}"
                         try:
                             await wa_client.send_image_message(
