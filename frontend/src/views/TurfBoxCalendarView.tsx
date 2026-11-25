@@ -91,6 +91,10 @@ export function formatTime12(h: number, m: number): string {
 export function parseTimeToMinutes(tStr: string): number {
   if (!tStr) return 0;
   if (tStr.includes('T')) {
+    const dt = new Date(tStr);
+    if (!Number.isNaN(dt.getTime())) {
+      return dt.getHours() * 60 + dt.getMinutes();
+    }
     const timePart = tStr.split('T')[1];
     const [hh, mm] = timePart.split(':').map(Number);
     return hh * 60 + (mm || 0);
@@ -178,22 +182,28 @@ export function buildSlotsForGround(
     currentMinutes = nextMinutes;
   }
 
-  // Merge live bookings supporting multi-hour spans
+  // Merge live bookings supporting multi-hour spans & FULL_7S <-> MCGA/MCGB linked grounds
   return generatedSlots.map((slot) => {
-    const slotStartMins = parseTimeToMinutes(slot.start_time);
+    const rawSlotStartMins = parseTimeToMinutes(slot.start_time);
+    const slotStartMins = rawSlotStartMins < 6 * 60 ? rawSlotStartMins + 24 * 60 : rawSlotStartMins;
+    const targetGround = ground.code.toUpperCase();
+
     const matchedBooking = bookings.find((b) => {
-      if (b.ground_id.toUpperCase() !== ground.code.toUpperCase()) return false;
+      const bGround = (b.ground_id || '').toUpperCase();
+      const isDirectMatch = bGround === targetGround;
+      const isFull7sBlockingUnit =
+        bGround === 'FULL_7S' && (targetGround === 'MCGA' || targetGround === 'MCGB');
+      const isUnitBlockingFull7s =
+        targetGround === 'FULL_7S' && (bGround === 'MCGA' || bGround === 'MCGB');
+      if (!isDirectMatch && !isFull7sBlockingUnit && !isUnitBlockingFull7s) return false;
       if (b.date !== selectedDate) return false;
       if (b.status === 'Cancelled') return false;
 
-      // Check direct label match
-      if (b.start_time === slot.start_time || b.slot_label.startsWith(slot.start_time)) {
-        return true;
-      }
-
-      // Check multi-hour interval containment
-      const bStartStr = b.start_time || b.slot_label.split('-')[0].trim();
-      const bStartMins = parseTimeToMinutes(bStartStr);
+      // Prefer slot_label start ("8:00 PM - 10:00 PM") when available so venue IST clock is exact
+      const labelStart = b.slot_label ? b.slot_label.split('-')[0].trim() : '';
+      const bStartStr = labelStart || b.start_time || '';
+      let bStartMins = parseTimeToMinutes(bStartStr);
+      if (bStartMins < 6 * 60) bStartMins += 24 * 60;
       const bDurationHours = b.duration_hours || 1;
       const bEndMins = bStartMins + Math.round(bDurationHours * 60);
 
@@ -201,10 +211,15 @@ export function buildSlotsForGround(
     });
 
     if (matchedBooking) {
+      const isFull7sOnUnit =
+        (matchedBooking.ground_id || '').toUpperCase() === 'FULL_7S' &&
+        (targetGround === 'MCGA' || targetGround === 'MCGB');
       return {
         ...slot,
         status: matchedBooking.status === 'Held' ? 'Held' : 'Booked',
-        customer_name: matchedBooking.customer_name,
+        customer_name: isFull7sOnUnit
+          ? `${matchedBooking.customer_name || 'Squad'} (via Full 7s)`
+          : matchedBooking.customer_name,
         booking_ref: matchedBooking.booking_ref,
       };
     }

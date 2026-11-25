@@ -787,6 +787,7 @@ const VenueCrmWorkspace: React.FC<VenueCrmWorkspaceProps> = ({
     );
     setIsMobileNewBookingOpen(false);
     fetchLiveBookings();
+    fetchLiveSlots();
   };
 
   const handlePayFromBookingList = (record: BookingRecord) => {
@@ -817,11 +818,15 @@ const VenueCrmWorkspace: React.FC<VenueCrmWorkspaceProps> = ({
       prev.map((b) => (b.booking_id === bookingId ? { ...b, status: 'Cancelled' } : b))
     );
     setStatusBanner('Booking marked as Cancelled and Golden Match Pass Voucher issued.');
+    fetchLiveBookings();
+    fetchLiveSlots();
   };
 
   const handleDeleteBookingRecord = (bookingId: string) => {
     setBookingRecords((prev) => prev.filter((b) => b.booking_id !== bookingId));
     setStatusBanner('Booking permanently deleted and slot restored to Available.');
+    fetchLiveBookings();
+    fetchLiveSlots();
   };
 
   const handleAddExpense = async (expense: {

@@ -491,8 +491,9 @@ class OmniStepBookingEngine:
         inv = self._get_inventory(effective_turf_id)
         try:
             async with _get_db_session(db) as session:
-                start_dt = datetime(target_d.year, target_d.month, target_d.day, 0, 0, tzinfo=timezone.utc)
-                end_dt = start_dt + timedelta(days=1)
+                start_dt = datetime(target_d.year, target_d.month, target_d.day, 0, 0, tzinfo=IST).astimezone(timezone.utc)
+                end_dt = start_dt + timedelta(hours=26)
+                now_utc = datetime.now(timezone.utc)
                 stmt = select(Slot).where(
                     Slot.turf_id == effective_turf_id,
                     Slot.start_time >= start_dt,
@@ -502,6 +503,10 @@ class OmniStepBookingEngine:
                 res = await session.execute(stmt)
                 db_slots = res.scalars().all()
                 for s in db_slots:
+                    if s.status == "HELD" and s.hold_expires_at is not None:
+                        exp = s.hold_expires_at if s.hold_expires_at.tzinfo else s.hold_expires_at.replace(tzinfo=timezone.utc)
+                        if exp <= now_utc:
+                            continue
                     from backend.app.api.v1.caretaker import _infer_slot_ground_code
                     st_ist = s.start_time.astimezone(IST) if getattr(s.start_time, "tzinfo", None) else s.start_time
                     hour_str = st_ist.strftime("%H:%M")

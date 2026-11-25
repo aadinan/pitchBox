@@ -804,24 +804,27 @@ async def _fetch_slots_payload(
             if computed_hours > num_hours:
                 num_hours = computed_hours
 
-        target_codes = ["MCGA", "MCGB"] if b_ground == "FULL_7S" else [b_ground]
+        target_codes = ["MCGA", "MCGB", "FULL_7S"] if b_ground == "FULL_7S" else [b_ground, "FULL_7S"]
         b_slot_status = (
             "HELD"
             if (b.checkin_status == "HELD" or (b_slot and b_slot.status == SlotStatus.HELD.value))
             else "BOOKED"
         )
         b_source = _infer_booking_source(b, meta)
-        b_payload = {
-            "status": b_slot_status,
-            "customer_name": b.customer_name or "Walk-in Squad",
-            "booking_ref": b.booking_ref,
-            "source": b_source,
-        }
 
         for hr_idx in range(num_hours):
             hr_dt = b_st_ist + timedelta(hours=hr_idx)
             hr_str = hr_dt.strftime("%Y-%m-%d %H:%M")
             for g_code in target_codes:
+                display_name = b.customer_name or "Walk-in Squad"
+                if b_ground == "FULL_7S" and g_code in ("MCGA", "MCGB"):
+                    display_name = f"{display_name} (Booked via Full 7s)" if b.customer_name else "Booked via Full 7s"
+                b_payload = {
+                    "status": b_slot_status,
+                    "customer_name": display_name,
+                    "booking_ref": b.booking_ref,
+                    "source": b_source,
+                }
                 existing = db_booking_slot_map.get((g_code, hr_str))
                 if not existing or (existing["status"] == "HELD" and b_slot_status == "BOOKED"):
                     db_booking_slot_map[(g_code, hr_str)] = b_payload
@@ -877,8 +880,31 @@ async def _fetch_slots_payload(
                 slot_st_ist = _to_ist(slot_st)
                 slot_key = (g.code, slot_st_ist.strftime("%Y-%m-%d %H:%M"))
 
-                # Check DB slot match
-                if slot_key in db_slot_map:
+                # Check DB slot match (including FULL_7S <-> MCGA/MCGB linked unit slots)
+                if g.code == "FULL_7S":
+                    hr_fmt = slot_st_ist.strftime("%Y-%m-%d %H:%M")
+                    unit_matches = [
+                        db_slot_map[(u, hr_fmt)]
+                        for u in ("MCGA", "MCGB")
+                        if (u, hr_fmt) in db_slot_map
+                    ]
+                    if unit_matches:
+                        active_statuses = []
+                        for ms in unit_matches:
+                            matched_db_slot_ids.add(ms.id)
+                            if (
+                                ms.status == SlotStatus.HELD.value
+                                and ms.hold_expires_at is not None
+                                and _to_utc(ms.hold_expires_at) <= now_utc
+                            ):
+                                continue
+                            if ms.status != SlotStatus.AVAILABLE.value:
+                                active_statuses.append(ms.status)
+                        if any(st in ("BOOKED", "IN_PLAY", "BLOCKED") for st in active_statuses):
+                            s_info["status"] = next(st for st in active_statuses if st in ("BOOKED", "IN_PLAY", "BLOCKED"))
+                        elif active_statuses:
+                            s_info["status"] = active_statuses[0]
+                elif slot_key in db_slot_map:
                     matched_s = db_slot_map[slot_key]
                     s_info["slot_id"] = str(matched_s.id)
                     # Treat expired HELD slots as AVAILABLE
@@ -930,7 +956,10 @@ async def _fetch_slots_payload(
                     if meta_turf and str(meta_turf).strip().lower() != str(effective_turf_id).strip().lower():
                         continue
                     meta_ground_code = _normalize_ground_code(meta.get("ground_id"))
-                    if meta_ground_code != g.code and not (meta_ground_code == "FULL_7S" and g.code in ("MCGA", "MCGB")):
+                    is_direct = meta_ground_code == g.code
+                    is_full_blocking_unit = meta_ground_code == "FULL_7S" and g.code in ("MCGA", "MCGB")
+                    is_unit_blocking_full = g.code == "FULL_7S" and meta_ground_code in ("MCGA", "MCGB")
+                    if not (is_direct or is_full_blocking_unit or is_unit_blocking_full):
                         continue
 
                     b_st = meta.get("start_time")
@@ -954,7 +983,10 @@ async def _fetch_slots_payload(
 
                     if b_st_ist <= slot_st_ist < b_et_ist:
                         s_info["status"] = "BOOKED" if meta.get("status") != "Held" else "HELD"
-                        s_info["customer_name"] = meta.get("customer_name")
+                        cust_label = meta.get("customer_name")
+                        if is_full_blocking_unit:
+                            cust_label = f"{cust_label} (Booked via Full 7s)" if cust_label else "Booked via Full 7s"
+                        s_info["customer_name"] = cust_label
                         s_info["booking_ref"] = meta.get("booking_ref")
                         s_info["source"] = meta.get("source", "WALK_IN")
                         break
@@ -1166,36 +1198,50 @@ async def create_crm_booking(
     booking_id = uuid.uuid4()
     primary_slot: Optional[Slot] = None
     primary_pitch_uuid = unit_pitch_uuids[0]
-    unit_price_dec = _quantize_money(total_dec / Decimal(str(len(unit_pitch_uuids))))
+    num_hours = max(1, int(round(duration_minutes / 60.0)))
+    start_utc = _to_utc(payload.start_time)
+    hourly_unit_price_dec = _quantize_money(
+        total_dec / Decimal(str(max(1, num_hours * len(unit_pitch_uuids))))
+    )
+    unit_rate_snapshot_dec = _quantize_money(total_dec / Decimal(str(num_hours)))
     claimed_slots: List[Slot] = []
 
     for u_uuid in unit_pitch_uuids:
-        existing_unit_slots = [s for s in overlapping_slots if s.pitch_id == u_uuid]
-        if existing_unit_slots:
-            for s in existing_unit_slots:
-                s.status = SlotStatus.BOOKED.value
-                s.price = unit_price_dec
-                s.hold_expires_at = None
-                s.locked_by_user_id = None
-                s.updated_at = now_utc
-                claimed_slots.append(s)
-                if primary_slot is None:
-                    primary_slot = s
-        else:
-            new_slot = Slot(
-                id=uuid.uuid4(),
-                turf_id=payload.turf_id,
-                pitch_id=u_uuid,
-                start_time=payload.start_time,
-                end_time=payload.end_time,
-                status=SlotStatus.BOOKED.value,
-                price=unit_price_dec,
+        for hr_idx in range(num_hours):
+            sub_st = start_utc + timedelta(hours=hr_idx)
+            sub_et = sub_st + timedelta(hours=1)
+            matched_slot = next(
+                (
+                    s
+                    for s in overlapping_slots
+                    if s.pitch_id == u_uuid and _to_utc(s.start_time) == sub_st
+                ),
+                None,
             )
-            session.add(new_slot)
-            await session.flush()
-            claimed_slots.append(new_slot)
-            if primary_slot is None:
-                primary_slot = new_slot
+            if matched_slot is not None:
+                matched_slot.status = SlotStatus.BOOKED.value
+                matched_slot.price = hourly_unit_price_dec
+                matched_slot.hold_expires_at = None
+                matched_slot.locked_by_user_id = None
+                matched_slot.updated_at = now_utc
+                claimed_slots.append(matched_slot)
+                if primary_slot is None:
+                    primary_slot = matched_slot
+            else:
+                new_slot = Slot(
+                    id=uuid.uuid4(),
+                    turf_id=payload.turf_id,
+                    pitch_id=u_uuid,
+                    start_time=sub_st,
+                    end_time=sub_et,
+                    status=SlotStatus.BOOKED.value,
+                    price=hourly_unit_price_dec,
+                )
+                session.add(new_slot)
+                await session.flush()
+                claimed_slots.append(new_slot)
+                if primary_slot is None:
+                    primary_slot = new_slot
 
     # Generate collision-safe reference (#PB-<6-char-hex>)
     booking_ref = f"#PB-{uuid.uuid4().hex[:6].upper()}"
