@@ -1,0 +1,72 @@
+====================================================================
+  boxmypitch — Brand Quick Reference Cheat Sheet
+====================================================================
+
+BRAND NAME     : boxmypitch (all lowercase — always)
+TAGLINE        : Book Your Pitch. Play Your Game.
+SUB-TAGLINE    : WhatsApp Turf Engine
+CATEGORY       : Sports-Tech · FinTech · WhatsApp-Native
+
+====================================================================
+  COLORS (copy-paste ready)
+====================================================================
+
+  #0F172A   Deep Navy     → primary bg, logo, headings
+  #10B981   Emerald Green → available, success, logo accent
+  #EA580C   Kickoff Orange → CTAs, held state, urgency
+  #FFFFFF   White         → cards, text on dark
+  #64748B   Slate Gray    → body, captions, muted text
+
+  SLOT STATES:
+  #22C55E   Available   #EF4444   Booked
+  #F97316   Held/Timer  #3B82F6   In-Play
+  #64748B   Forfeited
+
+====================================================================
+  TYPOGRAPHY
+====================================================================
+
+  DISPLAY  : Plus Jakarta Sans ExtraBold 800
+  HEADINGS : Inter Bold 700
+  BODY     : Inter Regular 400
+  CAPTIONS : Inter Medium 500, UPPERCASE, letter-spacing 2.3px
+  CODE/IDs : JetBrains Mono 400
+
+====================================================================
+  LOGO RULES
+====================================================================
+
+  ✅ Use primary horizontal lockup on white/light backgrounds
+  ✅ Use reversed (white) logo on navy/dark backgrounds
+  ✅ Use stacked variant in square formats
+  ✅ Use icon submark for small spaces (< 100px wide)
+  ❌ Never stretch, rotate, recolor, or add effects
+  ❌ Never use on busy photographic backgrounds
+  ❌ Clear space = height of 'b' in logo on all sides
+
+====================================================================
+  BRAND VOICE
+====================================================================
+
+  LANGUAGE : Hinglish (Hindi + English mix, natural Indian street talk)
+  TONE     : Confident, direct, street-smart, transparent with ₹
+  ENERGY   : High-velocity, action-oriented, match-day excitement
+
+  ✅ "Slot pakad liya! 🎉 Advance ₹100 paid. Balance ₹1,100 at venue."
+  ❌ "Your reservation has been confirmed."
+  ✅ "Jaldi karo bhai — 4 mins mein slot release ho jayega! ⏱️"
+  ❌ "Payment pending. Please complete the transaction."
+
+====================================================================
+  CANVA TEMPLATES (master links)
+====================================================================
+
+  Brand Guidelines    : https://www.canva.com/d/3KkS_AUwdbHtjP_
+  Logo Identity Sheet : https://www.canva.com/d/fpCQ6rKXsKaZt5L
+  Typography Guide    : https://www.canva.com/d/udIjotvkbF60Ehr
+  Color Swatches      : https://www.canva.com/d/hytNYozcnzLczHf
+  Stationery          : https://www.canva.com/d/j1SCkOBVR4qBwNa
+  Social Media Kit    : https://www.canva.com/d/XEIY2d89aWjw_fF
+  Pitch Deck          : https://www.canva.com/d/g6JPa7QXKtlqzP5
+
+====================================================================

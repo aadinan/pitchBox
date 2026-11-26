@@ -1,0 +1,88 @@
+====================================================================
+  boxmypitch — Font Licensing & Installation Guide
+====================================================================
+Last Updated: 2026-11-26
+
+PRIMARY DISPLAY FONT
+--------------------
+Name       : Plus Jakarta Sans
+Weights    : ExtraBold (800), Bold (700)
+License    : SIL Open Font License 1.1 (Free for commercial use)
+Google CDN : https://fonts.google.com/specimen/Plus+Jakarta+Sans
+Usage      : Logo wordmark, hero headings, display type, marketing headlines
+
+SECONDARY / BODY FONT
+----------------------
+Name       : Inter
+Weights    : Regular (400), Medium (500), SemiBold (600), Bold (700)
+License    : SIL Open Font License 1.1 (Free for commercial use)
+Google CDN : https://fonts.google.com/specimen/Inter
+Usage      : Body copy, UI labels, WhatsApp messages, captions, all body text
+
+MONOSPACE / CODE FONT
+---------------------
+Name       : JetBrains Mono
+Weights    : Regular (400)
+License    : SIL Open Font License 1.1 (Free for commercial use)
+Google CDN : https://fonts.google.com/specimen/JetBrains+Mono
+Usage      : Booking IDs (#AZD92), API references, code blocks
+
+====================================================================
+  INSTALLATION — WEB (CDN)
+====================================================================
+
+Add to your HTML <head>:
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono&display=swap" rel="stylesheet">
+
+CSS usage:
+  font-family: 'Plus Jakarta Sans', sans-serif; /* display/logo */
+  font-family: 'Inter', sans-serif;             /* body/UI      */
+  font-family: 'JetBrains Mono', monospace;     /* code/IDs     */
+
+====================================================================
+  INSTALLATION — CANVA
+====================================================================
+
+Canva Brand Kit → Add a font → search "Plus Jakarta Sans" and "Inter"
+Both are available natively in Canva's Google Fonts library.
+
+====================================================================
+  INSTALLATION — DESKTOP (Adobe / Figma / Office)
+====================================================================
+
+Option A — Google Fonts Helper (recommended):
+  1. Visit https://gwfh.mranftl.com/fonts/plus-jakarta-sans
+  2. Download all weights as .ttf
+  3. Double-click each .ttf → Install (Windows) or drag to Font Book (macOS)
+
+Option B — Adobe Fonts (CC subscribers):
+  Search "Plus Jakarta Sans" or "Inter" in Adobe Fonts (fonts.adobe.com)
+  Activate → auto-syncs to Photoshop, Illustrator, InDesign
+
+====================================================================
+  TYPE SCALE  (boxmypitch UI)
+====================================================================
+
+Display  / Hero   : Plus Jakarta Sans 800   64–96px   LS: -2px
+H1                : Plus Jakarta Sans 800   48px      LS: -1.7px
+H2                : Inter 700              36px      LS: -0.5px
+H3                : Inter 600              24px
+Body Large        : Inter 400              18px
+Body              : Inter 400              16px      LH: 1.6
+Body Small        : Inter 400              14px
+Caption / Label   : Inter 500              11–12px   LS: 2.3px UPPERCASE
+Code / Booking ID : JetBrains Mono 400     14px
+
+====================================================================
+  NOTES
+====================================================================
+
+- Minimum body size: 11px (accessibility)
+- Do NOT use condensed, italic, or outline variants of logo wordmark
+- Plus Jakarta Sans is preferred; fall back to Inter if unavailable
+- Never use system fonts (Arial, Helvetica) in brand materials
+
+====================================================================
