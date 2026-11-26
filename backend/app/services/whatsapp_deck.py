@@ -695,7 +695,10 @@ class WhatsAppDeckBuilder:
             f"⚡ *Advance to Lock:* *₹{adv_int:,}*\n"
             f"🏟️ *Balance at Turf:* ₹{bal_int:,}\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"💡 _You can also reply 'make it 9pm' or 'change to 5s Pitch A' to adjust instantly._"
+            f"💡 _You can also reply 'make it 9pm' or 'change to 5s Pitch A' to adjust instantly._\n\n"
+            f"By paying, you agree to our Terms (https://boxmypitch.in/terms), Privacy (https://boxmypitch.in/privacy), "
+            f"& Cancellation Policy (>24h: 100% credit, 12-24h: 50% credit, <12h: forfeited — https://boxmypitch.in/refund-policy). "
+            f"Support: https://boxmypitch.in/contact"
         )
 
         return {

@@ -1038,7 +1038,10 @@ class OmniStepBookingEngine:
                 f"📲 *UPI Payment Link:*\n{upi_str}\n\n"
                 f"🔖 *Txn Ref:* `{session.cashfree_link_id}`\n\n"
                 f"⏳ *Hold Active (5-Min Window):* Complete payment before expiration. "
-                f"As soon as your payment settles, your official 🎟️ *Match Pass* will arrive here automatically!"
+                f"As soon as your payment settles, your official 🎟️ *Match Pass* will arrive here automatically!\n\n"
+                f"By paying, you agree to our Terms (https://boxmypitch.in/terms), Privacy (https://boxmypitch.in/privacy), "
+                f"& Cancellation Policy (>24h: 100% credit, 12-24h: 50% credit, <12h: forfeited — https://boxmypitch.in/refund-policy). "
+                f"Support: https://boxmypitch.in/contact"
             )
             await client.send_text_message(sender, pay_link_text)
 

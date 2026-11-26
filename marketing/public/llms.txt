@@ -1,0 +1,38 @@
+# BoxMyPitch
+
+> 24/7 WhatsApp Turf Booking Software, Automated UPI Advance Collection & Caretaker POS for Indian sports turfs, box cricket arenas, football pitches, and pickleball courts.
+
+## Core Summary
+BoxMyPitch automates sports venue slot bookings directly inside WhatsApp using the official WhatsApp Cloud API. Players select their pitch and time slot, hold it via a 5-minute real-time atomic lock, pay a UPI booking advance through Cashfree Payments, and instantly receive a Match Pass PNG ticket. Caretakers manage walk-ins, check-ins, and remaining turf balance collection inside the synchronized Caretaker POS web application (`https://app.boxmypitch.in`).
+
+## Key Features
+- **24/7 WhatsApp Booking Bot**: Players book directly inside WhatsApp without installing any app.
+- **Zero Double-Bookings**: Real-time 5-minute atomic slot lock synced across WhatsApp and Caretaker POS.
+- **Zero No-Shows with Cashfree Easy Split**: Automated UPI advance collection (e.g., ₹100/hr split automatically into ₹80/hr settled directly to the turf owner + ₹20/hr BoxMyPitch platform fee).
+- **Branded Match Pass PNG**: Instant visual booking confirmation ticket sent to the player on WhatsApp.
+- **Caretaker POS & Ledger**: Mobile-friendly POS for walk-ins, balance cash/UPI collection, and end-of-shift accounting.
+- **Match Credit Voucher Engine**: Automated 3-tier cancellation voucher handling (>24h: 100% credit, 12–24h: 50% credit, <12h/No-show: forfeited to owner).
+
+## Transparent Pricing
+- **Starter Launch Offer**: First 100 bookings are 100% Free (₹0 setup fee, ₹0 monthly fee).
+- **Standard Pay-As-You-Grow**: ₹20 per booked hour platform fee after the first 100 bookings. ₹0 fixed monthly SaaS subscription.
+
+## Target Audience
+Football turf owners, box cricket arena operators, multi-pitch sports complexes, badminton & pickleball court managers, and turf caretakers across India (especially Kerala, Karnataka, Tamil Nadu, Maharashtra, and pan-India).
+
+## Legal Entity & Compliance
+- **Registered / Legal Name**: Moosa Adnan, trading as BoxMyPitch (Individual / Sole Proprietorship)
+- **Address**: Azad Nagar, Paivalike, Kasaragod, Kerala, India
+- **Support Email**: support@boxmypitch.in
+- **Support Phone / WhatsApp**: +91 62820 69552
+- **Instagram**: https://instagram.com/boxmypitch
+- **Governing Law & Jurisdiction**: Laws of India; exclusive jurisdiction of courts in Kasaragod, Kerala, India.
+
+## Canonical URLs
+- Homepage: https://boxmypitch.in/
+- About Us: https://boxmypitch.in/about
+- Terms of Service: https://boxmypitch.in/terms
+- Privacy Policy: https://boxmypitch.in/privacy
+- Refund & Cancellation Policy: https://boxmypitch.in/refund-policy
+- Contact Us: https://boxmypitch.in/contact
+- Owner & Caretaker App: https://app.boxmypitch.in
