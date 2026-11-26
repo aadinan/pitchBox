@@ -110,7 +110,7 @@ describe('PitchBox 3-Role Computer & Mobile Command Center Suite', () => {
     // Trigger 1-Click CSV export
     fireEvent.click(screen.getByTestId('export-csv-btn'));
     expect(screen.getByTestId('csv-export-banner')).toHaveTextContent(
-      /Exported pitchbox-ledger-export.csv successfully/i
+      /Exported boxmypitch-ledger-export.csv successfully/i
     );
   });
 });

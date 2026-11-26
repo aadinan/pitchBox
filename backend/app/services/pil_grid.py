@@ -640,7 +640,7 @@ class PILScheduleGridRenderer:
         draw.line([(44, 825), (756, 825)], fill=COLOR_BORDER, width=1)
         draw.text(
             (44, 840),
-            f"Google Maps Directions: https://maps.google.com/?q={clean_venue.replace(' ', '+')}  |  PitchBox AI Concierge",
+            f"Google Maps Directions: https://maps.google.com/?q={clean_venue.replace(' ', '+')}  |  BoxMyPitch AI Concierge",
             fill=COLOR_SUBTEXT,
             font=font_mono_small,
         )

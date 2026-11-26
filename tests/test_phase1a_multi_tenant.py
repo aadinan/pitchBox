@@ -1471,7 +1471,7 @@ async def test_tier3_idor_admin_users_formatted_super_admin_mobile_rejected(
     sa_account = auth_service.get_staff_by_mobile("9000000000")
     assert sa_account is not None
     assert sa_account["role"] == "SUPER_ADMIN"
-    assert sa_account["name"] == "Super Admin (PitchBox HQ)"
+    assert sa_account["name"] == "Super Admin (BoxMyPitch HQ)"
 
 
 @pytest.mark.asyncio

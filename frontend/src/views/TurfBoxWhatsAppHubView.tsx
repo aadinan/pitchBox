@@ -562,7 +562,7 @@ export const TurfBoxWhatsAppHubView: React.FC = () => {
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-teal-600" />
                 <span className="font-mono font-black text-xs text-slate-900">
-                  PITCHBOX_7DAY_{selectedGroundPng}.PNG (1200×675px)
+                  BOXMYPITCH_7DAY_{selectedGroundPng}.PNG (1200×675px)
                 </span>
               </div>
               <div className="flex items-center gap-4 text-xs font-bold">

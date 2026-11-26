@@ -302,7 +302,7 @@ export const TurfBoxCouponsView: React.FC = () => {
   const handleCopyWhatsAppVoucher = (item: CouponOrVoucherRecord) => {
     const text =
       item.kind === 'MATCH_PASS_CREDIT'
-        ? `🏏 *PITCHBOX 30-DAY MATCH PASS VOUCHER*\nCode: *${item.code}*\nCaptain: ${item.captain_name}\nNet Credit: *₹${item.discount_value}* (${item.hours_credited} hr × ₹80/hr net advance)\nValid Until: ${item.expires_at}\n👉 Reply with *${item.code}* on WhatsApp to book your next slot with zero advance!`
+        ? `🏏 *BOXMYPITCH 30-DAY MATCH PASS VOUCHER*\nCode: *${item.code}*\nCaptain: ${item.captain_name}\nNet Credit: *₹${item.discount_value}* (${item.hours_credited} hr × ₹80/hr net advance)\nValid Until: ${item.expires_at}\n👉 Reply with *${item.code}* on WhatsApp to book your next slot with zero advance!`
         : `⚡ *MCG TURF FLASH OFFER*\nUse Promo Code: *${item.code}*\nBenefit: *${
             item.discount_type === 'FLAT_INR'
               ? `₹${item.discount_value} OFF`

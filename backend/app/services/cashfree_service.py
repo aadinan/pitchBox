@@ -223,7 +223,7 @@ class CashfreeService:
         env_label: str = cfg["environment"]
 
         resolved_amount = link_amount if link_amount is not None else (amount if amount is not None else 100.00)
-        resolved_purpose = link_purpose or description or "PitchBox Slot Booking"
+        resolved_purpose = link_purpose or description or "BoxMyPitch Slot Booking"
         resolved_notes = link_notes if link_notes is not None else (notes or {})
         resolved_expiry_mins = expiry_minutes if expiry_minutes is not None else link_expiry_minutes
 
@@ -253,7 +253,7 @@ class CashfreeService:
             "link_id": link_id,
             "link_amount": amount_val,
             "link_currency": "INR",
-            "link_purpose": (resolved_purpose or "PitchBox Slot Booking")[:500],
+            "link_purpose": (resolved_purpose or "BoxMyPitch Slot Booking")[:500],
             "customer_details": {
                 "customer_phone": clean_phone,
                 "customer_name": (customer_name or "Squad Captain")[:100],

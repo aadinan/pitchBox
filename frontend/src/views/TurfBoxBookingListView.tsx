@@ -85,7 +85,7 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
   };
 
   const formatMatchPassText = (b: BookingRecord) =>
-    `🏆 *PITCHBOX GOLDEN MATCH PASS*\nRef: #${b.booking_ref}\nCaptain: ${b.customer_name} (${b.customer_phone})\nArena: ${b.ground_id} (${b.pitch_type})\nDate: ${b.date} | Slot: ${b.slot_label}\nTotal: ₹${b.total_amount} | Due at Turf: ₹${b.due_balance}`;
+    `🏆 *BOXMYPITCH GOLDEN MATCH PASS*\nRef: #${b.booking_ref}\nCaptain: ${b.customer_name} (${b.customer_phone})\nArena: ${b.ground_id} (${b.pitch_type})\nDate: ${b.date} | Slot: ${b.slot_label}\nTotal: ₹${b.total_amount} | Due at Turf: ₹${b.due_balance}`;
 
   const handleCopyMatchPass = (b: BookingRecord) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {

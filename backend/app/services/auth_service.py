@@ -233,7 +233,7 @@ def _get_super_admin_seed() -> dict | None:
 
     return {
         "id": "usr-superadmin-001",
-        "name": "Super Admin (PitchBox HQ)",
+        "name": "Super Admin (BoxMyPitch HQ)",
         "mobile": cleaned_mobile,
         "role": "SUPER_ADMIN",
         "customer_id": "cust_pitchbox_hq",

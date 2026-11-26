@@ -73,7 +73,7 @@ async def _background_sweeper() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("PitchBox Backend starting [env=%s]", settings.ENVIRONMENT)
+    logger.info("BoxMyPitch Backend starting [env=%s]", settings.ENVIRONMENT)
     sweeper_task = asyncio.create_task(_background_sweeper())
     try:
         yield
@@ -81,11 +81,11 @@ async def lifespan(app: FastAPI):
         sweeper_task.cancel()
         with suppress(asyncio.CancelledError):
             await sweeper_task
-        logger.info("PitchBox Backend shutting down.")
+        logger.info("BoxMyPitch Backend shutting down.")
 
 
 app = FastAPI(
-    title="PitchBox API",
+    title="BoxMyPitch API",
     version="1.2.0",
     description="Hybrid Sports Facility Operations Suite — WhatsApp AI Concierge, Caretaker PWA & Desktop Command Center",
     lifespan=lifespan,
@@ -128,8 +128,8 @@ app.add_api_route("/metrics", metrics_endpoint, methods=["GET"], tags=["Observab
 @app.get("/")
 async def root():
     return {
-        "service": "PitchBox Operations Backend",
-        "message": "PitchBox Operations Backend",
+        "service": "BoxMyPitch Operations Backend",
+        "message": "BoxMyPitch Operations Backend",
         "version": "1.2.0",
         "status": "online",
     }
@@ -142,7 +142,7 @@ async def health(db: AsyncSession = Depends(get_db)):
         return {
             "status": "healthy",
             "database": "connected",
-            "service": "PitchBox",
+            "service": "BoxMyPitch",
             "version": "1.2.0",
             "environment": settings.ENVIRONMENT,
         }
@@ -153,7 +153,7 @@ async def health(db: AsyncSession = Depends(get_db)):
             content={
                 "status": "degraded",
                 "database": "disconnected",
-                "service": "PitchBox",
+                "service": "BoxMyPitch",
                 "error": "Database service unavailable",
                 "version": "1.2.0",
                 "environment": settings.ENVIRONMENT,

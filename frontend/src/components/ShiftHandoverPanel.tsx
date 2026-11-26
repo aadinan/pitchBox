@@ -144,7 +144,7 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
   const handleCopyWhatsApp = async () => {
     if (!receipt) return;
     const summaryText = [
-      `🔒 *PitchBox Shift Handover Receipt*`,
+      `🔒 *BoxMyPitch Shift Handover Receipt*`,
       `ID: ${receipt.handover_id}`,
       `Caretaker: ${receipt.caretaker_name}`,
       `Expected Cash: ₹${receipt.expected_cash}`,

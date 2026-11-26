@@ -221,7 +221,7 @@ export const PublicBookingPortalView: React.FC<PublicBookingPortalViewProps> = (
             <div className="flex items-center gap-2.5">
               <span className="h-3 w-3 rounded-full bg-[#10B981] shadow-[0_0_12px_#10B981]" />
               <span className="text-2xl font-black tracking-tight text-[#10B981]">
-                PitchBox
+                BoxMyPitch
               </span>
             </div>
             <p className="text-sm font-bold text-gray-300">
@@ -469,7 +469,7 @@ export const PublicBookingPortalView: React.FC<PublicBookingPortalViewProps> = (
       {/* 5. Footer */}
       <footer className="border-t border-gray-800 bg-[#0D1322] px-4 py-4 mt-12">
         <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs font-bold text-gray-400">
-          <span>Powered by PitchBox</span>
+          <span>Powered by BoxMyPitch</span>
           <a
             href={`https://wa.me/${String(effectiveWhatsAppNumber).replace(/[^0-9]/g, '')}`}
             target="_blank"

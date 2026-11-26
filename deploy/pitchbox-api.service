@@ -1,5 +1,5 @@
 [Unit]
-Description=PitchBox Hybrid Sports Facility Operations Backend (FastAPI)
+Description=BoxMyPitch Hybrid Sports Facility Operations Backend (FastAPI)
 Documentation=https://github.com/pitchbox/pitchbox
 After=network.target postgresql.service
 Requires=postgresql.service

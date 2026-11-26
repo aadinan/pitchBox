@@ -214,7 +214,7 @@ class JevTriageEngine:
     """Ultra-fast deterministic triage engine running in < 5ms on CPU."""
 
     DISCOUNT_REFUSAL_TEXT = (
-        "PitchBox maintains fixed, transparent pricing to guarantee FIFA-grade turf maintenance and floodlight operations. "
+        "BoxMyPitch maintains fixed, transparent pricing to guarantee FIFA-grade turf maintenance and floodlight operations. "
         "All bookings lock with our standard ₹100/hr advance. Please choose your slot below! ⚽"
     )
 

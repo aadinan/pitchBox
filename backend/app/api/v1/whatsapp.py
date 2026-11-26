@@ -962,7 +962,7 @@ class OmniStepBookingEngine:
             cf_kwargs: Dict[str, Any] = {
                 "link_id": link_id,
                 "link_amount": amt,
-                "link_purpose": f"PitchBox {session.venue_name} - {ground_title} ({session.date} {start_12})",
+                "link_purpose": f"BoxMyPitch {session.venue_name} - {ground_title} ({session.date} {start_12})",
                 "customer_phone": sender,
                 "customer_name": session.customer_name or "Squad Captain",
                 "link_expiry_minutes": 6,
@@ -1028,7 +1028,7 @@ class OmniStepBookingEngine:
                 payee_name=upi_payee,
                 amount_rupees=amt,
                 txn_ref=session.cashfree_link_id,
-                txn_note=f"PitchBox {session.ground_id} {session.start_time}",
+                txn_note=f"BoxMyPitch {session.ground_id} {session.start_time}",
             )
 
             pay_link_url = session.cashfree_link_url or f"https://payments-test.cashfree.com/links/{session.cashfree_link_id}"
@@ -1385,7 +1385,7 @@ async def handle_legacy_interactive_or_button(
                     payee_name=upi_payee,
                     amount_rupees=amt,
                     txn_ref=txn_ref,
-                    txn_note=f"PitchBox Slot {slot.start_time.strftime('%I:%M %p')}",
+                    txn_note=f"BoxMyPitch Slot {slot.start_time.strftime('%I:%M %p')}",
                 )
 
                 pay_text = (

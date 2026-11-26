@@ -1405,7 +1405,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
     return (
       <PublicBookingPortalView
         turf_id={publicBookTurfId}
-        turf_name="PitchBox Neon Arena"
+        turf_name="BoxMyPitch Neon Arena"
         turf_city="Bengaluru"
         whatsapp_number={waNumber}
         maps_url="https://maps.google.com"
@@ -1430,7 +1430,7 @@ export const App: React.FC<{ initialSlotsOverride?: TurfSlot[] }> = ({
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl shadow-sm p-6 text-center space-y-4">
           <h1 className="text-lg font-extrabold text-slate-900">
-            PitchBox HQ Restricted
+            BoxMyPitch HQ Restricted
           </h1>
           <p className="text-xs text-slate-600">
             This control plane is restricted to SUPER_ADMIN operators. Signed in

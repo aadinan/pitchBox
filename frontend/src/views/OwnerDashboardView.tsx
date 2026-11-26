@@ -106,7 +106,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.setAttribute('download', 'pitchbox-ledger-export.csv');
+        link.setAttribute('download', 'boxmypitch-ledger-export.csv');
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -114,7 +114,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         // Fallback for test environments
       }
     }
-    setExportStatus('Exported pitchbox-ledger-export.csv successfully.');
+    setExportStatus('Exported boxmypitch-ledger-export.csv successfully.');
   };
 
   return (

@@ -144,7 +144,7 @@ export const TurfBoxReportsView: React.FC = () => {
 
   const handleExportCSV = () => {
     const lines: string[] = [
-      `PitchBox Venue Analytics Report (${startDate} to ${endDate})`,
+      `BoxMyPitch Venue Analytics Report (${startDate} to ${endDate})`,
       '',
       'GROUND-WISE REVENUE BREAKDOWN',
       'Ground ID,Ground Name,Bookings Count,Hours Booked,Revenue (INR),Share %',

@@ -148,7 +148,7 @@ class GeminiAudioParser:
             raise ParseConfidenceError("Audio parser client is unconfigured or unavailable.")
 
         rules = venue_rules_context or """
-        PitchBox Venue Policies:
+        BoxMyPitch Venue Policies:
         - Standard hours 6AM-6PM: ₹800/hr
         - Prime hours 6PM-3AM: ₹1200/hr
         - ₹100/hr advance locks the slot
@@ -156,7 +156,7 @@ class GeminiAudioParser:
         """
 
         system_instruction = f"""
-        You are the PitchBox Concierge AI for box cricket and football turf booking.
+        You are the BoxMyPitch Concierge AI for box cricket and football turf booking.
         Analyze the voice note and extract match booking intent according to venue rules:
         {rules}
 

@@ -175,7 +175,7 @@ export const TurfBoxPartnerProfitView: React.FC = () => {
         <div className="bg-white border border-teal-200 shadow-sm rounded-2xl p-4 text-slate-800">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-bold uppercase tracking-wider text-teal-700">
-              3. PitchBox Platform Fee
+              3. BoxMyPitch Platform Fee
             </span>
             <ShieldCheck className="w-4 h-4 text-teal-600" />
           </div>

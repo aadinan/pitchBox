@@ -1,6 +1,6 @@
 {
-  "name": "PitchBox Caretaker CRM",
-  "short_name": "PitchBox CRM",
+  "name": "BoxMyPitch Caretaker CRM",
+  "short_name": "BoxMyPitch CRM",
   "description": "High-contrast outdoor slot calendar, Dual-Pill Live Switch, and match check-in dashboard.",
   "start_url": "/",
   "display": "standalone",

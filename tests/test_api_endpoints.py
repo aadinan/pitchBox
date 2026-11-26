@@ -14,7 +14,7 @@ async def test_health_check_endpoint(client):
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "healthy"
-    assert data["service"] == "PitchBox"
+    assert data["service"] == "BoxMyPitch"
 
 
 @pytest.mark.asyncio
@@ -22,7 +22,7 @@ async def test_root_endpoint(client):
     """Verifies that the root endpoint returns API information."""
     response = await client.get("/")
     assert response.status_code == 200
-    assert "PitchBox" in response.json()["message"]
+    assert "BoxMyPitch" in response.json()["message"]
 
 
 @pytest.mark.asyncio

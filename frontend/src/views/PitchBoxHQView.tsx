@@ -258,7 +258,7 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
     try {
       await Promise.all([fetchTenants(showDemo), fetchRevenueSummary(showDemo)]);
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Unable to load PitchBox HQ data');
+      setErrorMessage(err?.message || 'Unable to load BoxMyPitch HQ data');
     } finally {
       setIsLoading(false);
     }
@@ -523,7 +523,7 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
   const handleCopyCredentials = async () => {
     if (!onboardResult) return;
     const text = [
-      `PitchBox Venue Onboarding Credentials`,
+      `BoxMyPitch Venue Onboarding Credentials`,
       `Venue: ${onboardResult.venue_name}`,
       `Customer ID: ${onboardResult.customer_id}`,
       `Turf ID: ${onboardResult.turf_id}`,
@@ -631,7 +631,7 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.setAttribute('download', 'pitchbox-hq-revenue-summary.csv');
+        link.setAttribute('download', 'boxmypitch-hq-revenue-summary.csv');
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -640,7 +640,7 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
         // Fallback for non-browser test environments
       }
     }
-    setToastMessage('Exported pitchbox-hq-revenue-summary.csv.');
+    setToastMessage('Exported boxmypitch-hq-revenue-summary.csv.');
   };
 
   const renderStatusBadge = (statusVal: string) => {
@@ -827,7 +827,7 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
-                  PitchBox HQ
+                  BoxMyPitch HQ
                 </h1>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-indigo-50 text-indigo-700 border border-indigo-200">
                   SUPER ADMIN
@@ -983,7 +983,7 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
           <div className="bg-white border border-indigo-200 rounded-2xl p-5 shadow-sm">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-700">
-                Total PitchBox Fee Earned
+                Total BoxMyPitch Fee Earned
               </span>
               <IndianRupee className="w-4 h-4 text-indigo-600" />
             </div>
@@ -1628,7 +1628,7 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
               </div>
               <div className="bg-white border border-indigo-200 rounded-xl p-3">
                 <p className="text-[10px] font-bold uppercase text-indigo-700">
-                  PitchBox Fee (₹20/hr Uncapped)
+                  BoxMyPitch Fee (₹20/hr Uncapped)
                 </p>
                 <p className="text-lg font-extrabold text-indigo-700 mt-0.5">
                   {formatINR(revenueSummary.total_platform_fees)}
@@ -1652,7 +1652,7 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
                     <th className="px-4 py-3">Booked Hours</th>
                     <th className="px-4 py-3">Gross GMV</th>
                     <th className="px-4 py-3">
-                      PitchBox Fee Earned (₹20/hr Uncapped)
+                      BoxMyPitch Fee Earned (₹20/hr Uncapped)
                     </th>
                     <th className="px-4 py-3">Owner Payout Total</th>
                     <th className="px-4 py-3">Easy Split Status</th>

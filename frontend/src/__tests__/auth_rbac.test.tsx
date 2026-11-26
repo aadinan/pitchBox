@@ -14,7 +14,7 @@ describe('PitchBox Full-Stack Authentication & RBAC Suite', () => {
     const onLoginSuccess = vi.fn();
     render(<LoginView onLoginSuccess={onLoginSuccess} />);
 
-    expect(screen.getByText('PitchBox')).toBeInTheDocument();
+    expect(screen.getByText('BoxMyPitch')).toBeInTheDocument();
     expect(screen.getByText('Sign In to Facility')).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/9999999999/)).toBeInTheDocument();
     expect(screen.getByPlaceholderText('••••••••')).toBeInTheDocument();

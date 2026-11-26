@@ -68,13 +68,13 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       <div className="absolute bottom-[-10%] right-[-10%] w-[500px] h-[500px] bg-emerald-100/50 rounded-full blur-3xl pointer-events-none" />
 
       <div className="max-w-md w-full bg-white border border-slate-200/80 rounded-3xl shadow-xl p-8 relative z-10 animate-in fade-in zoom-in-95 duration-200">
-        {/* PitchBox Branding */}
+        {/* BoxMyPitch Branding */}
         <div className="text-center mb-8">
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-700 text-white shadow-lg shadow-teal-700/20 mb-3">
             <Trophy className="w-7 h-7" />
           </div>
           <div className="flex items-center justify-center gap-2 mb-1">
-            <h1 className="text-2xl font-black text-slate-900 tracking-tight">PitchBox</h1>
+            <h1 className="text-2xl font-black text-slate-900 tracking-tight">BoxMyPitch</h1>
             <span className="px-2 py-0.5 rounded-full bg-teal-50 border border-teal-200/80 text-teal-800 text-[11px] font-extrabold uppercase tracking-wide">
               v1.2 Operations
             </span>
@@ -179,7 +179,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                       </span>
                     </div>
                     <div className="text-[10px] font-medium text-slate-400">
-                      PitchBox HQ Multi-Tenant Control Plane (9000000000)
+                      BoxMyPitch HQ Multi-Tenant Control Plane (9000000000)
                     </div>
                   </div>
                 </div>
