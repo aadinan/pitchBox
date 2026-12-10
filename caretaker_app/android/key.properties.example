@@ -1,0 +1,6 @@
+# Copy to android/key.properties for production Play Store / release APK signing.
+# NEVER commit android/key.properties or *.jks files to Git.
+storePassword=REPLACE_WITH_KEYSTORE_PASSWORD
+keyPassword=REPLACE_WITH_KEY_PASSWORD
+keyAlias=boxmypitch-release
+storeFile=../upload-keystore.jks

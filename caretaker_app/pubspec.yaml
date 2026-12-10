@@ -1,0 +1,39 @@
+name: boxmypitch_caretaker
+description: "BoxMyPitch Caretaker — Offline-first native Android POS & live slot board for sports turf ground staff."
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.8.1
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  flutter_riverpod: ^2.6.1
+  go_router: ^14.8.1
+  drift: ^2.26.1
+  drift_flutter: ^0.2.4
+  sqlite3_flutter_libs: ^0.5.32
+  path_provider: ^2.1.5
+  path: ^1.9.1
+  dio: ^5.8.0
+  web_socket_channel: ^3.0.3
+  connectivity_plus: ^6.1.4
+  flutter_secure_storage: ^9.2.4
+  uuid: ^4.5.1
+  intl: ^0.20.2
+  url_launcher: ^6.3.1
+  package_info_plus: ^8.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+  build_runner: ^2.4.15
+  drift_dev: ^2.26.1
+  sqlite3: ^2.7.5
+
+flutter:
+  uses-material-design: true

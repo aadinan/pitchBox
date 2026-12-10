@@ -18,6 +18,8 @@ __pycache__/
 *.keystore
 *.jks
 *.pem
+key.properties
+caretaker_app/android/key.properties
 google-services.json
 
 # Database & SQLite files
