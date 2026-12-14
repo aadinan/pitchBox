@@ -8,6 +8,7 @@ class AuthSession {
     required this.mobile,
     required this.role,
     this.assignedGrounds = const [],
+    this.trustedDevice = true,
   });
 
   final String accessToken;
@@ -17,6 +18,7 @@ class AuthSession {
   final String mobile;
   final String role;
   final List<String> assignedGrounds;
+  final bool trustedDevice;
 
   bool get isValid => accessToken.isNotEmpty && turfId.isNotEmpty;
 
@@ -28,6 +30,7 @@ class AuthSession {
         'mobile': mobile,
         'role': role,
         'assigned_grounds': assignedGrounds,
+        'trusted_device': trustedDevice,
       };
 
   factory AuthSession.fromJson(Map<String, dynamic> json) {
@@ -43,6 +46,9 @@ class AuthSession {
       mobile: (json['mobile'] ?? '').toString(),
       role: (json['role'] ?? 'CARETAKER').toString().toUpperCase(),
       assignedGrounds: grounds,
+      trustedDevice: json['trusted_device'] is bool
+          ? json['trusted_device'] as bool
+          : true,
     );
   }
 }

@@ -5,6 +5,7 @@ Provides:
 - GET  /api/v1/auth/me: Returns verified user profile and role permissions.
 """
 import logging
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.concurrency import run_in_threadpool
@@ -35,6 +36,10 @@ _DUMMY_ARGON2_HASH = hash_password("dummy_password_timing_mitigation_1234567890"
 class LoginRequest(BaseModel):
     mobile: str = Field(..., min_length=7, max_length=20, description="Staff mobile number")
     password: str = Field(..., min_length=1, max_length=100, description="Plaintext password")
+    trusted_device: bool = Field(
+        default=False,
+        description="When true, issues a 90-day JWT session for trusted caretaker devices.",
+    )
 
 
 class TokenResponse(BaseModel):
@@ -90,7 +95,12 @@ async def login(payload: LoginRequest):
         "mobile": staff["mobile"],
         "name": staff["name"],
     }
-    access_token = create_access_token(token_data)
+    expires_delta = (
+        timedelta(days=90)
+        if payload.trusted_device
+        else timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    )
+    access_token = create_access_token(token_data, expires_delta=expires_delta)
 
     user_profile = UserAuthProfile(
         id=staff["id"],
@@ -110,7 +120,7 @@ async def login(payload: LoginRequest):
     return TokenResponse(
         access_token=access_token,
         token_type="bearer",
-        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        expires_in=int(expires_delta.total_seconds()),
         user=user_profile,
     )
 

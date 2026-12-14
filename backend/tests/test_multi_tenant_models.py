@@ -142,11 +142,16 @@ async def test_models_customer_id_default_and_composite_index(db_session: AsyncS
 
 def test_alembic_003_migration_cycle():
     """Verify Alembic migration 003 can upgrade to head, downgrade to 002, and re-upgrade."""
+    from backend.app.core.config import settings
+
     fd, db_path = tempfile.mkstemp(suffix=".db")
     os.close(fd)
     old_db_url = os.environ.get("DATABASE_URL")
+    old_settings_url = settings.DATABASE_URL
+    sqlite_url = f"sqlite+aiosqlite:///{db_path}"
     try:
-        os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path}"
+        os.environ["DATABASE_URL"] = sqlite_url
+        settings.DATABASE_URL = sqlite_url
         alembic_cfg = Config("backend/alembic.ini", attributes={"configure_logger": False})
 
         # Upgrade head
@@ -158,6 +163,7 @@ def test_alembic_003_migration_cycle():
         # Re-upgrade to head
         command.upgrade(alembic_cfg, "head")
     finally:
+        settings.DATABASE_URL = old_settings_url
         if old_db_url is not None:
             os.environ["DATABASE_URL"] = old_db_url
         else:

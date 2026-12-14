@@ -33,6 +33,9 @@ class Turf(Base):
     phone: Mapped[str] = mapped_column(String(20), nullable=False)
     hourly_rate_standard: Mapped[float] = mapped_column(Numeric(10, 2), default=800.00)
     hourly_rate_prime: Mapped[float] = mapped_column(Numeric(10, 2), default=1200.00)
+    advance_per_hour: Mapped[float] = mapped_column(
+        Numeric(10, 2), default=100.00, server_default="100.00", nullable=False
+    )
     rules_markdown: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_demo: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=sa.text("false"), nullable=False

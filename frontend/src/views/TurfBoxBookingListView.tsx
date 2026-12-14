@@ -4,7 +4,6 @@ import {
   Plus,
   Eye,
   XCircle,
-  DollarSign,
   Trash2,
   Share2,
   Copy,
@@ -116,10 +115,10 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
             type="button"
             onClick={onOpenNewBooking}
             data-testid="booking-list-new-btn"
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white text-teal-800 hover:bg-teal-50 text-xs font-extrabold shadow-sm transition"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white text-teal-800 hover:bg-teal-50 text-xs font-extrabold shadow-sm transition cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>+ New Booking</span>
+            <span>New Booking</span>
           </button>
 
           <button
@@ -231,78 +230,80 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
       <div className="rounded-2xl bg-white border border-slate-200 overflow-x-auto shadow-sm">
         <table className="w-full text-left border-collapse">
           <thead>
-            <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-              <th className="py-3.5 px-4">#</th>
-              <th className="py-3.5 px-4">CUSTOMER</th>
-              <th className="py-3.5 px-4">MOBILE</th>
-              <th className="py-3.5 px-4">DATE</th>
-              <th className="py-3.5 px-4">SLOT</th>
-              <th className="py-3.5 px-4">TOTAL</th>
-              <th className="py-3.5 px-4">STATUS</th>
-              <th className="py-3.5 px-4 text-right">ACTIONS</th>
+            <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              <th className="py-3 px-3.5 w-10">#</th>
+              <th className="py-3 px-3.5">Customer</th>
+              <th className="py-3 px-3.5 whitespace-nowrap">Mobile</th>
+              <th className="py-3 px-3.5 whitespace-nowrap">Date</th>
+              <th className="py-3 px-3.5 whitespace-nowrap">Slot</th>
+              <th className="py-3 px-3.5 whitespace-nowrap">Total</th>
+              <th className="py-3 px-3.5 whitespace-nowrap">Status</th>
+              <th className="py-3 px-3.5 text-right whitespace-nowrap">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-200 text-xs">
+          <tbody className="divide-y divide-slate-100 text-xs">
             {filteredBookings.map((b, idx) => {
               const isPaid = b.payment_status === 'Fully Paid' || b.due_balance === 0;
               return (
                 <tr
                   key={b.booking_id}
                   data-testid={`booking-row-${b.booking_id}`}
-                  className="hover:bg-slate-50/80 transition-colors"
+                  className="hover:bg-slate-50/80 transition-colors align-middle"
                 >
-                  <td className="py-3.5 px-4 font-mono font-bold text-slate-500">
+                  <td className="py-3 px-3.5 font-medium text-slate-400 tabular-nums">
                     {idx + 1}
                   </td>
-                  <td className="py-3.5 px-4">
+                  <td className="py-3 px-3.5">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-extrabold text-slate-900">{b.customer_name}</span>
+                      <span className="font-bold text-slate-900">{b.customer_name}</span>
                       {b.source === 'WHATSAPP' ? (
                         <span
                           data-testid={`badge-source-${b.booking_id}`}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold uppercase tracking-wider"
+                          className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold uppercase tracking-wide"
                         >
-                          📱 WhatsApp
+                          WhatsApp
                         </span>
                       ) : (
                         <span
                           data-testid={`badge-source-${b.booking_id}`}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-extrabold uppercase tracking-wider"
+                          className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold uppercase tracking-wide"
                         >
-                          🖥️ Walk-in
+                          Walk-in
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] font-mono text-slate-500">
-                      Ref: #{b.booking_ref} • {b.ground_id}
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      #{b.booking_ref} · {b.ground_id}
                     </div>
                   </td>
-                  <td className="py-3.5 px-4 font-mono text-slate-700">
+                  <td className="py-3 px-3.5 font-medium text-slate-700 whitespace-nowrap tabular-nums">
                     {b.customer_phone}
                   </td>
-                  <td className="py-3.5 px-4 font-mono text-slate-700">{b.date}</td>
-                  <td className="py-3.5 px-4">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 font-mono text-[11px] font-bold text-teal-800">
+                  <td className="py-3 px-3.5 font-medium text-slate-700 whitespace-nowrap tabular-nums">
+                    {b.date}
+                  </td>
+                  <td className="py-3 px-3.5 whitespace-nowrap">
+                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-[11px] font-semibold text-teal-800 tabular-nums">
                       {b.slot_label} ({b.duration_hours}h)
                     </span>
                   </td>
-                  <td className="py-3.5 px-4">
-                    <div className="font-mono font-extrabold text-slate-900">
-                      ₹{b.total_amount}
+                  <td className="py-3 px-3.5 whitespace-nowrap">
+                    <div className="font-bold text-slate-900 tabular-nums">
+                      ₹{b.total_amount.toLocaleString('en-IN')}
                     </div>
                     <span
-                      className={`inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
+                      className={`inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-semibold ${
                         isPaid
                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                           : 'bg-amber-50 text-amber-700 border border-amber-200'
                       }`}
                     >
-                      {isPaid ? 'Fully Paid' : `Unpaid (Due ₹${b.due_balance})`}
+                      {isPaid ? 'Paid' : `Due ₹${b.due_balance.toLocaleString('en-IN')}`}
                     </span>
                   </td>
-                  <td className="py-3.5 px-4">
+                  <td className="py-3 px-3.5 whitespace-nowrap">
                     <span
-                      className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-extrabold ${
+                      className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold ${
                         b.status === 'Cancelled'
                           ? 'bg-rose-50 text-rose-700 border border-rose-200'
                           : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
@@ -311,7 +312,7 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
                       {b.status}
                     </span>
                   </td>
-                  <td className="py-3.5 px-4 text-right">
+                  <td className="py-3 px-3.5 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1.5">
                       {/* 1. View Match Pass Button */}
                       <button
@@ -319,7 +320,7 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
                         title="View Match Pass"
                         data-testid={`view-booking-${b.booking_id}`}
                         onClick={() => setSelectedMatchPass(b)}
-                        className="p-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 hover:bg-teal-50 hover:text-teal-700 hover:border-teal-200 transition"
+                        className="p-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 hover:bg-teal-50 hover:text-teal-700 hover:border-teal-200 transition cursor-pointer"
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>
@@ -331,7 +332,7 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
                           onClick={() => handleCancelClick(b)}
                           title="Cancel booking & issue voucher"
                           data-testid={`cancel-booking-${b.booking_id}`}
-                          className="p-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 hover:bg-amber-100 transition"
+                          className="p-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 hover:bg-amber-100 transition cursor-pointer"
                         >
                           <XCircle className="w-3.5 h-3.5" />
                         </button>
@@ -343,21 +344,20 @@ export const TurfBoxBookingListView: React.FC<TurfBoxBookingListViewProps> = ({
                         onClick={() => handleDeleteClick(b)}
                         title="Delete booking permanently"
                         data-testid={`delete-booking-${b.booking_id}`}
-                        className="p-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100 transition"
+                        className="p-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100 transition cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
 
-                      {/* 4. $ PAY Button */}
+                      {/* 4. Clean Pay Button */}
                       <button
                         type="button"
                         disabled={isPaid}
                         data-testid={`pay-booking-${b.booking_id}`}
                         onClick={() => onPayBooking(b)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 disabled:opacity-40 text-white font-mono text-[11px] font-extrabold shadow-sm"
+                        className="inline-flex items-center justify-center px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold shadow-xs transition cursor-pointer"
                       >
-                        <DollarSign className="w-3 h-3" />
-                        <span>$ PAY</span>
+                        Pay
                       </button>
                     </div>
                   </td>

@@ -14,6 +14,12 @@ class AppConfig {
   static const String crmNoShowEndpoint = '/api/v1/crm/no-show-release';
   static const String updateCheckEndpoint = '/app/caretaker-version';
 
+  static String crmCancelBookingEndpoint(String bookingId) =>
+      '/api/v1/crm/bookings/$bookingId/cancel';
+
+  static String crmRescheduleBookingEndpoint(String bookingId) =>
+      '/api/v1/crm/bookings/$bookingId/reschedule';
+
   static Uri primarySlotsWsUri(String turfId, String token) {
     return Uri.parse('$wsBaseUrl/ws/slots/$turfId').replace(
       queryParameters: {'token': token},

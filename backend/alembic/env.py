@@ -1,5 +1,6 @@
 """Alembic async environment configuration for PitchBox."""
 import asyncio
+import os
 from logging.config import fileConfig
 import sys
 from pathlib import Path
@@ -29,8 +30,8 @@ if config.config_file_name is not None and config.attributes.get("configure_logg
 # Model metadata for 'autogenerate' support
 target_metadata = Base.metadata
 
-# Override sqlalchemy.url with application settings
-db_url = settings.DATABASE_URL
+# Override sqlalchemy.url with environment override or application settings
+db_url = os.environ.get("DATABASE_URL") or settings.DATABASE_URL
 config.set_main_option("sqlalchemy.url", db_url)
 
 

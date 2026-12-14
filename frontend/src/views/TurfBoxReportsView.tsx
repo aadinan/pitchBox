@@ -13,11 +13,12 @@ import { formatINR } from '../utils/formatters';
 import { DEFAULT_TURF_ID } from '../types/turfbox';
 
 export interface GroundAnalyticsRow {
-  ground_id: 'MCGA' | 'MCGB' | 'MCGC';
+  ground_id: string;
   ground_name: string;
   bookings_count: number;
   hours_booked: number;
   revenue: number;
+  platform_fee?: number;
   share_pct: number;
 }
 
@@ -104,6 +105,7 @@ export const TurfBoxReportsView: React.FC = () => {
   });
   const [groundRows, setGroundRows] = useState<GroundAnalyticsRow[]>(DEFAULT_GROUND_ROWS);
   const [staffRows, setStaffRows] = useState<StaffPerformanceRow[]>(DEFAULT_STAFF_ROWS);
+  const [serverPlatformFee, setServerPlatformFee] = useState<number | null>(null);
   const [exportSuccess, setExportSuccess] = useState<boolean>(false);
 
   useEffect(() => {
@@ -121,6 +123,9 @@ export const TurfBoxReportsView: React.FC = () => {
         ) {
           setGroundRows(data.ground_breakdown);
         }
+        if (typeof data.platform_fee_total === 'number') {
+          setServerPlatformFee(data.platform_fee_total);
+        }
         if (Array.isArray(data.staff_performance) && data.staff_performance.length > 0) {
           setStaffRows(data.staff_performance);
         }
@@ -134,6 +139,7 @@ export const TurfBoxReportsView: React.FC = () => {
   const totalRevenue = groundRows.reduce((sum, g) => sum + g.revenue, 0);
   const totalBookings = groundRows.reduce((sum, g) => sum + g.bookings_count, 0);
   const totalHours = groundRows.reduce((sum, g) => sum + g.hours_booked, 0);
+  const totalPlatformFee = serverPlatformFee ?? Math.round(totalHours * 20);
 
   const totalCashCollected = staffRows.reduce((sum, s) => sum + s.cash_collected, 0);
   const totalOnlineCollected = staffRows.reduce((sum, s) => sum + s.online_collected, 0);
@@ -178,15 +184,10 @@ export const TurfBoxReportsView: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-teal-50 text-teal-700 border border-teal-200">
-              reports.php
-            </span>
-            <span className="text-xs text-slate-500 font-medium">
-              Multi-Ground &amp; Staff Collection Audit
-            </span>
-          </div>
-          <h1 className="text-2xl font-extrabold text-slate-900 mt-1">
+          <span className="text-xs text-teal-700 font-semibold uppercase tracking-wider">
+            Multi-Ground &amp; Staff Collection Audit
+          </span>
+          <h1 className="text-2xl font-extrabold text-slate-900 mt-0.5">
             Date-Range Financial &amp; Ground Reports
           </h1>
         </div>
@@ -229,16 +230,28 @@ export const TurfBoxReportsView: React.FC = () => {
       )}
 
       {/* Top Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-white border border-slate-200 shadow-sm rounded-2xl p-4 text-slate-800">
           <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
             Total Period Revenue
           </p>
-          <p className="text-2xl font-extrabold text-slate-900 mt-1">
+          <p className="text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">
             {formatINR(totalRevenue)}
           </p>
           <p className="text-xs text-slate-500 mt-1">
             Across {totalBookings} confirmed matches ({totalHours} hrs)
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 shadow-sm rounded-2xl p-4 text-slate-800">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            Platform Fee (₹20/hr)
+          </p>
+          <p className="text-2xl font-extrabold text-emerald-700 mt-1 tabular-nums">
+            {formatINR(totalPlatformFee)}
+          </p>
+          <p className="text-xs text-slate-500 mt-1">
+            All confirmed bookings ({totalHours} hrs)
           </p>
         </div>
 

@@ -75,13 +75,27 @@ def clean_ascii_text(text: str) -> str:
     return cleaned.strip()
 
 
+def _clean_display_text(text: str) -> str:
+    """Strips emoji characters while keeping standard punctuation and INR symbol safe."""
+    if not text:
+        return ""
+    for emo in ("⚽", "🏏", "🏟️", "🎟️", "📍", "🔒", "⚡", "🟢", "🟡", "🔴"):
+        text = text.replace(emo, "")
+    text = text.replace("–", "-").replace("—", "-")
+    cleaned = "".join(c for c in text if ord(c) < 128 or c in ("₹", "•"))
+    while "  " in cleaned:
+        cleaned = cleaned.replace("  ", " ")
+    return cleaned.strip()
+
+
 @lru_cache(maxsize=64)
 def _load_font(size: int = 16, bold: bool = False) -> ImageFont.ImageFont:
-    """Loads Arial, DejaVuSans, or system TTF cleanly; falls back to default without crashing."""
+    """Loads Segoe UI, DejaVuSans, or Arial TTF cleanly; falls back to default without crashing."""
     candidates = [
-        "arialbd.ttf" if bold else "arial.ttf",
-        "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
         "segoeuib.ttf" if bold else "segoeui.ttf",
+        "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
+        "arialbd.ttf" if bold else "arial.ttf",
+        "C:\\Windows\\Fonts\\segoeuib.ttf" if bold else "C:\\Windows\\Fonts\\segoeui.ttf",
         "C:\\Windows\\Fonts\\arialbd.ttf" if bold else "C:\\Windows\\Fonts\\arial.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
@@ -92,6 +106,76 @@ def _load_font(size: int = 16, bold: bool = False) -> ImageFont.ImageFont:
         except Exception:
             continue
     return ImageFont.load_default()
+
+
+def _currency_prefix(font: ImageFont.ImageFont) -> str:
+    """Returns '₹' when a TrueType font is active, else 'Rs. ' for PIL bitmap fallback."""
+    return "₹" if isinstance(font, ImageFont.FreeTypeFont) else "Rs. "
+
+
+def _make_vertical_gradient(
+    width: int,
+    height: int,
+    top_rgb: Tuple[int, int, int],
+    mid_rgb: Tuple[int, int, int],
+    bot_rgb: Tuple[int, int, int],
+) -> Image.Image:
+    """Fast 1px vertical gradient scaled horizontally to target size (< 1ms)."""
+    grad = Image.new("RGB", (1, height))
+    pixels = []
+    half = max(1, height // 2)
+    for y in range(height):
+        if y < half:
+            t = y / half
+            c = tuple(int(top_rgb[i] + (mid_rgb[i] - top_rgb[i]) * t) for i in range(3))
+        else:
+            t = (y - half) / max(1, height - half)
+            c = tuple(int(mid_rgb[i] + (bot_rgb[i] - mid_rgb[i]) * t) for i in range(3))
+        pixels.append(c)
+    grad.putdata(pixels)
+    return grad.resize((width, height), Image.Resampling.NEAREST)
+
+
+def _text_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) -> int:
+    bbox = draw.textbbox((0, 0), text, font=font)
+    return int(bbox[2] - bbox[0])
+
+
+def _draw_centered_text(
+    draw: ImageDraw.ImageDraw,
+    center_x: int,
+    y: int,
+    text: str,
+    fill: Tuple[int, int, int],
+    font: ImageFont.ImageFont,
+) -> None:
+    w = _text_width(draw, text, font)
+    draw.text((center_x - w // 2, y), text, fill=fill, font=font)
+
+
+def _generate_qr_image(payload: str, box_size_px: int = 160) -> Image.Image:
+    """Generates a real high-contrast scannable QR code PIL image using qrcode."""
+    try:
+        import qrcode
+        qr = qrcode.QRCode(
+            version=None,
+            error_correction=qrcode.constants.ERROR_CORRECT_M,
+            box_size=6,
+            border=2,
+        )
+        qr.add_data(payload)
+        qr.make(fit=True)
+        qr_img = qr.make_image(fill_color="#0F172A", back_color="#FFFFFF").convert("RGB")
+        return qr_img.resize((box_size_px, box_size_px), Image.Resampling.NEAREST)
+    except Exception:
+        # Safe fallback matrix if qrcode is ever unavailable
+        fallback = Image.new("RGB", (box_size_px, box_size_px), (255, 255, 255))
+        d = ImageDraw.Draw(fallback)
+        for fx, fy in ((12, 12), (box_size_px - 42, 12), (12, box_size_px - 42)):
+            d.rectangle([(fx, fy), (fx + 30, fy + 30)], fill=(15, 23, 42))
+            d.rectangle([(fx + 5, fy + 5), (fx + 25, fy + 25)], fill=(255, 255, 255))
+            d.rectangle([(fx + 10, fy + 10), (fx + 20, fy + 20)], fill=(15, 23, 42))
+        return fallback
 
 
 def _format_12hr_time(hour: int, minute: int = 0) -> str:
@@ -300,9 +384,7 @@ class PILScheduleGridRenderer:
         advance_rate: float = 100.0,
         cache_key: Optional[str] = None,
     ) -> Tuple[io.BytesIO, float]:
-        """Renders an 800x1000 single-day visual timeline card in Light Theme optimized for mobile screens.
-        Uses clean ASCII and geometric badges to guarantee ZERO broken font squares (no □).
-        """
+        """Renders an 800x1000 dark stadium-green single-day visual schedule poster."""
         t0 = time.perf_counter()
 
         if cache_key:
@@ -313,160 +395,230 @@ class PILScheduleGridRenderer:
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 return buf, elapsed_ms
 
-        img = Image.new("RGB", (cls.DAY_CARD_WIDTH, cls.DAY_CARD_HEIGHT), color=COLOR_BG)
+        # Stadium-green vertical gradient canvas
+        img = _make_vertical_gradient(
+            cls.DAY_CARD_WIDTH,
+            cls.DAY_CARD_HEIGHT,
+            top_rgb=(15, 68, 49),
+            mid_rgb=(8, 38, 28),
+            bot_rgb=(5, 23, 17),
+        )
         draw = ImageDraw.Draw(img)
 
-        # Load fonts
-        font_header = _load_font(24, bold=True)
-        font_sub = _load_font(15, bold=False)
-        font_sec = _load_font(16, bold=True)
-        font_time = _load_font(16, bold=True)
-        font_rate = _load_font(13, bold=False)
+        # Subtle stadium pitch arc decoration at top
+        draw.arc([(240, -110), (560, 120)], start=0, end=180, fill=(24, 96, 68), width=2)
+        draw.line([(24, 218), (776, 218)], fill=(20, 74, 54), width=1)
+
+        # Fonts
+        font_venue = _load_font(26, bold=True)
+        font_pitch = _load_font(15, bold=True)
+        font_pill = _load_font(13, bold=True)
+        font_legend = _load_font(13, bold=False)
+        font_sec = _load_font(14, bold=True)
+        font_time = _load_font(14, bold=True)
         font_badge = _load_font(11, bold=True)
-        font_footer = _load_font(14, bold=False)
+        font_footer = _load_font(13, bold=False)
+        cur = _currency_prefix(font_pill)
 
-        clean_venue = clean_ascii_text(venue_name).upper()
-        clean_ground = clean_ascii_text(ground_name)
+        clean_venue = _clean_display_text(venue_name).upper() or "BOXMYPITCH ARENA"
+        clean_ground = _clean_display_text(ground_name) or "7s Football Pitch"
 
-        # 1. Header Banner (Crisp White Card with Slate Border)
-        draw.rounded_rectangle([(20, 16), (780, 100)], radius=10, fill=COLOR_CARD, outline=COLOR_BORDER, width=1)
-        draw.text((36, 26), f"{clean_venue}  |  {clean_ground}", fill=COLOR_TEXT, font=font_header)
-        draw.text(
-            (36, 62),
-            f"{match_date.strftime('%A, %d %B %Y')}  |  Price: Rs. {int(hourly_rate)}/hr  |  Adv: Rs. {int(advance_rate)}/hr",
-            fill=COLOR_SUBTEXT,
-            font=font_sub,
+        # 1. Centered Crest Shield Badge
+        cx = cls.DAY_CARD_WIDTH // 2
+        draw.ellipse([(cx - 24, 16), (cx + 24, 64)], fill=(10, 48, 35), outline=(52, 211, 153), width=2)
+        shield_pts = [(cx - 11, 27), (cx + 11, 27), (cx + 11, 41), (cx, 53), (cx - 11, 41)]
+        draw.polygon(shield_pts, fill=(16, 185, 129), outline=(236, 253, 245))
+        draw.line([(cx, 31), (cx, 48)], fill=(6, 46, 33), width=2)
+        draw.line([(cx - 7, 38), (cx + 7, 38)], fill=(6, 46, 33), width=2)
+
+        # Venue Name & Pitch Subtitle
+        _draw_centered_text(draw, cx, 72, clean_venue[:36], (255, 255, 255), font_venue)
+        _draw_centered_text(draw, cx, 106, clean_ground[:52], (110, 231, 183), font_pitch)
+
+        # 2. Meta Pills Row (Date | Base Price | Dynamic Advance)
+        pill_specs = [
+            ("cal", match_date.strftime("%a, %d %b %Y")),
+            ("rate", f"Base: {cur}{int(hourly_rate):,} / hr"),
+            ("adv", f"Advance: {cur}{int(advance_rate):,} / hr"),
+        ]
+        pill_widths = [_text_width(draw, txt, font_pill) + 40 for _, txt in pill_specs]
+        total_pills_w = sum(pill_widths) + 24
+        px = (cls.DAY_CARD_WIDTH - total_pills_w) // 2
+        py = 134
+        for (icon_kind, txt), pw in zip(pill_specs, pill_widths):
+            draw.rounded_rectangle(
+                [(px, py), (px + pw, py + 32)],
+                radius=16,
+                fill=(12, 50, 37),
+                outline=(34, 114, 84),
+                width=1,
+            )
+            ix = px + 14
+            iy = py + 10
+            if icon_kind == "cal":
+                draw.rounded_rectangle([(ix, iy), (ix + 12, iy + 12)], radius=2, outline=(110, 231, 183), width=1)
+                draw.line([(ix, iy + 4), (ix + 12, iy + 4)], fill=(110, 231, 183), width=1)
+            elif icon_kind == "rate":
+                draw.ellipse([(ix, iy), (ix + 12, iy + 12)], outline=(251, 191, 36), width=2)
+            else:
+                draw.polygon([(ix + 7, iy), (ix + 2, iy + 7), (ix + 6, iy + 7), (ix + 5, iy + 13), (ix + 10, iy + 5), (ix + 6, iy + 5)], fill=(52, 211, 153))
+            draw.text((px + 31, py + 7), txt, fill=(241, 245, 249), font=font_pill)
+            px += pw + 12
+
+        # 3. Centered Legend Pill
+        leg_x1, leg_x2 = 150, 650
+        leg_y1, leg_y2 = 178, 206
+        draw.rounded_rectangle(
+            [(leg_x1, leg_y1), (leg_x2, leg_y2)],
+            radius=14,
+            fill=(7, 32, 23),
+            outline=(26, 86, 63),
+            width=1,
         )
+        legend_items = [
+            (176, (16, 185, 129), "Available (Open)"),
+            (334, (245, 158, 11), "Held (5-min lock)"),
+            (500, (239, 68, 68), "Booked / In-Play"),
+        ]
+        for lx, dot_col, lbl in legend_items:
+            draw.ellipse([(lx, leg_y1 + 9), (lx + 10, leg_y1 + 19)], fill=dot_col)
+            draw.text((lx + 16, leg_y1 + 5), lbl, fill=(209, 250, 229), font=font_legend)
 
-        # 2. Status Legend
-        legend_y = 112
-        # Green Available
-        draw.ellipse([(36, legend_y + 3), (48, legend_y + 15)], fill=COLOR_AVAILABLE)
-        draw.text((54, legend_y), "Available (Open)", fill=COLOR_TEXT, font=font_sub)
-
-        # Amber Held
-        draw.ellipse([(260, legend_y + 3), (272, legend_y + 15)], fill=COLOR_HELD)
-        draw.text((278, legend_y), "Held (5-min lock)", fill=COLOR_TEXT, font=font_sub)
-
-        # Red Booked
-        draw.ellipse([(480, legend_y + 3), (492, legend_y + 15)], fill=COLOR_BOOKED)
-        draw.text((498, legend_y), "Booked / In-Play", fill=COLOR_TEXT, font=font_sub)
-
-        # 3. Two-Column Layout Setup
+        # 4. Two-Column Schedule Containers
         col_w = 370
-        left_x = 20
-        right_x = 410
+        left_x = 22
+        right_x = 408
 
         morning_hours = [6, 7, 8, 9, 10, 11]
         afternoon_hours = [12, 13, 14, 15, 16, 17]
         floodlight_hours = [18, 19, 20, 21, 22, 23, 0, 1, 2, 3]
 
-        def draw_slot_tile(x: int, y: int, h: int) -> None:
+        def draw_section_container(x: int, y: int, h: int, title: str, accent_rgb: Tuple[int, int, int], icon_type: str) -> int:
+            draw.rounded_rectangle(
+                [(x, y), (x + col_w, y + h)],
+                radius=14,
+                fill=(10, 42, 31),
+                outline=(28, 92, 68),
+                width=1,
+            )
+            # Header strip inside container
+            draw.rounded_rectangle(
+                [(x + 1, y + 1), (x + col_w - 1, y + 36)],
+                radius=13,
+                fill=(14, 58, 42),
+            )
+            draw.line([(x + 12, y + 36), (x + col_w - 12, y + 36)], fill=(28, 92, 68), width=1)
+            # Vector icon
+            ix, iy = x + 16, y + 12
+            if icon_type == "sun":
+                draw.ellipse([(ix + 2, iy + 2), (ix + 12, iy + 12)], fill=accent_rgb)
+            elif icon_type == "noon":
+                draw.ellipse([(ix + 1, iy + 1), (ix + 13, iy + 13)], outline=accent_rgb, width=2)
+                draw.ellipse([(ix + 4, iy + 4), (ix + 10, iy + 10)], fill=accent_rgb)
+            else:
+                draw.ellipse([(ix + 1, iy + 1), (ix + 13, iy + 13)], fill=accent_rgb)
+                draw.ellipse([(ix + 5, iy), (ix + 15, iy + 10)], fill=(14, 58, 42))
+            draw.text((x + 36, y + 10), title, fill=(236, 253, 245), font=font_sec)
+            return y + 44
+
+        def draw_slot_row(x: int, y: int, row_h: int, h: int) -> None:
             time_key = f"{h:02d}:00"
             next_h = (h + 1) % 24
             time_label = f"{_format_12hr_time(h)} - {_format_12hr_time(next_h)}"
 
             raw_status = slot_status_dict.get(time_key, "AVAILABLE").upper()
             if raw_status in ("BOOKED", "IN_PLAY"):
-                card_bg = COLOR_BOOKED_BG
-                border_color = COLOR_BOOKED_BORDER
-                badge_bg = (254, 226, 226) # Rose-100
-                badge_color = (185, 28, 28) # Rose-700
+                row_bg = (30, 22, 26)
+                row_border = (127, 29, 29)
+                pill_bg = (69, 10, 10)
+                pill_border = (239, 68, 68)
+                dot_col = (248, 113, 113)
+                txt_col = (254, 202, 202)
                 badge_text = "BOOKED"
             elif raw_status == "HELD":
-                card_bg = COLOR_HELD_BG
-                border_color = COLOR_HELD_BORDER
-                badge_bg = (254, 243, 199) # Amber-100
-                badge_color = (180, 83, 9) # Amber-700
+                row_bg = (34, 30, 18)
+                row_border = (146, 64, 14)
+                pill_bg = (69, 26, 3)
+                pill_border = (245, 158, 11)
+                dot_col = (251, 191, 36)
+                txt_col = (254, 243, 199)
                 badge_text = "HELD"
-            elif raw_status == "CLOSED":
-                card_bg = COLOR_CLOSED_BG
-                border_color = COLOR_CLOSED_BORDER
-                badge_bg = (226, 232, 240)
-                badge_color = (71, 85, 105)
+            elif raw_status in ("CLOSED", "BLOCKED"):
+                row_bg = (18, 28, 32)
+                row_border = (51, 65, 85)
+                pill_bg = (30, 41, 59)
+                pill_border = (100, 116, 139)
+                dot_col = (148, 163, 184)
+                txt_col = (203, 213, 225)
                 badge_text = "CLOSED"
             else:
-                card_bg = COLOR_AVAILABLE_BG
-                border_color = COLOR_AVAILABLE_BORDER
-                badge_bg = (209, 250, 229) # Emerald-100
-                badge_color = (4, 120, 87) # Emerald-700
+                row_bg = (7, 30, 22)
+                row_border = (22, 78, 57)
+                pill_bg = (6, 78, 59)
+                pill_border = (16, 185, 129)
+                dot_col = (52, 211, 153)
+                txt_col = (167, 243, 208)
                 badge_text = "OPEN"
 
-            tile_h = 48
-            # Draw Tile Card
+            rx1, rx2 = x + 12, x + col_w - 12
             draw.rounded_rectangle(
-                [(x, y), (x + col_w, y + tile_h)],
-                radius=8,
-                fill=card_bg,
-                outline=border_color,
+                [(rx1, y), (rx2, y + row_h)],
+                radius=9,
+                fill=row_bg,
+                outline=row_border,
                 width=1,
             )
 
-            # Left content: Time range & Rate
-            draw.text((x + 12, y + 6), time_label, fill=COLOR_TEXT, font=font_time)
-            rate_str = f"Rs. {int(hourly_rate)}/hr  |  Adv: Rs. {int(advance_rate)}"
-            draw.text((x + 12, y + 27), rate_str, fill=COLOR_SUBTEXT, font=font_rate)
+            text_y = y + (row_h - 18) // 2
+            draw.text((rx1 + 14, text_y), time_label, fill=(248, 250, 252), font=font_time)
 
-            # Right content: Status Pill Badge
-            pill_w = 80
+            # Right status pill
+            pill_w = 82
             pill_h = 24
-            pill_x = x + col_w - pill_w - 10
-            pill_y = y + 12
+            pill_x = rx2 - pill_w - 10
+            pill_y = y + (row_h - pill_h) // 2
             draw.rounded_rectangle(
                 [(pill_x, pill_y), (pill_x + pill_w, pill_y + pill_h)],
                 radius=12,
-                fill=badge_bg,
-                outline=border_color,
+                fill=pill_bg,
+                outline=pill_border,
                 width=1,
             )
-            # Dot inside pill
-            draw.ellipse(
-                [(pill_x + 8, pill_y + 8), (pill_x + 16, pill_y + 16)],
-                fill=badge_color,
-            )
-            draw.text(
-                (pill_x + 22, pill_y + 5),
-                badge_text,
-                fill=badge_color,
-                font=font_badge,
-            )
+            draw.ellipse([(pill_x + 8, pill_y + 8), (pill_x + 15, pill_y + 15)], fill=dot_col)
+            draw.text((pill_x + 21, pill_y + 5), badge_text, fill=txt_col, font=font_badge)
 
-        # Draw Left Column: Morning & Afternoon
-        cur_y = 145
-
-        # Section: Morning
-        draw.rounded_rectangle([(left_x, cur_y), (left_x + col_w, cur_y + 28)], radius=6, fill=COLOR_SEC_BG, outline=COLOR_BORDER)
-        draw.text((left_x + 12, cur_y + 6), "MORNING  (6 AM - 12 PM)", fill=COLOR_MORNING, font=font_sec)
-        cur_y += 34
+        # Left Column: Morning (y=228..578) + Afternoon (y=590..940)
+        m_y = draw_section_container(left_x, 228, 350, "MORNING  (06:00 AM - 12:00 PM)", (251, 191, 36), "sun")
         for h in morning_hours:
-            draw_slot_tile(left_x, cur_y, h)
-            cur_y += 54
+            draw_slot_row(left_x, m_y, 43, h)
+            m_y += 50
 
-        cur_y += 8
-        # Section: Afternoon
-        draw.rounded_rectangle([(left_x, cur_y), (left_x + col_w, cur_y + 28)], radius=6, fill=COLOR_SEC_BG, outline=COLOR_BORDER)
-        draw.text((left_x + 12, cur_y + 6), "AFTERNOON  (12 PM - 6 PM)", fill=COLOR_AFTERNOON, font=font_sec)
-        cur_y += 34
+        a_y = draw_section_container(left_x, 590, 350, "AFTERNOON  (12:00 PM - 06:00 PM)", (249, 115, 22), "noon")
         for h in afternoon_hours:
-            draw_slot_tile(left_x, cur_y, h)
-            cur_y += 54
+            draw_slot_row(left_x, a_y, 43, h)
+            a_y += 50
 
-        # Draw Right Column: Floodlight
-        cur_y = 145
-        draw.rounded_rectangle([(right_x, cur_y), (right_x + col_w, cur_y + 28)], radius=6, fill=COLOR_SEC_BG, outline=COLOR_BORDER)
-        draw.text((right_x + 12, cur_y + 6), "FLOODLIGHT  (6 PM - 4 AM)", fill=COLOR_FLOODLIGHT, font=font_sec)
-        cur_y += 34
+        # Right Column: Floodlight (y=228..940)
+        f_y = draw_section_container(right_x, 228, 712, "FLOODLIGHT  (06:00 PM - 04:00 AM)", (52, 211, 153), "moon")
         for h in floodlight_hours:
-            draw_slot_tile(right_x, cur_y, h)
-            cur_y += 68
+            draw_slot_row(right_x, f_y, 58, h)
+            f_y += 66
 
-        # 4. Footer Banner
-        draw.rounded_rectangle([(20, 935), (780, 982)], radius=8, fill=COLOR_CARD, outline=COLOR_BORDER, width=1)
-        draw.text(
-            (36, 948),
-            "Lock any slot instantly via WhatsApp with Rs. 100/hr advance. Balance settled at turf.",
-            fill=COLOR_SUBTEXT,
-            font=font_footer,
+        # 5. Footer Strip
+        draw.rounded_rectangle(
+            [(22, 952), (778, 986)],
+            radius=10,
+            fill=(8, 34, 25),
+            outline=(24, 82, 60),
+            width=1,
+        )
+        _draw_centered_text(
+            draw,
+            cx,
+            961,
+            f"Lock any slot instantly via WhatsApp with {cur}{int(advance_rate):,}/hr advance  •  Balance settled at turf",
+            (167, 243, 208),
+            font_footer,
         )
 
         buffer = io.BytesIO()
@@ -496,153 +648,242 @@ class PILScheduleGridRenderer:
         balance_due: float,
         txn_ref: Optional[str] = None,
     ) -> Tuple[io.BytesIO, float]:
-        """Generates an 800x900 Light Theme official shareable Match Pass graphic with QR verification block."""
+        """Generates an 800x900 ticket-style Match Pass Confirmation PNG with real QR code."""
         t0 = time.perf_counter()
 
-        img = Image.new("RGB", (cls.MATCH_PASS_WIDTH, cls.MATCH_PASS_HEIGHT), color=COLOR_BG)
+        frame_color = (26, 36, 51)  # #1A2433 outer dark slate frame
+        img = Image.new("RGB", (cls.MATCH_PASS_WIDTH, cls.MATCH_PASS_HEIGHT), color=frame_color)
         draw = ImageDraw.Draw(img)
 
-        font_super = _load_font(28, bold=True)
-        font_title = _load_font(22, bold=True)
-        font_section = _load_font(16, bold=True)
-        font_label = _load_font(13, bold=True)
-        font_value = _load_font(15, bold=False)
-        font_value_bold = _load_font(16, bold=True)
-        font_mono_small = _load_font(12, bold=False)
+        cx = cls.MATCH_PASS_WIDTH // 2
+        font_brand = _load_font(20, bold=True)
+        font_hero = _load_font(24, bold=True)
+        font_pass_id = _load_font(14, bold=True)
+        font_venue = _load_font(14, bold=False)
+        font_section = _load_font(12, bold=True)
+        font_label = _load_font(11, bold=True)
+        font_val = _load_font(14, bold=True)
+        font_val_reg = _load_font(13, bold=False)
+        font_amt = _load_font(22, bold=True)
+        font_small = _load_font(11, bold=False)
+        font_qr_cap = _load_font(10, bold=True)
+        cur = _currency_prefix(font_amt)
 
-        clean_venue = clean_ascii_text(venue_name) or "GreenPlay Sports Arena"
-        clean_ground = clean_ascii_text(ground_name) or "Box Cricket / Football Turf"
-        clean_capt = clean_ascii_text(captain_name) or "Captain Squad"
+        clean_venue = _clean_display_text(venue_name) or "GreenPlay Sports Arena"
+        clean_ground = _clean_display_text(ground_name) or "Box Cricket / Football Turf"
+        clean_capt = _clean_display_text(captain_name) or "Squad Captain"
         clean_ref = clean_ascii_text(booking_ref).replace("#", "")
         clean_txn = clean_ascii_text(txn_ref or f"UPI{clean_ref}OK")
 
-        # 1. Top Decorative Header Banner (Teal / Emerald Gradient-style dark card)
-        draw.rounded_rectangle([(24, 24), (776, 150)], radius=12, fill=(15, 118, 110)) # Teal-700
-        # Gold/Amber Accent Line
-        draw.line([(24, 148), (776, 148)], fill=(245, 158, 11), width=3)
+        # 1. White Rounded Ticket Card
+        draw.rounded_rectangle([(22, 16), (778, 884)], radius=18, fill=(255, 255, 255))
 
-        draw.text((44, 38), "MATCH PASS CONFIRMED", fill=(255, 255, 255), font=font_super)
-        draw.text((44, 78), f"Pass ID: #{clean_ref}", fill=(253, 230, 138), font=font_title)
-        draw.text((44, 112), f"Venue: {clean_venue}", fill=(204, 251, 241), font=font_value)
+        # 2. Top Centered boxmypitch Wordmark
+        w_box = _text_width(draw, "box", font_brand)
+        w_my = _text_width(draw, "my", font_brand)
+        w_pitch = _text_width(draw, "pitch", font_brand)
+        total_brand_w = 24 + 8 + w_box + w_my + w_pitch
+        bx = cx - total_brand_w // 2
+        by = 28
+        # Mini green turf icon
+        draw.rounded_rectangle([(bx, by + 2), (bx + 22, by + 24)], radius=5, fill=(16, 185, 129))
+        draw.rectangle([(bx + 4, by + 6), (bx + 18, by + 20)], outline=(255, 255, 255), width=1)
+        draw.line([(bx + 11, by + 6), (bx + 11, by + 20)], fill=(255, 255, 255), width=1)
+        tx = bx + 30
+        draw.text((tx, by), "box", fill=(15, 23, 42), font=font_brand)
+        draw.text((tx + w_box, by), "my", fill=(16, 185, 129), font=font_brand)
+        draw.text((tx + w_box + w_my, by), "pitch", fill=(15, 23, 42), font=font_brand)
 
-        # 2. Main Ticket Body Card (Crisp White Card with subtle border)
-        draw.rounded_rectangle([(24, 166), (776, 876)], radius=12, fill=COLOR_CARD, outline=COLOR_BORDER, width=1)
+        # 3. Dark Green Stadium Hero Banner
+        hero_x1, hero_y1, hero_x2, hero_y2 = 42, 64, 758, 194
+        hero_grad = _make_vertical_gradient(
+            hero_x2 - hero_x1,
+            hero_y2 - hero_y1,
+            top_rgb=(12, 74, 54),
+            mid_rgb=(9, 54, 40),
+            bot_rgb=(7, 38, 29),
+        )
+        # Paste rounded gradient hero using mask
+        hero_mask = Image.new("L", (hero_x2 - hero_x1, hero_y2 - hero_y1), 0)
+        ImageDraw.Draw(hero_mask).rounded_rectangle(
+            [(0, 0), (hero_x2 - hero_x1 - 1, hero_y2 - hero_y1 - 1)],
+            radius=14,
+            fill=255,
+        )
+        img.paste(hero_grad, (hero_x1, hero_y1), hero_mask)
+        draw.rounded_rectangle([(hero_x1, hero_y1), (hero_x2, hero_y2)], radius=14, outline=(16, 185, 129), width=1)
 
-        # Section: Match Particulars
-        cur_y = 186
-        draw.text((44, cur_y), "MATCH PARTICULARS", fill=COLOR_MORNING, font=font_section)
-        draw.line([(44, cur_y + 24), (756, cur_y + 24)], fill=COLOR_BORDER, width=1)
-        cur_y += 34
+        # Green check circle + MATCH PASS CONFIRMED
+        title_str = "MATCH PASS CONFIRMED"
+        tw = _text_width(draw, title_str, font_hero)
+        start_hx = cx - (tw + 34) // 2
+        draw.ellipse([(start_hx, hero_y1 + 17), (start_hx + 24, hero_y1 + 41)], fill=(16, 185, 129))
+        draw.line([(start_hx + 6, hero_y1 + 29), (start_hx + 10, hero_y1 + 34), (start_hx + 18, hero_y1 + 23)], fill=(255, 255, 255), width=2)
+        draw.text((start_hx + 32, hero_y1 + 14), title_str, fill=(255, 255, 255), font=font_hero)
 
-        # Details Grid (Two columns)
-        # Pitch
-        draw.text((44, cur_y), "GROUND / PITCH:", fill=COLOR_SUBTEXT, font=font_label)
-        draw.text((220, cur_y), clean_ground, fill=COLOR_TEXT, font=font_value_bold)
-        cur_y += 32
+        # Amber PASS ID Pill
+        pass_txt = f"PASS ID: #{clean_ref}"
+        pass_w = _text_width(draw, pass_txt, font_pass_id) + 32
+        draw.rounded_rectangle(
+            [(cx - pass_w // 2, hero_y1 + 54), (cx + pass_w // 2, hero_y1 + 80)],
+            radius=13,
+            fill=(245, 158, 11),
+        )
+        _draw_centered_text(draw, cx, hero_y1 + 58, pass_txt, (15, 23, 42), font_pass_id)
 
-        # Date
-        draw.text((44, cur_y), "DATE:", fill=COLOR_SUBTEXT, font=font_label)
-        draw.text((220, cur_y), match_date, fill=COLOR_TEXT, font=font_value_bold)
-        cur_y += 32
+        # Venue subtitle with pin dot
+        venue_line = f"{clean_venue[:56]}"
+        vw = _text_width(draw, venue_line, font_venue)
+        vx = cx - (vw + 18) // 2
+        draw.ellipse([(vx, hero_y1 + 96), (vx + 10, hero_y1 + 106)], fill=(52, 211, 153))
+        draw.ellipse([(vx + 3, hero_y1 + 99), (vx + 7, hero_y1 + 103)], fill=(9, 54, 40))
+        draw.text((vx + 16, hero_y1 + 92), venue_line, fill=(209, 250, 229), font=font_venue)
 
-        # Kickoff Window
-        draw.text((44, cur_y), "KICKOFF WINDOW:", fill=COLOR_SUBTEXT, font=font_label)
-        draw.text((220, cur_y), f"{start_time} - {end_time}", fill=(15, 118, 110), font=font_value_bold)
-        cur_y += 32
+        # 4. Match Particulars 2x2 Card
+        mp_x1, mp_y1, mp_x2, mp_y2 = 42, 208, 758, 344
+        draw.rounded_rectangle([(mp_x1, mp_y1), (mp_x2, mp_y2)], radius=12, fill=(248, 250, 252), outline=(226, 232, 240), width=1)
+        draw.text((mp_x1 + 18, mp_y1 + 12), "MATCH PARTICULARS", fill=(100, 116, 139), font=font_section)
+        draw.line([(mp_x1 + 18, mp_y1 + 32), (mp_x2 - 18, mp_y1 + 32)], fill=(226, 232, 240), width=1)
 
-        # Captain & Mobile (masked to protect PII)
         from backend.app.core.security import mask_phone_number
         masked_phone = mask_phone_number(captain_phone)
-        draw.text((44, cur_y), "CAPTAIN / TEAM:", fill=COLOR_SUBTEXT, font=font_label)
-        draw.text((220, cur_y), f"{clean_capt}  ({masked_phone})", fill=COLOR_TEXT, font=font_value)
-        cur_y += 42
 
-        # Section: Financial & Settlement Breakdown
-        draw.text((44, cur_y), "PAYMENT & AUDIT BREAKDOWN", fill=COLOR_FLOODLIGHT, font=font_section)
-        draw.line([(44, cur_y + 24), (756, cur_y + 24)], fill=COLOR_BORDER, width=1)
-        cur_y += 36
+        cells = [
+            (mp_x1 + 18, mp_y1 + 42, "GROUND / PITCH", clean_ground[:34], (15, 23, 42), (16, 185, 129)),
+            (mp_x1 + 372, mp_y1 + 42, "DATE", str(match_date), (15, 23, 42), (14, 116, 144)),
+            (mp_x1 + 18, mp_y1 + 90, "KICKOFF WINDOW", f"{start_time} - {end_time}", (15, 118, 110), (15, 118, 110)),
+            (mp_x1 + 372, mp_y1 + 90, "CAPTAIN / TEAM", f"{clean_capt[:18]} ({masked_phone})", (15, 23, 42), (100, 116, 139)),
+        ]
+        for gx, gy, lbl, val, val_col, badge_col in cells:
+            draw.rounded_rectangle([(gx, gy + 4), (gx + 26, gy + 30)], radius=7, fill=(255, 255, 255), outline=(226, 232, 240), width=1)
+            draw.ellipse([(gx + 8, gy + 12), (gx + 18, gy + 22)], fill=badge_col)
+            draw.text((gx + 34, gy), lbl, fill=(100, 116, 139), font=font_label)
+            draw.text((gx + 34, gy + 16), val, fill=val_col, font=font_val)
 
-        # Financial Summary Card (Emerald/Amber highlighted box)
-        box_y1 = cur_y
-        box_y2 = cur_y + 110
-        draw.rounded_rectangle([(44, box_y1), (756, box_y2)], radius=10, fill=COLOR_SEC_BG, outline=COLOR_BORDER, width=1)
+        # 5. Payment & Audit Breakdown (3 Side-by-Side Tinted Cards)
+        pay_y = 358
+        draw.text((44, pay_y), "PAYMENT & AUDIT BREAKDOWN", fill=(100, 116, 139), font=font_section)
+        cards_y1, cards_y2 = pay_y + 20, pay_y + 114
+        card_w = 228
+        gap = 16
+        cards = [
+            (
+                42,
+                (241, 245, 249),
+                (203, 213, 225),
+                "TOTAL MATCH FEE",
+                (71, 85, 105),
+                f"{cur}{int(total_fee):,}",
+                (15, 23, 42),
+                "Incl. lights & turf",
+                (100, 116, 139),
+            ),
+            (
+                42 + card_w + gap,
+                (236, 253, 245),
+                (167, 243, 208),
+                "PAID ONLINE (UPI)",
+                (4, 120, 87),
+                f"{cur}{int(paid_online):,}",
+                (5, 150, 105),
+                f"Ref: {clean_txn[:14]}",
+                (4, 120, 87),
+            ),
+            (
+                42 + 2 * (card_w + gap),
+                (255, 251, 235),
+                (253, 230, 138),
+                "DUE AT TURF",
+                (180, 83, 9),
+                f"{cur}{int(balance_due):,}",
+                (217, 119, 6),
+                "Settle at Ground Desk",
+                (146, 64, 14),
+            ),
+        ]
+        for x1, bg, brd, lbl, lbl_c, amt_txt, amt_c, sub_txt, sub_c in cards:
+            draw.rounded_rectangle([(x1, cards_y1), (x1 + card_w, cards_y2)], radius=12, fill=bg, outline=brd, width=1)
+            draw.text((x1 + 14, cards_y1 + 12), lbl, fill=lbl_c, font=font_label)
+            draw.text((x1 + 14, cards_y1 + 34), amt_txt, fill=amt_c, font=font_amt)
+            draw.text((x1 + 14, cards_y1 + 68), sub_txt, fill=sub_c, font=font_small)
 
-        # 3 metric columns
-        col1_x = 64
-        col2_x = 300
-        col3_x = 540
+        # 6. Ticket Perforation Line & Side Semicircular Notches
+        perf_y = 492
+        for dx in range(44, 756, 14):
+            draw.line([(dx, perf_y), (min(dx + 8, 756), perf_y)], fill=(203, 213, 225), width=2)
+        notch_r = 14
+        draw.ellipse([(22 - notch_r, perf_y - notch_r), (22 + notch_r, perf_y + notch_r)], fill=frame_color)
+        draw.ellipse([(778 - notch_r, perf_y - notch_r), (778 + notch_r, perf_y + notch_r)], fill=frame_color)
 
-        # Metric 1: Total Fee
-        draw.text((col1_x, box_y1 + 16), "TOTAL MATCH FEE", fill=COLOR_SUBTEXT, font=font_label)
-        draw.text((col1_x, box_y1 + 42), f"Rs. {int(total_fee):,}", fill=COLOR_TEXT, font=font_title)
+        # 7. Real QR Code + Digital Check-In Protocol
+        qr_box_x, qr_box_y = 48, 514
+        qr_frame_size = 184
+        draw.rounded_rectangle(
+            [(qr_box_x, qr_box_y), (qr_box_x + qr_frame_size, qr_box_y + qr_frame_size)],
+            radius=14,
+            fill=(15, 23, 42),
+        )
+        qr_payload = f"boxmypitch://checkin/{clean_ref}?txn={clean_txn}"
+        qr_img = _generate_qr_image(qr_payload, box_size_px=160)
+        img.paste(qr_img, (qr_box_x + 12, qr_box_y + 12))
+        _draw_centered_text(
+            draw,
+            qr_box_x + qr_frame_size // 2,
+            qr_box_y + qr_frame_size + 8,
+            "SCAN QR AT TURF DESK TO CHECK-IN",
+            (71, 85, 105),
+            font_qr_cap,
+        )
 
-        # Metric 2: Paid Online
-        draw.text((col2_x, box_y1 + 16), f"PAID ONLINE ({clean_txn[:10]})", fill=(4, 120, 87), font=font_label)
-        draw.text((col2_x, box_y1 + 42), f"Rs. {int(paid_online):,}", fill=(16, 185, 129), font=font_title)
-        draw.text((col2_x, box_y1 + 76), "Confirmed via UPI", fill=(4, 120, 87), font=font_mono_small)
+        # Protocol Card on Right
+        prot_x1, prot_y1, prot_x2, prot_y2 = 256, 514, 758, 732
+        draw.rounded_rectangle([(prot_x1, prot_y1), (prot_x2, prot_y2)], radius=12, fill=(248, 250, 252), outline=(226, 232, 240), width=1)
+        draw.text((prot_x1 + 18, prot_y1 + 14), "DIGITAL CHECK-IN PROTOCOL", fill=(15, 23, 42), font=font_section)
+        draw.line([(prot_x1 + 18, prot_y1 + 34), (prot_x2 - 18, prot_y1 + 34)], fill=(226, 232, 240), width=1)
 
-        # Metric 3: Balance Due
-        draw.text((col3_x, box_y1 + 16), "DUE AT TURF RECEPTION", fill=(180, 83, 9), font=font_label)
-        draw.text((col3_x, box_y1 + 42), f"Rs. {int(balance_due):,}", fill=(217, 119, 6), font=font_super)
-        draw.text((col3_x, box_y1 + 78), "Settle at ground desk", fill=COLOR_SUBTEXT, font=font_mono_small)
+        steps = [
+            f"Show this digital pass or ref #{clean_ref} at turf reception.",
+            "Caretaker scans QR or taps Check-In to activate your pitch.",
+            f"Settle remaining {cur}{int(balance_due):,} via UPI Soundbox or Cash.",
+        ]
+        sy = prot_y1 + 46
+        for idx, step_txt in enumerate(steps, start=1):
+            draw.ellipse([(prot_x1 + 18, sy + 1), (prot_x1 + 38, sy + 21)], fill=(16, 185, 129))
+            _draw_centered_text(draw, prot_x1 + 28, sy + 3, str(idx), (255, 255, 255), font_label)
+            draw.text((prot_x1 + 48, sy + 2), step_txt, fill=(51, 65, 85), font=font_val_reg)
+            sy += 40
 
-        cur_y = box_y2 + 24
-
-        # Section: Digital Verification & Ground QR Check-in
-        draw.text((44, cur_y), "ENTRY VERIFICATION", fill=COLOR_TEXT, font=font_section)
-        draw.line([(44, cur_y + 24), (756, cur_y + 24)], fill=COLOR_BORDER, width=1)
-        cur_y += 34
-
-        # QR Block (Render a clean geometric QR verification matrix)
-        qr_x = 44
-        qr_y = cur_y
-        qr_size = 110
-        draw.rounded_rectangle([(qr_x, qr_y), (qr_x + qr_size, qr_y + qr_size)], radius=6, fill=(255, 255, 255), outline=COLOR_BORDER, width=1)
-
-        # Draw simulated high-contrast finder patterns
-        def draw_finder(fx: int, fy: int):
-            draw.rectangle([(fx, fy), (fx + 26, fy + 26)], fill=(15, 23, 42))
-            draw.rectangle([(fx + 4, fy + 4), (fx + 22, fy + 22)], fill=(255, 255, 255))
-            draw.rectangle([(fx + 8, fy + 8), (fx + 18, fy + 18)], fill=(15, 23, 42))
-
-        draw_finder(qr_x + 8, qr_y + 8)
-        draw_finder(qr_x + qr_size - 34, qr_y + 8)
-        draw_finder(qr_x + 8, qr_y + qr_size - 34)
-
-        # Procedural data modules inside QR
-        seed = sum(ord(c) for c in clean_ref)
-        for row in range(5):
-            for col in range(5):
-                if (seed * (row + 1) + col * 7) % 3 == 0:
-                    px = qr_x + 40 + col * 6
-                    py = qr_y + 40 + row * 6
-                    draw.rectangle([(px, py), (px + 5, py + 5)], fill=(15, 23, 42))
-
-        # Instructions alongside QR
-        instr_x = qr_x + qr_size + 24
-        draw.text((instr_x, qr_y + 8), "DIGITAL CHECK-IN PROTOCOL", fill=COLOR_TEXT, font=font_label)
-        draw.text(
-            (instr_x, qr_y + 28),
-            "1. Show this digital pass or booking ref to the ground caretaker at kickoff.\n"
-            "2. Caretaker taps [Check-In] on the reception desk to turn slot Blue.\n"
-            "3. Pay remaining due balance via UPI Soundbox or Cash before/after game.",
-            fill=COLOR_SUBTEXT,
-            font=font_value,
+        draw.rounded_rectangle(
+            [(prot_x1 + 18, prot_y2 - 36), (prot_x2 - 18, prot_y2 - 12)],
+            radius=6,
+            fill=(241, 245, 249),
         )
         draw.text(
-            (instr_x, qr_y + 88),
+            (prot_x1 + 28, prot_y2 - 31),
             f"Verification Hash: SHA256-PBX-{clean_ref}-{clean_txn[:8]}",
             fill=(100, 116, 139),
-            font=font_mono_small,
+            font=font_small,
         )
 
-        # Bottom Notice
-        draw.line([(44, 825), (756, 825)], fill=COLOR_BORDER, width=1)
-        draw.text(
-            (44, 840),
-            f"Google Maps Directions: https://maps.google.com/?q={clean_venue.replace(' ', '+')}  |  BoxMyPitch AI Concierge",
-            fill=COLOR_SUBTEXT,
-            font=font_mono_small,
+        # 8. Google Maps Directions Pill
+        map_txt = f"Google Maps Directions to {clean_venue[:40]}"
+        map_w = min(680, _text_width(draw, map_txt, font_pass_id) + 56)
+        mx1, mx2 = cx - map_w // 2, cx + map_w // 2
+        my1, my2 = 754, 796
+        draw.rounded_rectangle([(mx1, my1), (mx2, my2)], radius=21, fill=(236, 253, 245), outline=(167, 243, 208), width=1)
+        draw.ellipse([(mx1 + 18, my1 + 14), (mx1 + 30, my1 + 26)], fill=(16, 185, 129))
+        draw.ellipse([(mx1 + 22, my1 + 18), (mx1 + 26, my1 + 22)], fill=(255, 255, 255))
+        draw.text((mx1 + 38, my1 + 11), map_txt, fill=(4, 120, 87), font=font_pass_id)
+
+        # 9. Footer
+        draw.line([(44, 824), (756, 824)], fill=(226, 232, 240), width=1)
+        _draw_centered_text(
+            draw,
+            cx,
+            842,
+            "boxmypitch.in  •  Automated Turf Booking & Match Passes",
+            (100, 116, 139),
+            font_val_reg,
         )
 
         buffer = io.BytesIO()

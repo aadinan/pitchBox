@@ -20,7 +20,8 @@ class CreditVoucher(Base):
         GUID, ForeignKey("turfs.id", ondelete="CASCADE"), nullable=False
     )
     customer_phone: Mapped[str] = mapped_column(String(20), nullable=False)
-    amount: Mapped[float] = mapped_column(Numeric(10, 2), default=80.00)  # Net advance credit
+    code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    amount: Mapped[float] = mapped_column(Numeric(10, 2), default=80.00)  # Store credit amount
     status: Mapped[str] = mapped_column(
         String(20), default=VoucherStatus.ACTIVE.value, nullable=False
     )

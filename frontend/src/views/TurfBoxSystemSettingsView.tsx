@@ -11,8 +11,6 @@ export interface SystemSettingsState {
   lateCallCaptainMinutes: number;
   lateAutoReleaseMinutes: number;
   autoNotifyWaitingSquads: boolean;
-  metaPhoneNumberId: string;
-  metaWabaId: string;
 }
 
 const DEFAULT_SYSTEM_SETTINGS: SystemSettingsState = {
@@ -26,14 +24,11 @@ const DEFAULT_SYSTEM_SETTINGS: SystemSettingsState = {
   lateCallCaptainMinutes: 5,
   lateAutoReleaseMinutes: 10,
   autoNotifyWaitingSquads: true,
-  metaPhoneNumberId: '109482716501928',
-  metaWabaId: '982374615283910',
 };
 
 export const TurfBoxSystemSettingsView: React.FC = () => {
   const [config, setConfig] = useState<SystemSettingsState>(DEFAULT_SYSTEM_SETTINGS);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
-  const [showSecrets, setShowSecrets] = useState<boolean>(false);
 
   useEffect(() => {
     fetch('/api/v1/admin/settings')
@@ -43,7 +38,27 @@ export const TurfBoxSystemSettingsView: React.FC = () => {
       })
       .then((data) => {
         if (data && typeof data === 'object') {
-          setConfig((prev) => ({ ...prev, ...data }));
+          setConfig((prev) => ({
+            ...prev,
+            brandName: data.brandName ?? data.brand_name ?? prev.brandName,
+            venueAddress: data.venueAddress ?? data.venue_address ?? prev.venueAddress,
+            googleMapsEmbedUrl: data.googleMapsEmbedUrl ?? data.maps_url ?? prev.googleMapsEmbedUrl,
+            gstinNumber: data.gstinNumber ?? data.gstin ?? prev.gstinNumber,
+            upiMerchantVpa: data.upiMerchantVpa ?? data.upi_merchant_vpa ?? prev.upiMerchantVpa,
+            linearMicroAdvancePerHour: Number(
+              data.linearMicroAdvancePerHour ?? data.advance_per_hour ?? prev.linearMicroAdvancePerHour
+            ),
+            holdTtlSeconds: Number(data.holdTtlSeconds ?? data.hold_ttl_seconds ?? prev.holdTtlSeconds),
+            lateCallCaptainMinutes: Number(
+              data.lateCallCaptainMinutes ?? data.late_call_captain_minutes ?? prev.lateCallCaptainMinutes
+            ),
+            lateAutoReleaseMinutes: Number(
+              data.lateAutoReleaseMinutes ?? data.late_auto_release_minutes ?? prev.lateAutoReleaseMinutes
+            ),
+            autoNotifyWaitingSquads: Boolean(
+              data.autoNotifyWaitingSquads ?? data.auto_notify_waiting_squads ?? prev.autoNotifyWaitingSquads
+            ),
+          }));
         }
       })
       .catch(() => {
@@ -57,7 +72,10 @@ export const TurfBoxSystemSettingsView: React.FC = () => {
       await fetch('/api/v1/admin/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(config),
+        body: JSON.stringify({
+          ...config,
+          advance_per_hour: config.linearMicroAdvancePerHour,
+        }),
       });
     } catch {
       // Non-blocking
@@ -73,14 +91,11 @@ export const TurfBoxSystemSettingsView: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white border border-slate-200 shadow-sm rounded-2xl p-5">
         <div>
-          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-teal-50 text-teal-700 border border-teal-200">
-            system_settings.php &bull; Global Engine Parameters
-          </span>
-          <h1 className="text-xl font-bold text-slate-900 mt-1">
-            System Settings &amp; Integrations
+          <h1 className="text-xl font-bold text-slate-900">
+            System Settings
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Configure venue branding, UPI payment locks, overdue match escalation ladders, and Meta WhatsApp Cloud API.
+            Configure venue branding, micro-advance booking locks, and overdue match escalation rules.
           </p>
         </div>
 
@@ -248,7 +263,7 @@ export const TurfBoxSystemSettingsView: React.FC = () => {
         </div>
 
         {/* 3. Late Match Escalation Ladder */}
-        <div className="bg-white border border-slate-200 shadow-sm rounded-2xl text-slate-800 p-5 space-y-4">
+        <div className="lg:col-span-2 bg-white border border-slate-200 shadow-sm rounded-2xl text-slate-800 p-5 space-y-4">
           <div className="border-b border-slate-100 pb-3">
             <h2 className="text-sm font-bold text-slate-900">
               3. Late Match Escalation &amp; Overdue Ladder
@@ -315,57 +330,6 @@ export const TurfBoxSystemSettingsView: React.FC = () => {
               className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
             />
           </label>
-        </div>
-
-        {/* 4. Meta WhatsApp Cloud API Credentials */}
-        <div className="bg-white border border-slate-200 shadow-sm rounded-2xl text-slate-800 p-5 space-y-4">
-          <div className="border-b border-slate-100 pb-3 flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                4. Meta WhatsApp Cloud API &amp; Webhook
-              </h2>
-              <p className="text-xs text-slate-500">
-                Powers automated interactive slot pickers, UPI links, and instant booking confirmations.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowSecrets(!showSecrets)}
-              className="text-xs font-semibold text-teal-600 hover:text-teal-800"
-            >
-              {showSecrets ? 'Hide Tokens' : 'Reveal Tokens'}
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
-                Phone Number ID
-              </label>
-              <input
-                type="text"
-                value={config.metaPhoneNumberId}
-                onChange={(e) => setConfig({ ...config, metaPhoneNumberId: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
-                WhatsApp Business Account (WABA) ID
-              </label>
-              <input
-                type="text"
-                value={config.metaWabaId}
-                onChange={(e) => setConfig({ ...config, metaWabaId: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500"
-              />
-            </div>
-          </div>
-
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-600">
-            <span className="font-bold text-slate-800">Production Security Guardrail:</span> Meta Graph API Access Token and Webhook Verify Secret are strictly configured via server environment variables (<code className="font-mono text-teal-700 font-bold">.env</code>) and are never exposed over the client CRM.
-          </div>
         </div>
       </form>
     </div>

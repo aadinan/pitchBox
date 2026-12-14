@@ -5,32 +5,32 @@ const TIERS = [
   {
     window: 'More than 24 Hours Before Kickoff',
     badge: '> 24h Prior',
-    outcome: '100% Match Credit Voucher',
+    outcome: '100% Store Credit Voucher / Coupon Code',
     badgeClass: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
     icon: CheckCircle2,
     iconColor: 'text-emerald-600',
     details:
-      'The entire UPI booking advance paid by the player is converted into a 100% Match Credit Voucher redeemable for a future booking at the same turf venue.',
+      'Eligible for a 100% refund issued as a Store Credit Voucher / Coupon Code (auto-generated and sent directly on WhatsApp), redeemable toward a future booking at the same turf venue.',
   },
   {
     window: 'Between 12 and 24 Hours Before Kickoff',
     badge: '12–24h Prior',
-    outcome: '50% Match Credit Voucher',
+    outcome: 'No Refund · Reschedule Allowed (Max 2 Times)',
     badgeClass: 'bg-amber-50 text-amber-800 ring-amber-600/20',
     icon: Clock,
     iconColor: 'text-amber-600',
     details:
-      '50% of the UPI booking advance is issued as a Match Credit Voucher redeemable at the same turf venue. The remaining 50% compensates the turf owner for short-notice slot inventory loss.',
+      'No refund or voucher is issued. However, players may reschedule or modify their booking date or time slot up to a maximum of 2 times, subject to pitch availability.',
   },
   {
     window: 'Less than 12 Hours Before Kickoff or No-Show',
     badge: '< 12h / No-Show',
-    outcome: 'Advance Forfeited to Turf Owner',
+    outcome: 'No Refund & No Reschedule',
     badgeClass: 'bg-rose-50 text-rose-700 ring-rose-600/20',
     icon: AlertCircle,
     iconColor: 'text-rose-600',
     details:
-      'No cash refund or Match Credit Voucher is issued. 100% of the booking advance is forfeited to the turf owner to cover blocked prime-time turf availability.',
+      'No refund, no Store Credit Voucher, and no reschedule under any condition. 100% of the booking advance is forfeited to the turf owner to cover blocked prime-time slot inventory.',
   },
 ] as const;
 

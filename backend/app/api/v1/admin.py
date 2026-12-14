@@ -121,6 +121,8 @@ class LedgerSummaryResponse(BaseModel):
     auto_offset_balance: float
     today_total_revenue: float
     completed_matches_count: int
+    confirmed_booked_hours: float = 0.0
+    advance_per_hour: float = 100.0
 
 
 class FinancialSnapshotResponse(BaseModel):
@@ -357,6 +359,7 @@ class GroundReportRow(BaseModel):
     bookings_count: int
     hours_booked: float
     revenue: float
+    platform_fee: float = 0.0
     share_pct: float
 
 
@@ -367,6 +370,7 @@ class DateRangeReportResponse(BaseModel):
     total_revenue: float
     total_bookings: int
     total_hours: float
+    platform_fee_total: float = 0.0
     cash_collected: float
     online_collected: float
     cash_pct: float
@@ -626,7 +630,10 @@ async def get_ledger_summary(
         checkin_status = (getattr(b, "checkin_status", "") or "").upper()
         booking_status = (getattr(b, "status", "") or "").upper()
         if checkin_status not in excluded_booking_statuses and booking_status not in excluded_booking_statuses:
-            confirmed_booked_hours = _q2(confirmed_booked_hours + _booking_duration_hours(b))
+            b_hrs = _booking_duration_hours(b)
+            if b_hrs <= Decimal("0.00"):
+                b_hrs = Decimal("1.00")
+            confirmed_booked_hours = _q2(confirmed_booked_hours + b_hrs)
 
         if getattr(b, "settled_at", None) is not None and checkin_status not in ("CANCELLED", "FORFEITED"):
             completed_matches_count += 1
@@ -637,7 +644,13 @@ async def get_ledger_summary(
             elif mode == "CASH":
                 cash_total = _q2(cash_total + settled_amt)
             elif mode == "SPLIT":
-                split_total = _q2(split_total + settled_amt)
+                split_cash = _q2(getattr(b, "cash_amount", None) or Decimal("0.00"))
+                split_upi = _q2(getattr(b, "upi_amount", None) or Decimal("0.00"))
+                if (split_cash + split_upi) > Decimal("0.00"):
+                    cash_total = _q2(cash_total + split_cash)
+                    soundbox_upi_total = _q2(soundbox_upi_total + split_upi)
+                else:
+                    split_total = _q2(split_total + settled_amt)
 
     hours_platform_fee = _q2(confirmed_booked_hours * PLATFORM_FEE_PER_HOUR_DEC)
     turf_bal_platform_fee = (
@@ -646,6 +659,9 @@ async def get_ledger_summary(
     uncapped_platform_fee = _q2(max(escrow_platform_fee, turf_bal_platform_fee, hours_platform_fee))
 
     today_total_revenue = _q2(advances_total + soundbox_upi_total + cash_total + split_total)
+
+    from backend.app.services.tenant_config import get_turf_advance_per_hour
+    adv_per_hour = await get_turf_advance_per_hour(session, turf_id)
 
     return LedgerSummaryResponse(
         turf_id=turf_id,
@@ -663,6 +679,8 @@ async def get_ledger_summary(
         auto_offset_balance=float(auto_offset_balance),
         today_total_revenue=float(today_total_revenue),
         completed_matches_count=completed_matches_count,
+        confirmed_booked_hours=float(confirmed_booked_hours),
+        advance_per_hour=float(adv_per_hour),
     )
 
 
@@ -1579,12 +1597,13 @@ async def get_date_range_analytics_report(
             if b_d < s_date or b_d > e_date:
                 continue
 
-        checkin_status = getattr(b, "checkin_status", "") or ""
-        if checkin_status in ("CANCELLED", "FORFEITED"):
+        checkin_status = (getattr(b, "checkin_status", "") or "").upper()
+        booking_status = (getattr(b, "status", "") or "").upper()
+        if checkin_status in ("CANCELLED", "FORFEITED", "NO_SHOW", "NO_SHOW_RELEASED") or booking_status in ("CANCELLED", "FORFEITED", "NO_SHOW", "NO_SHOW_RELEASED"):
             continue
 
         meta = _BOOKING_EXT_METADATA.get(str(b.id), {})
-        b_ground = (meta.get("ground_id") or "MCGA").upper()
+        b_ground = (meta.get("ground_id") or getattr(b, "ground_id", None) or "MCGA").upper()
         if b_ground not in ground_stats:
             ground_stats[b_ground] = {"count": 0, "hours": 0.0, "revenue": Decimal("0.00")}
 
@@ -1595,42 +1614,66 @@ async def get_date_range_analytics_report(
 
         if is_settled:
             settled_val = _q2(getattr(b, "settled_amount", None) or due)
-            total_amt = _q2(meta.get("total_amount", adv + settled_val))
+            total_amt = _q2(meta.get("total_amount", getattr(b, "total_amount", None) or (adv + settled_val)))
             if mode == "CASH":
                 cash_collected += settled_val
                 online_collected += adv
+            elif mode == "SPLIT":
+                split_c = _q2(getattr(b, "cash_amount", None) or Decimal("0.00"))
+                split_u = _q2(getattr(b, "upi_amount", None) or Decimal("0.00"))
+                if (split_c + split_u) > Decimal("0.00"):
+                    cash_collected += split_c
+                    online_collected += split_u
+                else:
+                    online_collected += adv + settled_val
             else:
                 online_collected += adv + settled_val
         else:
-            total_amt = adv
-            online_collected += adv
+            total_amt = _q2(meta.get("total_amount", getattr(b, "total_amount", None) or (adv + due)))
+            if mode == "CASH":
+                cash_collected += adv
+            elif mode == "SPLIT":
+                cash_collected += _q2(getattr(b, "cash_amount", None) or Decimal("0.00"))
+                online_collected += _q2(getattr(b, "upi_amount", None) or Decimal("0.00"))
+            else:
+                online_collected += adv
+
+        b_hours = _booking_duration_hours(b)
+        if b_hours <= Decimal("0.00"):
+            b_hours = Decimal("1.00")
 
         ground_stats[b_ground]["count"] += 1
-        ground_stats[b_ground]["hours"] += float(meta.get("duration_hours", 1.0))
+        ground_stats[b_ground]["hours"] += float(b_hours)
         ground_stats[b_ground]["revenue"] = _q2(ground_stats[b_ground]["revenue"] + total_amt)
         total_bookings += 1
 
     total_revenue = _q2(sum((g["revenue"] for g in ground_stats.values()), Decimal("0.00")))
     total_hours = round(sum(g["hours"] for g in ground_stats.values()), 1)
+    platform_fee_total = _q2(Decimal(str(total_hours)) * PLATFORM_FEE_PER_HOUR_DEC)
 
     ground_labels = {
         "MCGA": "Ground MCGA (7v7 Turf A)",
-        "MCGB": "Ground MCGB (7v7 Turf B)",
+        "MCGB": "Ground MCGB (5v5 Turf B)",
         "MCGC": "Ground MCGC (Box Cricket)",
+        "FULL_7S": "7s/9s Full Ground",
     }
 
+    ordered_gids = ["MCGA", "MCGB", "MCGC"] + [k for k in ground_stats.keys() if k not in ("MCGA", "MCGB", "MCGC")]
     ground_breakdown: List[GroundReportRow] = []
-    for gid in ("MCGA", "MCGB", "MCGC"):
+    for gid in ordered_gids:
         st = ground_stats[gid]
         rev = _q2(st["revenue"])
+        g_hrs = round(st["hours"], 1)
+        g_fee = _q2(Decimal(str(g_hrs)) * PLATFORM_FEE_PER_HOUR_DEC)
         pct = float(_q2((rev / total_revenue) * Decimal("100.00"))) if total_revenue > Decimal("0.00") else 0.0
         ground_breakdown.append(
             GroundReportRow(
                 ground_id=gid,
                 ground_name=ground_labels.get(gid, gid),
                 bookings_count=int(st["count"]),
-                hours_booked=round(st["hours"], 1),
+                hours_booked=g_hrs,
                 revenue=float(rev),
+                platform_fee=float(g_fee),
                 share_pct=round(pct, 1),
             )
         )
@@ -1675,12 +1718,13 @@ async def get_date_range_analytics_report(
         total_revenue=float(total_revenue),
         total_bookings=total_bookings,
         total_hours=total_hours,
+        platform_fee_total=float(platform_fee_total),
         cash_collected=float(_q2(cash_collected)),
         online_collected=float(_q2(online_collected)),
         cash_pct=cash_pct,
         online_pct=online_pct,
         total_expenses=float(total_expenses),
-        net_operating_income=float(_q2(total_revenue - total_expenses)),
+        net_operating_income=float(_q2(total_revenue - total_expenses - platform_fee_total)),
         ground_breakdown=ground_breakdown,
         staff_performance=staff_performance,
     )
@@ -1703,6 +1747,7 @@ class GroundResponse(BaseModel):
     prime_rate: float
     linked_ground_codes: List[str]
     is_active: bool
+    is_24_hours: bool = False
     facilities: List[str] = Field(default_factory=list)
     weekend_surge_pct: float = 0.0
 
@@ -1720,6 +1765,7 @@ class GroundCreateRequest(BaseModel):
     prime_rate: float = Field(..., ge=0.0)
     linked_ground_codes: Optional[List[str]] = None
     is_active: bool = True
+    is_24_hours: bool = False
     facilities: Optional[List[str]] = None
     weekend_surge_pct: Optional[float] = 0.0
 
@@ -1736,6 +1782,7 @@ class GroundUpdateRequest(BaseModel):
     prime_rate: Optional[float] = None
     linked_ground_codes: Optional[List[str]] = None
     is_active: Optional[bool] = None
+    is_24_hours: Optional[bool] = None
     facilities: Optional[List[str]] = None
     weekend_surge_pct: Optional[float] = None
 
@@ -2032,45 +2079,133 @@ async def update_partners(
 
 
 @router.get("/settings")
-async def get_system_settings(_user = Depends(require_roles("OWNER"))):
-    """Returns facility system settings (OWNER only)."""
+async def get_system_settings(
+    session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER")),
+):
+    """Returns facility system settings (OWNER only), synced with Turf.advance_per_hour."""
+    from backend.app.models.turf import Turf
+
+    turf_id = coerce_uuid(resolve_tenant_scope(current_user, None))
+    db_advance = 100.0
+    turf = await session.get(Turf, turf_id)
+    if turf and getattr(turf, "advance_per_hour", None) is not None:
+        db_advance = float(turf.advance_per_hour)
+
+    defaults = {
+        "turf_name": turf.name if turf else "GreenPlay Sports Arena",
+        "brandName": turf.name if turf else "GreenPlay Sports Arena",
+        "primary_phone": "+91 89210 75089",
+        "upi_id": "8921075089@upi",
+        "upiMerchantVpa": "8921075089@upi",
+        "currency": "INR",
+        "auto_hold_duration_minutes": 5,
+        "holdTtlSeconds": 300,
+        "operating_hours": "06:00 - 02:00",
+        "whatsapp_bot_enabled": True,
+        "advance_per_hour": db_advance,
+        "linearMicroAdvancePerHour": int(round(db_advance)),
+    }
     settings_file = DATA_DIR / "facility_settings.json"
     if settings_file.exists():
         try:
-            return json.loads(settings_file.read_text(encoding="utf-8"))
+            stored = json.loads(settings_file.read_text(encoding="utf-8"))
+            if isinstance(stored, dict):
+                # Strip any legacy Meta internal identifiers before returning to client
+                stored.pop("metaPhoneNumberId", None)
+                stored.pop("metaWabaId", None)
+                defaults.update(stored)
+                if turf and getattr(turf, "advance_per_hour", None) is not None:
+                    defaults["advance_per_hour"] = db_advance
+                    defaults["linearMicroAdvancePerHour"] = int(round(db_advance))
         except Exception:
             pass
-    return {
-        "turf_name": "GreenPlay Sports Arena",
-        "primary_phone": "+91 89210 75089",
-        "upi_id": "8921075089@upi",
-        "currency": "INR",
-        "auto_hold_duration_minutes": 5,
-        "operating_hours": "06:00 - 02:00",
-        "whatsapp_bot_enabled": True,
-    }
+    return defaults
 
 
 class FacilitySettingsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    turf_name: str = Field(..., min_length=1, max_length=100)
-    primary_phone: str = Field(..., min_length=7, max_length=20)
-    upi_id: str = Field(..., min_length=3, max_length=100)
+    turf_name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    brandName: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    address: Optional[str] = Field(default=None, max_length=500)
+    mapsUrl: Optional[str] = Field(default=None, max_length=500)
+    gstin: Optional[str] = Field(default=None, max_length=32)
+    primary_phone: Optional[str] = Field(default="+91 89210 75089", min_length=7, max_length=20)
+    upi_id: Optional[str] = Field(default=None, min_length=3, max_length=100)
+    upiMerchantVpa: Optional[str] = Field(default=None, min_length=3, max_length=100)
     currency: Optional[str] = Field(default="INR", max_length=10)
     auto_hold_duration_minutes: Optional[int] = Field(default=5, ge=1, le=60)
+    holdTtlSeconds: Optional[int] = Field(default=300, ge=60, le=3600)
     operating_hours: Optional[str] = Field(default="06:00 - 02:00")
     whatsapp_bot_enabled: Optional[bool] = True
+    advance_per_hour: Optional[float] = Field(default=None, ge=0.0, le=50000.0)
+    linearMicroAdvancePerHour: Optional[float] = Field(default=None, ge=0.0, le=50000.0)
+    linear_micro_advance: Optional[float] = Field(default=None, ge=0.0, le=50000.0)
+    overdueAlertMins: Optional[int] = Field(default=5, ge=1, le=60)
+    autoReleaseNoShowMins: Optional[int] = Field(default=10, ge=2, le=120)
+    enableWaitlistBroadcast: Optional[bool] = True
 
 
 @router.post("/settings")
-async def update_system_settings(payload: FacilitySettingsRequest, _user = Depends(require_roles("OWNER"))):
-    """Updates facility system settings (OWNER only)."""
+async def update_system_settings(
+    payload: FacilitySettingsRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER")),
+):
+    """Updates facility system settings (OWNER only) and persists advance_per_hour to Turf DB row."""
+    from backend.app.models.turf import Turf
+
     settings_file = DATA_DIR / "facility_settings.json"
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    payload_dict = payload.model_dump()
-    settings_file.write_text(json.dumps(payload_dict, indent=2), encoding="utf-8")
-    return {"status": "success", "settings": payload_dict}
+
+    existing: Dict[str, Any] = {}
+    if settings_file.exists():
+        try:
+            loaded = json.loads(settings_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except Exception:
+            pass
+
+    payload_dict = payload.model_dump(exclude_none=True)
+    merged = {**existing, **payload_dict}
+    merged.pop("metaPhoneNumberId", None)
+    merged.pop("metaWabaId", None)
+
+    resolved_name = payload.turf_name or payload.brandName or merged.get("turf_name") or "GreenPlay Sports Arena"
+    resolved_upi = payload.upi_id or payload.upiMerchantVpa or merged.get("upi_id") or "8921075089@upi"
+    resolved_adv = (
+        payload.advance_per_hour
+        if payload.advance_per_hour is not None
+        else (
+            payload.linearMicroAdvancePerHour
+            if payload.linearMicroAdvancePerHour is not None
+            else (
+                payload.linear_micro_advance
+                if payload.linear_micro_advance is not None
+                else float(merged.get("advance_per_hour", 100.0))
+            )
+        )
+    )
+
+    merged["turf_name"] = resolved_name
+    merged["brandName"] = resolved_name
+    merged["upi_id"] = resolved_upi
+    merged["upiMerchantVpa"] = resolved_upi
+    merged["advance_per_hour"] = float(resolved_adv)
+    merged["linearMicroAdvancePerHour"] = int(round(float(resolved_adv)))
+
+    turf_id = coerce_uuid(resolve_tenant_scope(current_user, None))
+    turf = await session.get(Turf, turf_id)
+    if turf:
+        turf.advance_per_hour = _q2(resolved_adv)
+        if resolved_name:
+            turf.name = resolved_name
+        await session.commit()
+
+    settings_file.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+    return {"status": "success", "settings": merged}
 
 
 # ==========================================

@@ -89,12 +89,14 @@ class AuthController extends StateNotifier<AuthState> {
   Future<bool> login({
     required String mobile,
     required String password,
+    bool trustedDevice = true,
   }) async {
     state = state.copyWith(isSubmitting: true, clearError: true);
     try {
       final session = await _repository.login(
         mobile: mobile,
         password: password,
+        trustedDevice: trustedDevice,
       );
       state = AuthState(
         isInitialized: true,

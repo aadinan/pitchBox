@@ -179,6 +179,7 @@ class VenueContext:
     access_token: str = ""
     standard_rate: Optional[float] = None
     prime_rate: Optional[float] = None
+    advance_per_hour: float = 100.0
     cashfree_vendor_id: Optional[str] = None
     turf: Optional[Any] = None
     customer: Optional[Any] = None
@@ -205,6 +206,7 @@ def _apply_venue_context(
         session.venue_name = venue_ctx.venue_name
     session.standard_rate = venue_ctx.standard_rate
     session.prime_rate = venue_ctx.prime_rate
+    session.advance_per_hour = float(getattr(venue_ctx, "advance_per_hour", 100.0) or 100.0)
     session.cashfree_vendor_id = venue_ctx.cashfree_vendor_id
     return session
 
@@ -248,6 +250,7 @@ async def _get_db_session(explicit_session: Optional[AsyncSession] = None):
 
 
 def _build_demo_venue_context(phone_number_id: Optional[str]) -> VenueContext:
+    from backend.app.services.tenant_config import get_configured_advance_per_hour_sync
     default_token = getattr(settings, "META_WHATSAPP_TOKEN", "") or getattr(settings, "WHATSAPP_ACCESS_TOKEN", "")
     resolved_pid = phone_number_id or getattr(settings, "META_TEST_PHONE_NUMBER_ID", None) or settings.META_PHONE_ID or ""
     return VenueContext(
@@ -261,6 +264,7 @@ def _build_demo_venue_context(phone_number_id: Optional[str]) -> VenueContext:
         access_token=default_token,
         standard_rate=None,
         prime_rate=None,
+        advance_per_hour=get_configured_advance_per_hour_sync(),
         cashfree_vendor_id=None,
     )
 
@@ -344,6 +348,12 @@ async def resolve_venue_from_phone_number_id(
             getattr(turf, "cashfree_vendor_id", None)
             or getattr(customer, "cashfree_vendor_id", None)
         )
+        from backend.app.services.tenant_config import get_configured_advance_per_hour_sync
+        adv_per_hr = (
+            float(turf.advance_per_hour)
+            if getattr(turf, "advance_per_hour", None) is not None
+            else get_configured_advance_per_hour_sync()
+        )
 
         return VenueContext(
             customer_id=cust_id,
@@ -356,6 +366,7 @@ async def resolve_venue_from_phone_number_id(
             access_token=access_token,
             standard_rate=std_rate,
             prime_rate=prm_rate,
+            advance_per_hour=adv_per_hr,
             cashfree_vendor_id=cf_vendor_id,
             turf=turf,
             customer=customer,
@@ -550,6 +561,7 @@ class OmniStepBookingEngine:
                 phone,
                 venue_name=session.venue_name,
                 preface_text=notice_banner,
+                advance_per_hour=session.advance_per_hour,
             )
             await client.send_message(payload)
             outbound_payloads.append(payload)
@@ -606,6 +618,7 @@ class OmniStepBookingEngine:
                 day_part=session.day_part or DayPart.FLOODLIGHT.value,
                 duration_minutes=session.duration_minutes,
                 exclude_phone=phone,
+                advance_per_hour=session.advance_per_hour,
             )
             if not open_slots:
                 msg = (
@@ -1021,27 +1034,15 @@ class OmniStepBookingEngine:
                 },
             )
 
-            upi_vpa = getattr(settings, "TURF_UPI_VPA", None) or getattr(settings, "UPI_VPA", "8921075089@upi")
-            upi_payee = getattr(settings, "TURF_UPI_PAYEE_NAME", None) or getattr(settings, "UPI_PAYEE_NAME", session.venue_name)
-            upi_str = build_upi_payload(
-                vpa=upi_vpa,
-                payee_name=upi_payee,
-                amount_rupees=amt,
-                txn_ref=session.cashfree_link_id,
-                txn_note=f"BoxMyPitch {session.ground_id} {session.start_time}",
-            )
-
             pay_link_url = session.cashfree_link_url or f"https://payments-test.cashfree.com/links/{session.cashfree_link_id}"
             pay_link_text = (
                 f"⚡ *Cashfree Payment Link ({'Full Fee' if is_full else 'Advance'} — ₹{int(amt):,}):*\n"
                 f"{pay_link_url}\n\n"
-                f"📲 *UPI Payment Link:*\n{upi_str}\n\n"
                 f"🔖 *Txn Ref:* `{session.cashfree_link_id}`\n\n"
                 f"⏳ *Hold Active (5-Min Window):* Complete payment before expiration. "
                 f"As soon as your payment settles, your official 🎟️ *Match Pass* will arrive here automatically!\n\n"
-                f"By paying, you agree to our Terms (https://boxmypitch.in/terms), Privacy (https://boxmypitch.in/privacy), "
-                f"& Cancellation Policy (>24h: 100% credit, 12-24h: 50% credit, <12h: forfeited — https://boxmypitch.in/refund-policy). "
-                f"Support: https://boxmypitch.in/contact"
+                f"By paying, you agree to our Terms, Privacy & Cancellation Policy\n"
+                f"(https://boxmypitch.in/terms), (https://boxmypitch.in/privacy), (https://boxmypitch.in/refund-policy)"
             )
             await client.send_text_message(sender, pay_link_text)
 
@@ -1146,9 +1147,9 @@ class OmniStepBookingEngine:
             cancel_msg = (
                 "ℹ️ *Cancellation & Rescheduling Policy*\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
-                "• >24 hrs: Full 30-day net Match Credit Voucher (₹80/hr net)\n"
-                "• 12–24 hrs: 50% Match Credit Voucher (₹40/hr net)\n"
-                "• <12 hrs: Advance forfeited to ground owner\n\n"
+                "• >24 hrs before kickoff: 100% refund as a Store Credit Voucher / Coupon Code (auto-sent on WhatsApp)\n"
+                "• 12–24 hrs before kickoff: No refund. Reschedule/modify date or time up to 2 times\n"
+                "• <12 hrs before kickoff: No refund and no reschedule under any condition\n\n"
                 + ("✅ Your active slot hold has been released. " if released else "")
                 + "Reply *'hi'* anytime to book a new slot!"
             )
@@ -1240,7 +1241,9 @@ class OmniStepBookingEngine:
         # 4. Greeting / Initial Entry ("hi", "hello", "book") with no specific entities yet
         session.current_step = FunnelStep.GROUND_SELECT.value
         step1_payload = WhatsAppDeckBuilder.build_step1_ground_list(
-            sender, venue_name=session.venue_name
+            sender,
+            venue_name=session.venue_name,
+            advance_per_hour=session.advance_per_hour,
         )
         await client.send_message(step1_payload)
         # Separate follow-up tip message to guide users they can skip steps anytime
@@ -1375,18 +1378,21 @@ async def handle_legacy_interactive_or_button(
                     },
                 )
 
-                amt = float(slot.hourly_rate) if is_full else 100.0
+                from backend.app.services.tenant_config import get_turf_advance_per_hour
+                adv_per_hr = await get_turf_advance_per_hour(session, slot.turf_id)
+                amt = float(slot.hourly_rate) if is_full else adv_per_hr
                 txn_ref = f"PBX{uuid.uuid4().hex[:6].upper()}"
 
-                upi_vpa = getattr(settings, "TURF_UPI_VPA", None) or getattr(settings, "UPI_VPA", "8921075089@upi")
-                upi_payee = getattr(settings, "TURF_UPI_PAYEE_NAME", None) or getattr(settings, "UPI_PAYEE_NAME", venue_name)
-                upi_str = build_upi_payload(
-                    vpa=upi_vpa,
-                    payee_name=upi_payee,
-                    amount_rupees=amt,
-                    txn_ref=txn_ref,
-                    txn_note=f"BoxMyPitch Slot {slot.start_time.strftime('%I:%M %p')}",
+                from backend.app.services.cashfree_service import cashfree_service
+                cf_res = await cashfree_service.create_payment_link(
+                    link_id=txn_ref,
+                    link_amount=amt,
+                    link_purpose=f"BoxMyPitch {venue_name} ({slot.start_time.strftime('%I:%M %p')})",
+                    customer_phone=sender,
+                    customer_name="Squad Captain",
+                    link_expiry_minutes=6,
                 )
+                pay_link_url = cf_res.get("link_url") or f"https://payments-test.cashfree.com/links/{txn_ref}"
 
                 pay_text = (
                     f"🔒 *SLOT HELD FOR 5 MINUTES!*\n"
@@ -1395,9 +1401,11 @@ async def handle_legacy_interactive_or_button(
                     f"⏱️ *Kickoff:* {slot.start_time.strftime('%I:%M %p')}\n"
                     f"💳 *Advance Required:* ₹{int(amt):,}\n"
                     f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"📲 *UPI Payment Link:*\n{upi_str}\n\n"
-                    f"⚡ *Txn Ref:* `{txn_ref}`\n\n"
-                    f"💡 Pay within 5 minutes. As soon as UPI settles, your official Match Entry Pass will arrive here! 🎟️"
+                    f"⚡ *Cashfree Payment Link:*\n{pay_link_url}\n\n"
+                    f"🔖 *Txn Ref:* `{txn_ref}`\n\n"
+                    f"💡 Pay within 5 minutes. As soon as payment settles, your official Match Entry Pass will arrive here! 🎟️\n\n"
+                    f"By paying, you agree to our Terms, Privacy & Cancellation Policy\n"
+                    f"(https://boxmypitch.in/terms), (https://boxmypitch.in/privacy), (https://boxmypitch.in/refund-policy)"
                 )
                 await client.send_text_message(sender, pay_text)
             except Exception as e:

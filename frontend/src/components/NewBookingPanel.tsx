@@ -11,8 +11,22 @@ interface NewBookingPanelProps {
   prefilledRate?: number;
   isOpenMobile?: boolean;
   onCloseMobile?: () => void;
+  onSelectGround?: (ground: GroundTab) => void;
   onCreateBooking: (payload: NewBookingFormPayload) => Promise<void> | void;
 }
+
+interface PitchOption {
+  code: string;
+  label: string;
+  defaultRate: number;
+}
+
+const DEFAULT_PITCH_OPTIONS: PitchOption[] = [
+  { code: 'MCGA', label: 'MCGA - 7s Football', defaultRate: 900 },
+  { code: 'MCGB', label: 'MCGB - 5s Football', defaultRate: 700 },
+  { code: 'FULL_7S', label: '7s/9s Full Ground', defaultRate: 1400 },
+  { code: 'MCGC', label: 'MCGC - Box Cricket', defaultRate: 800 },
+];
 
 interface FeedbackState {
   type: 'success' | 'error';
@@ -82,8 +96,11 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
   prefilledRate,
   isOpenMobile = false,
   onCloseMobile,
+  onSelectGround,
   onCreateBooking,
 }) => {
+  const [pitchOptions, setPitchOptions] = useState<PitchOption[]>(DEFAULT_PITCH_OPTIONS);
+  const [groundCode, setGroundCode] = useState<string>(selectedGround || 'MCGA');
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
   const [bookingDate, setBookingDate] = useState<string>(selectedDate || getTodayDateString());
@@ -98,6 +115,35 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
   const [sheetVisible, setSheetVisible] = useState<boolean>(false);
 
   const prevMobileOpenRef = useRef<boolean>(isOpenMobile);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/v1/admin/grounds')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !Array.isArray(data) || data.length === 0) return;
+        const mapped: PitchOption[] = data
+          .filter((g: any) => g.is_active !== false && g.code)
+          .map((g: any) => ({
+            code: String(g.code).toUpperCase(),
+            label: g.name ? `${g.code} - ${g.name}` : String(g.code),
+            defaultRate: Number(g.day_rate || g.prime_rate || 800),
+          }));
+        if (mapped.length > 0) {
+          setPitchOptions(mapped);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (selectedGround) {
+      setGroundCode(selectedGround);
+    }
+  }, [selectedGround]);
 
   useEffect(() => {
     if (selectedDate) setBookingDate(selectedDate);
@@ -136,6 +182,20 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpenMobile, onCloseMobile]);
 
+  const handleGroundChange = (nextCode: string) => {
+    setGroundCode(nextCode);
+    const matched = pitchOptions.find((p) => p.code === nextCode);
+    if (matched && matched.defaultRate > 0) {
+      setPricePerHour(matched.defaultRate);
+    }
+    if (
+      onSelectGround &&
+      (nextCode === 'MCGA' || nextCode === 'MCGB' || nextCode === 'MCGC')
+    ) {
+      onSelectGround(nextCode as GroundTab);
+    }
+  };
+
   const durationHours = computeDurationHours(startTime, endTime);
   const grossAmount = Math.round(pricePerHour * Math.max(1, durationHours));
   const totalAmount = Math.max(0, grossAmount - discount);
@@ -162,7 +222,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
     const payload: NewBookingFormPayload = {
       customer_name: customerName.trim(),
       customer_phone: customerPhone.trim(),
-      ground_id: selectedGround,
+      ground_id: groundCode || selectedGround,
       date: targetDate,
       start_time: startTime,
       end_time: endTime,
@@ -199,10 +259,10 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
   };
 
   const labelBaseClass =
-    'block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5 select-none';
+    'block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1 select-none';
 
   const inputBaseClass =
-    'w-full min-h-[44px] py-2.5 px-3.5 rounded-xl bg-slate-50/90 border border-slate-200/90 text-xs font-semibold text-slate-900 placeholder-slate-400 hover:border-slate-300/90 focus:border-teal-600 focus:ring-4 focus:ring-teal-500/10 focus:bg-white focus:outline-none transition-[border-color,background-color,box-shadow] duration-150 ease-out motion-reduce:transition-none';
+    'w-full h-9 px-2.5 rounded-lg bg-slate-50/90 border border-slate-200 text-xs font-semibold text-slate-900 placeholder-slate-400 hover:border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-500/15 focus:bg-white focus:outline-none transition duration-150';
 
   return (
     <aside
@@ -217,45 +277,57 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
               sheetVisible ? 'opacity-100' : 'opacity-0'
             } xl:opacity-100 xl:static xl:z-auto xl:bg-transparent xl:backdrop-blur-none xl:p-0 xl:block`
           : 'hidden xl:block'
-      } w-full xl:w-80 shrink-0`}
+      } w-full xl:w-80 shrink-0 xl:sticky xl:top-16 xl:self-start`}
     >
       <div
         className={`${
           isOpenMobile
-            ? `w-full max-w-md xl:max-w-none rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200/90 shadow-2xl xl:shadow-sm overflow-hidden max-h-[92vh] sm:max-h-[88vh] xl:max-h-none flex flex-col transform-gpu transition-transform duration-250 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
+            ? `w-full max-w-md xl:max-w-none rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200/90 shadow-2xl xl:shadow-sm overflow-hidden max-h-[90vh] sm:max-h-[88vh] xl:h-[calc(100vh-64px)] xl:max-h-[calc(100vh-64px)] flex flex-col transform-gpu transition-transform duration-250 ease-out ${
                 sheetVisible ? 'translate-y-0 sm:scale-100' : 'translate-y-8 sm:translate-y-3 sm:scale-[0.98]'
               } xl:translate-y-0 xl:scale-100`
-            : 'w-full rounded-2xl bg-white border border-slate-200/80 shadow-sm overflow-hidden flex flex-col'
+            : 'w-full rounded-2xl bg-white border border-slate-200/80 shadow-sm overflow-hidden xl:h-[calc(100vh-64px)] xl:max-h-[calc(100vh-64px)] flex flex-col'
         }`}
       >
-        {/* Apple-style Mobile Bottom-Sheet Drag Handle Pill */}
+        {/* Mobile Bottom-Sheet Drag Handle Pill */}
         {isOpenMobile && (
           <div className="bg-white sm:hidden shrink-0 pt-1">
             <div
               aria-hidden="true"
-              className="w-12 h-1.5 rounded-full bg-slate-300 mx-auto my-2.5"
+              className="w-12 h-1.5 rounded-full bg-slate-300 mx-auto my-2"
             />
           </div>
         )}
 
-        {/* Royal Emerald/Indigo Accent Header */}
-        <div className="bg-gradient-to-r from-teal-600 via-emerald-600 to-indigo-700 px-4 py-3.5 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5 text-white min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-white/15 ring-1 ring-white/20 flex items-center justify-center shrink-0">
-              <CalendarPlus className="w-4 h-4 text-white" />
+        {/* Header with Interactive Pitch / Ground Selector */}
+        <div className="bg-gradient-to-r from-teal-600 via-emerald-600 to-indigo-700 px-3.5 py-2.5 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 text-white shrink-0">
+            <div className="w-6 h-6 rounded-lg bg-white/15 ring-1 ring-white/20 flex items-center justify-center shrink-0">
+              <CalendarPlus className="w-3.5 h-3.5 text-white" />
             </div>
-            <h3 className="text-sm font-extrabold tracking-tight truncate">+ New Booking</h3>
+            <h3 className="text-xs font-extrabold tracking-tight whitespace-nowrap">
+              New Booking
+            </h3>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[11px] font-mono tabular-nums font-bold px-2.5 py-1 rounded-lg bg-white/15 ring-1 ring-inset ring-white/20 text-white">
-              {selectedGround}
-            </span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <select
+              aria-label="Select Pitch / Ground"
+              data-testid="nb-ground-select"
+              value={groundCode}
+              onChange={(e) => handleGroundChange(e.target.value)}
+              className="max-w-[150px] truncate text-[11px] font-bold px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 ring-1 ring-inset ring-white/25 text-white focus:outline-none focus:ring-2 focus:ring-white cursor-pointer"
+            >
+              {pitchOptions.map((opt) => (
+                <option key={opt.code} value={opt.code} className="text-slate-900 bg-white">
+                  {opt.label}
+                </option>
+              ))}
+            </select>
             {isOpenMobile && onCloseMobile && (
               <button
                 type="button"
                 onClick={onCloseMobile}
                 aria-label="Close booking drawer"
-                className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl bg-white/15 text-white hover:bg-white/25 active:scale-[0.92] transition-[transform,background-color] duration-150 ease-out motion-reduce:transition-none motion-reduce:transform-none cursor-pointer xl:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg bg-white/15 text-white hover:bg-white/25 cursor-pointer xl:hidden"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -265,60 +337,79 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
 
         <form
           onSubmit={handleSubmit}
-          className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-3.5 overflow-y-auto overscroll-contain flex-1"
+          className="p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] space-y-2.5 overflow-y-auto overscroll-contain flex-1"
         >
-          {/* Customer Name */}
-          <div>
-            <label htmlFor="nb-customer" className={labelBaseClass}>
-              CUSTOMER *
-            </label>
-            <input
-              id="nb-customer"
-              data-testid="nb-customer-input"
-              type="text"
-              autoComplete="name"
-              placeholder="Full Name"
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-              className={inputBaseClass}
-            />
+          {/* Customer Name & Mobile (Compact 2-Column) */}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label htmlFor="nb-customer" className={labelBaseClass}>
+                CUSTOMER *
+              </label>
+              <input
+                id="nb-customer"
+                data-testid="nb-customer-input"
+                type="text"
+                autoComplete="name"
+                placeholder="Full Name"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                className={inputBaseClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="nb-mobile" className={labelBaseClass}>
+                MOBILE *
+              </label>
+              <input
+                id="nb-mobile"
+                data-testid="nb-mobile-input"
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                placeholder="9876543210"
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                className={`${inputBaseClass} font-mono tabular-nums font-bold`}
+              />
+            </div>
           </div>
 
-          {/* Mobile */}
-          <div>
-            <label htmlFor="nb-mobile" className={labelBaseClass}>
-              MOBILE *
-            </label>
-            <input
-              id="nb-mobile"
-              data-testid="nb-mobile-input"
-              type="tel"
-              inputMode="tel"
-              autoComplete="tel"
-              placeholder="9876543210"
-              value={customerPhone}
-              onChange={(e) => setCustomerPhone(e.target.value)}
-              className={`${inputBaseClass} font-mono tabular-nums font-bold`}
-            />
-          </div>
-
-          {/* Booking Date (Interactive Calendar Picker) */}
-          <div>
-            <label htmlFor="nb-date" className={labelBaseClass}>
-              DATE *
-            </label>
-            <input
-              id="nb-date"
-              data-testid="nb-date-input"
-              type="date"
-              value={bookingDate}
-              onChange={(e) => setBookingDate(e.target.value)}
-              className={`${inputBaseClass} font-mono tabular-nums font-bold`}
-            />
+          {/* Date & Pitch (Compact 2-Column) */}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label htmlFor="nb-date" className={labelBaseClass}>
+                DATE *
+              </label>
+              <input
+                id="nb-date"
+                data-testid="nb-date-input"
+                type="date"
+                value={bookingDate}
+                onChange={(e) => setBookingDate(e.target.value)}
+                className={`${inputBaseClass} font-mono tabular-nums font-bold px-2`}
+              />
+            </div>
+            <div>
+              <label htmlFor="nb-pitch-inline" className={labelBaseClass}>
+                PITCH *
+              </label>
+              <select
+                id="nb-pitch-inline"
+                value={groundCode}
+                onChange={(e) => handleGroundChange(e.target.value)}
+                className={`${inputBaseClass} px-2 cursor-pointer`}
+              >
+                {pitchOptions.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           {/* Start & End Time Dropdowns */}
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-2 gap-2">
             <div>
               <label htmlFor="nb-start" className={labelBaseClass}>
                 START
@@ -328,7 +419,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
                 data-testid="nb-start-select"
                 value={startTime}
                 onChange={(e) => setStartTime(e.target.value)}
-                className={`${inputBaseClass} px-3 font-mono tabular-nums font-bold cursor-pointer`}
+                className={`${inputBaseClass} px-2 font-mono tabular-nums font-bold cursor-pointer`}
               >
                 {TIME_OPTIONS.map((t) => (
                   <option key={t} value={t}>
@@ -346,7 +437,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
                 data-testid="nb-end-select"
                 value={endTime}
                 onChange={(e) => setEndTime(e.target.value)}
-                className={`${inputBaseClass} px-3 font-mono tabular-nums font-bold cursor-pointer`}
+                className={`${inputBaseClass} px-2 font-mono tabular-nums font-bold cursor-pointer`}
               >
                 {TIME_OPTIONS.map((t) => (
                   <option key={t} value={t}>
@@ -371,7 +462,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
                 min={0}
                 value={pricePerHour}
                 onChange={(e) => setPricePerHour(Math.max(0, Number(e.target.value) || 0))}
-                className={`${inputBaseClass} px-2.5 font-mono tabular-nums font-bold`}
+                className={`${inputBaseClass} px-2 font-mono tabular-nums font-bold`}
               />
             </div>
 
@@ -387,7 +478,7 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
                 min={0}
                 value={discount}
                 onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
-                className={`${inputBaseClass} px-2.5 font-mono tabular-nums font-bold text-amber-600`}
+                className={`${inputBaseClass} px-2 font-mono tabular-nums font-bold text-amber-600`}
               />
             </div>
 
@@ -403,54 +494,54 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
                 min={0}
                 value={advancePaid}
                 onChange={(e) => setAdvancePaid(Math.max(0, Number(e.target.value) || 0))}
-                className={`${inputBaseClass} px-2.5 font-mono tabular-nums font-bold text-emerald-700`}
+                className={`${inputBaseClass} px-2 font-mono tabular-nums font-bold text-emerald-700`}
               />
             </div>
           </div>
 
           {/* Calculated Totals Summary Card */}
-          <div className="bg-slate-50/95 border border-slate-200/80 rounded-2xl p-4 space-y-2.5 shadow-xs">
+          <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2.5 space-y-1.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-extrabold text-[11px] text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+              <span className="font-bold text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
                 TOTAL AMOUNT
-                <span className="text-[10px] font-mono tabular-nums font-bold px-1.5 py-0.5 rounded-md bg-white border border-slate-200/80 text-slate-600">
+                <span className="text-[10px] font-mono tabular-nums font-bold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
                   {durationHours}h
                 </span>
               </span>
               <span
                 data-testid="nb-total-amount"
-                className="font-mono tabular-nums font-bold text-sm text-slate-900"
+                className="font-mono tabular-nums font-bold text-xs text-slate-900"
               >
                 ₹{totalAmount}
               </span>
             </div>
 
-            <div className="border-t border-slate-200/80 pt-2.5 flex items-baseline justify-between">
-              <span className="font-extrabold text-[11px] text-slate-600 uppercase tracking-wider">
+            <div className="border-t border-slate-200/80 pt-1.5 flex items-baseline justify-between">
+              <span className="font-bold text-[10px] text-slate-600 uppercase tracking-wider">
                 DUE BALANCE
               </span>
               <span
                 data-testid="nb-due-balance"
-                className="font-mono tabular-nums font-bold text-lg leading-none tracking-tight text-teal-700"
+                className="font-mono tabular-nums font-extrabold text-base leading-none tracking-tight text-teal-700"
               >
                 ₹{dueBalance}
               </span>
             </div>
           </div>
 
-          {/* Notes */}
+          {/* Compact Single-Line Notes */}
           <div>
             <label htmlFor="nb-notes" className={labelBaseClass}>
               NOTES (OPTIONAL)
             </label>
-            <textarea
+            <input
               id="nb-notes"
               data-testid="nb-notes-input"
-              rows={2}
-              placeholder="Team name, equipment request, etc."
+              type="text"
+              placeholder="Team name, equipment request..."
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className={`${inputBaseClass} font-medium leading-relaxed resize-none`}
+              className={`${inputBaseClass} font-medium`}
             />
           </div>
 
@@ -459,16 +550,16 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
               data-testid="nb-feedback"
               role="status"
               aria-live="polite"
-              className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-[11px] font-bold transition-all duration-200 ease-out motion-reduce:transition-none ${
+              className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-[11px] font-bold ${
                 feedback.type === 'success'
-                  ? 'bg-emerald-50 border-emerald-200/80 text-emerald-700'
-                  : 'bg-rose-50 border-rose-200/80 text-rose-700'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-rose-50 border-rose-200 text-rose-700'
               }`}
             >
               {feedback.type === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
               ) : (
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
               )}
               <span className="leading-snug">{feedback.message}</span>
             </div>
@@ -478,15 +569,15 @@ export const NewBookingPanel: React.FC<NewBookingPanelProps> = ({
             type="submit"
             disabled={submitting}
             data-testid="nb-submit-btn"
-            className="w-full min-h-[48px] py-3 px-4 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 hover:brightness-[1.03] active:scale-[0.98] transition-[transform,filter,box-shadow] duration-150 ease-out motion-reduce:transition-none motion-reduce:transform-none shadow-sm hover:shadow-md text-white font-extrabold text-xs uppercase tracking-wider disabled:opacity-50 disabled:pointer-events-none cursor-pointer flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-teal-500/25"
+            className="w-full h-10 px-4 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 active:scale-[0.98] transition shadow-sm hover:shadow-md text-white font-extrabold text-xs uppercase tracking-wider disabled:opacity-50 disabled:pointer-events-none cursor-pointer flex items-center justify-center gap-2"
           >
             {submitting ? (
               <>
-                <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none" />
+                <Loader2 className="w-4 h-4 animate-spin" />
                 <span>Creating Booking...</span>
               </>
             ) : (
-              <span>📅 Create Booking</span>
+              <span>Create Booking</span>
             )}
           </button>
         </form>

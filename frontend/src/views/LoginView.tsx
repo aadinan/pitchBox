@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldCheck, Trophy, Phone, Lock, ArrowRight, AlertCircle, Loader2 } from 'lucide-react';
+import { Trophy, Phone, Lock, ArrowRight, AlertCircle, Loader2 } from 'lucide-react';
 import { AuthUser } from '../types/turfbox';
 
 interface LoginViewProps {
@@ -11,9 +11,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const showSuperAdminQuickDemo =
-    Boolean(import.meta.env.DEV) || import.meta.env.MODE === 'test';
 
   const handleLogin = async (mobileVal: string, passwordVal: string) => {
     setIsLoading(true);
@@ -53,12 +50,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       return;
     }
     handleLogin(mobile, password);
-  };
-
-  const handleQuickLogin = (roleMobile: string, rolePass: string) => {
-    setMobile(roleMobile);
-    setPassword(rolePass);
-    handleLogin(roleMobile, rolePass);
   };
 
   return (
@@ -147,123 +138,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
           </button>
         </form>
 
-        {/* 1-Click Quick Demo Login Section */}
-        <div className="mt-8 pt-6 border-t border-slate-100">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wider">
-              1-Click Demo Profiles
-            </span>
-            <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-              <ShieldCheck className="w-3 h-3" />
-              Argon2 Protected
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2">
-            {showSuperAdminQuickDemo && (
-              <button
-                type="button"
-                data-testid="quick-login-super-admin"
-                onClick={() => handleQuickLogin('9000000000', 'superadmin123')}
-                className="flex items-center justify-between p-2.5 rounded-xl border border-indigo-200/90 hover:border-indigo-400 hover:bg-indigo-50/60 transition group text-left"
-              >
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-indigo-100/80 text-indigo-800 flex items-center justify-center font-bold text-xs group-hover:bg-indigo-600 group-hover:text-white transition">
-                    🛡️
-                  </div>
-                  <div>
-                    <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                      Super Admin
-                      <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-indigo-50 text-indigo-700 font-bold border border-indigo-200">
-                        SUPER_ADMIN
-                      </span>
-                    </div>
-                    <div className="text-[10px] font-medium text-slate-400">
-                      BoxMyPitch HQ Multi-Tenant Control Plane (9000000000)
-                    </div>
-                  </div>
-                </div>
-                <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-700 transition" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('9999999999', 'owner123')}
-              className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200/90 hover:border-teal-300 hover:bg-teal-50/50 transition group text-left"
-            >
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-teal-100/70 text-teal-800 flex items-center justify-center font-bold text-xs group-hover:bg-teal-600 group-hover:text-white transition">
-                  👑
-                </div>
-                <div>
-                  <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                    Arjun Nair
-                    <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-600 font-bold border border-slate-200">
-                      OWNER
-                    </span>
-                  </div>
-                  <div className="text-[10px] font-medium text-slate-400">
-                    Full Financials, Partners & Audit (9999999999)
-                  </div>
-                </div>
-              </div>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-teal-700 transition" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('8888888888', 'manager123')}
-              className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200/90 hover:border-emerald-300 hover:bg-emerald-50/50 transition group text-left"
-            >
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-emerald-100/70 text-emerald-800 flex items-center justify-center font-bold text-xs group-hover:bg-emerald-600 group-hover:text-white transition">
-                  👔
-                </div>
-                <div>
-                  <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                    Salim Mohammed
-                    <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-600 font-bold border border-slate-200">
-                      MANAGER
-                    </span>
-                  </div>
-                  <div className="text-[10px] font-medium text-slate-400">
-                    Schedules, Approvals & Expenses (8888888888)
-                  </div>
-                </div>
-              </div>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-emerald-700 transition" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('7777777777', 'caretaker123')}
-              className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200/90 hover:border-cyan-300 hover:bg-cyan-50/50 transition group text-left"
-            >
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-cyan-100/70 text-cyan-800 flex items-center justify-center font-bold text-xs group-hover:bg-cyan-600 group-hover:text-white transition">
-                  ⚽
-                </div>
-                <div>
-                  <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                    Ramesh Kumar
-                    <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-600 font-bold border border-slate-200">
-                      CARETAKER
-                    </span>
-                  </div>
-                  <div className="text-[10px] font-medium text-slate-400">
-                    POS Check-in, Soundbox & Handover (7777777777)
-                  </div>
-                </div>
-              </div>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-700 transition" />
-            </button>
-          </div>
-        </div>
-
-        <div className="mt-6 text-center">
-          <p className="text-[11px] text-slate-400">
-            Powered by Antigravity 2.0 & Meta WhatsApp Cloud API
+        <div className="mt-7 pt-5 border-t border-slate-100 text-center">
+          <p className="text-[11px] font-medium text-slate-400">
+            © 2026 BoxMyPitch • Secure Venue Operations
           </p>
         </div>
       </div>

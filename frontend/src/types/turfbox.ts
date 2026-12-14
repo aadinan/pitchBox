@@ -110,7 +110,7 @@ export interface FinancialSnapshot {
 export interface NewBookingFormPayload {
   customer_name: string;
   customer_phone: string;
-  ground_id: GroundTab;
+  ground_id: GroundTab | string;
   date: string;
   start_time: string;
   end_time: string;

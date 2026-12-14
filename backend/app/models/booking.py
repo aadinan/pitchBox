@@ -52,6 +52,11 @@ class Booking(Base):
     )
     advance_paid: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("100.00"))
     balance_due: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("900.00"))
+    cash_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
+    upi_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
+    reschedule_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     payment_mode: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     checkin_status: Mapped[str] = mapped_column(

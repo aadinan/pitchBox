@@ -167,16 +167,19 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
   return (
     <div
       data-testid="shift-handover-panel"
-      className="bg-[#090D16] border-2 border-[#1E293B] rounded-2xl p-4 sm:p-5 text-white space-y-4 max-w-full"
+      className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm text-slate-900 space-y-4 max-w-full font-sans"
     >
       {/* 1. Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
-        <h3 className="text-base sm:text-lg font-black tracking-tight text-white">
-          🔒 Shift Close &amp; Cash Handover
-        </h3>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+        <div className="flex items-center gap-2">
+          <Lock className="w-4 h-4 text-emerald-600" />
+          <h3 className="text-base font-bold tracking-tight text-slate-900">
+            Shift Close &amp; Cash Handover
+          </h3>
+        </div>
         <span
           data-testid="shift-handover-timestamp"
-          className="text-xs font-mono text-gray-400"
+          className="text-xs text-slate-500 tabular-nums"
         >
           {currentTimestamp}
         </span>
@@ -187,7 +190,7 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
         <div>
           <label
             htmlFor="handover-caretaker-name"
-            className="block text-xs font-black uppercase text-gray-300 mb-1"
+            className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1"
           >
             Caretaker Name
           </label>
@@ -198,7 +201,7 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
             required
             value={caretakerName}
             onChange={(e) => handleCaretakerChange(e.target.value)}
-            className="w-full rounded-xl bg-[#0F1927] border-2 border-gray-700 px-3 py-2.5 text-sm font-bold text-white focus:border-[#10B981] focus:outline-none"
+            className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:bg-white focus:border-teal-600 focus:ring-2 focus:ring-teal-500/15 focus:outline-none"
           />
         </div>
 
@@ -206,7 +209,7 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
           <div>
             <label
               htmlFor="handover-shift-start"
-              className="block text-xs font-black uppercase text-gray-300 mb-1"
+              className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1"
             >
               Shift Start
             </label>
@@ -216,14 +219,14 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
               type="time"
               value={shiftStart}
               onChange={(e) => setShiftStart(e.target.value)}
-              className="w-full rounded-xl bg-[#0F1927] border-2 border-gray-700 px-3 py-2 text-sm font-mono font-bold text-white focus:border-[#06B6D4] focus:outline-none"
+              className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2 text-sm font-semibold text-slate-900 tabular-nums focus:bg-white focus:border-teal-600 focus:outline-none"
             />
           </div>
 
           <div>
             <label
               htmlFor="handover-shift-end"
-              className="block text-xs font-black uppercase text-gray-300 mb-1"
+              className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1"
             >
               Shift End
             </label>
@@ -233,7 +236,7 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
               type="time"
               value={shiftEnd}
               onChange={(e) => setShiftEnd(e.target.value)}
-              className="w-full rounded-xl bg-[#0F1927] border-2 border-gray-700 px-3 py-2 text-sm font-mono font-bold text-white focus:border-[#06B6D4] focus:outline-none"
+              className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2 text-sm font-semibold text-slate-900 tabular-nums focus:bg-white focus:border-teal-600 focus:outline-none"
             />
           </div>
         </div>
@@ -242,9 +245,9 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
           <div>
             <label
               htmlFor="handover-expected-cash"
-              className="block text-xs font-black uppercase text-gray-300 mb-1"
+              className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1"
             >
-              💵 Expected Cash in Drawer
+              Expected Cash in Drawer (₹)
             </label>
             <input
               id="handover-expected-cash"
@@ -252,16 +255,16 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
               type="number"
               readOnly
               value={expectedCash}
-              className="w-full rounded-xl bg-[#0F1927]/70 border-2 border-gray-800 px-3 py-3 text-lg font-mono font-black text-gray-300 cursor-not-allowed"
+              className="w-full rounded-xl bg-slate-100 border border-slate-200 px-3.5 py-2.5 text-lg font-bold text-slate-600 tabular-nums cursor-not-allowed"
             />
           </div>
 
           <div>
             <label
               htmlFor="handover-actual-cash"
-              className="block text-xs font-black uppercase text-[#10B981] mb-1"
+              className="block text-[11px] font-bold uppercase tracking-wider text-emerald-700 mb-1"
             >
-              💵 Actual Cash Counted
+              Actual Cash Counted (₹)
             </label>
             <input
               id="handover-actual-cash"
@@ -270,7 +273,7 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
               min={0}
               value={actualCashCounted}
               onChange={(e) => setActualCashCounted(Number(e.target.value))}
-              className="w-full rounded-xl bg-[#0F1927] border-2 border-[#10B981] px-3 py-2.5 text-xl font-mono font-black text-white focus:outline-none"
+              className="w-full rounded-xl bg-white border-2 border-emerald-500 px-3.5 py-2 text-lg font-extrabold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
             />
           </div>
         </div>
@@ -278,28 +281,28 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
         {/* 3. Live Variance Display */}
         <div
           data-testid="handover-variance-badge"
-          className={`p-3.5 rounded-xl border-2 flex items-center justify-between transition-all ${
+          className={`p-3.5 rounded-xl border flex items-center justify-between transition-all ${
             variance === 0
-              ? 'bg-[#0F1927] border-[#10B981] text-[#10B981]'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
               : variance < 0
-              ? 'bg-[#0F1927] border-[#F59E0B] text-[#F59E0B] animate-pulse'
-              : 'bg-[#0F1927] border-[#06B6D4] text-[#06B6D4]'
+              ? 'bg-amber-50 border-amber-300 text-amber-800'
+              : 'bg-teal-50 border-teal-200 text-teal-800'
           }`}
         >
-          <span className="text-xs font-black uppercase tracking-wider">
+          <span className="text-xs font-bold uppercase tracking-wider">
             Drawer Variance Status
           </span>
-          <span className="text-sm sm:text-base font-mono font-black">
-            {variance === 0 && '✅ BALANCED'}
-            {variance < 0 && `⚠️ SHORTFALL ₹${Math.abs(variance)}`}
-            {variance > 0 && `📈 SURPLUS ₹${variance}`}
+          <span className="text-sm sm:text-base font-extrabold tabular-nums">
+            {variance === 0 && 'BALANCED'}
+            {variance < 0 && `SHORTFALL ₹${Math.abs(variance)}`}
+            {variance > 0 && `SURPLUS ₹${variance}`}
           </span>
         </div>
 
         <div>
           <label
             htmlFor="handover-notes"
-            className="block text-xs font-black uppercase text-gray-400 mb-1"
+            className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
           >
             Shift Notes (Optional)
           </label>
@@ -310,7 +313,7 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
             placeholder="Petty cash or denomination notes..."
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            className="w-full rounded-xl bg-[#0F1927] border-2 border-gray-800 px-3 py-2 text-xs font-bold text-white"
+            className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-900 focus:bg-white focus:border-teal-600 focus:outline-none"
           />
         </div>
 
@@ -319,10 +322,10 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
           type="submit"
           disabled={isSubmitting}
           data-testid="handover-submit-btn"
-          className="w-full py-3.5 rounded-xl bg-[#10B981] hover:bg-[#10B981]/90 text-[#090D16] font-black text-sm uppercase tracking-wider flex items-center justify-center gap-2 transition"
+          className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition cursor-pointer"
         >
           <Lock className="w-4 h-4" />
-          <span>🔒 Confirm Handover &amp; Lock Shift</span>
+          <span>Confirm Handover &amp; Lock Shift</span>
         </button>
       </form>
 
@@ -330,62 +333,62 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
       {receipt && (
         <div
           data-testid="handover-receipt-card"
-          className="mt-4 p-4 rounded-xl bg-[#0F1927] border-2 border-[#10B981] space-y-3"
+          className="mt-4 p-4 rounded-xl bg-slate-50 border border-emerald-200 space-y-3"
         >
-          <div className="flex items-center justify-between border-b border-gray-800 pb-2">
+          <div className="flex items-center justify-between border-b border-slate-200 pb-2">
             <div>
-              <p className="text-[11px] font-black uppercase text-gray-400">
+              <p className="text-[11px] font-bold uppercase text-slate-500">
                 Handover Receipt
               </p>
               <p
                 data-testid="receipt-handover-id"
-                className="text-sm font-mono font-black text-[#06B6D4]"
+                className="text-sm font-bold text-teal-700 tabular-nums"
               >
                 {receipt.handover_id}
               </p>
             </div>
             <span
               data-testid="receipt-status-badge"
-              className={`px-2.5 py-1 rounded-lg text-xs font-black uppercase ${
+              className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase ${
                 receipt.variance_status === 'BALANCED'
-                  ? 'bg-[#10B981]/20 text-[#10B981] border border-[#10B981]'
+                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                   : receipt.variance_status === 'SHORTFALL'
-                  ? 'bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]'
-                  : 'bg-[#06B6D4]/20 text-[#06B6D4] border border-[#06B6D4]'
+                  ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                  : 'bg-teal-100 text-teal-800 border border-teal-200'
               }`}
             >
               {receipt.variance_status}
             </span>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 text-center bg-[#090D16] p-2.5 rounded-xl border border-gray-800">
+          <div className="grid grid-cols-3 gap-2 text-center bg-white p-3 rounded-xl border border-slate-200">
             <div>
-              <p className="text-[10px] font-bold uppercase text-gray-400">
+              <p className="text-[10px] font-bold uppercase text-slate-500">
                 Expected
               </p>
-              <p className="text-sm font-mono font-black text-white">
+              <p className="text-sm font-extrabold text-slate-900 tabular-nums">
                 ₹{receipt.expected_cash}
               </p>
             </div>
             <div>
-              <p className="text-[10px] font-bold uppercase text-gray-400">
+              <p className="text-[10px] font-bold uppercase text-slate-500">
                 Actual
               </p>
-              <p className="text-sm font-mono font-black text-white">
+              <p className="text-sm font-extrabold text-slate-900 tabular-nums">
                 ₹{receipt.actual_cash_counted}
               </p>
             </div>
             <div>
-              <p className="text-[10px] font-bold uppercase text-gray-400">
+              <p className="text-[10px] font-bold uppercase text-slate-500">
                 Variance
               </p>
               <p
-                className={`text-sm font-mono font-black ${
+                className={`text-sm font-extrabold tabular-nums ${
                   receipt.variance < 0
-                    ? 'text-[#F59E0B]'
+                    ? 'text-amber-600'
                     : receipt.variance === 0
-                    ? 'text-[#10B981]'
-                    : 'text-[#06B6D4]'
+                    ? 'text-emerald-600'
+                    : 'text-teal-700'
                 }`}
               >
                 {receipt.variance >= 0
@@ -396,18 +399,18 @@ export const ShiftHandoverPanel: React.FC<ShiftHandoverPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <span className="text-[11px] font-mono text-gray-400">
+            <span className="text-[11px] text-slate-500 tabular-nums">
               {new Date(receipt.closed_at).toLocaleString('en-IN')}
             </span>
             <button
               type="button"
               data-testid="copy-receipt-btn"
               onClick={handleCopyWhatsApp}
-              className="px-3 py-1.5 rounded-lg bg-[#090D16] border border-[#06B6D4] text-[#06B6D4] text-xs font-black uppercase flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-teal-300 text-teal-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
             >
               {copied ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
                   <span>Copied for WhatsApp</span>
                 </>
               ) : (

@@ -10,11 +10,35 @@ export interface GroundFacilityConfig {
   openTime: string;
   closeTime: string;
   crossMidnight: boolean;
+  is24Hours?: boolean;
   daytimeRate: number;
   floodlightRate: number;
   weekendSurgePct: number;
   facilities: string[];
   isActive: boolean;
+}
+
+const TIME_SLOTS_12H: { value: string; label: string }[] = [
+  ...Array.from({ length: 48 }, (_, idx) => {
+    const h24 = Math.floor(idx / 2);
+    const mins = (idx % 2) * 30;
+    const value = `${String(h24).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+    const period = h24 >= 12 ? 'PM' : 'AM';
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    const label = `${String(h12).padStart(2, '0')}:${String(mins).padStart(2, '0')} ${period}`;
+    return { value, label };
+  }),
+  { value: '23:59', label: '11:59 PM' },
+];
+
+function format24To12Hour(hhmm: string): string {
+  const match = (hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return hhmm || '06:00 AM';
+  const h24 = Number(match[1]);
+  const mins = match[2];
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, '0')}:${mins} ${period}`;
 }
 
 const INITIAL_GROUNDS: GroundFacilityConfig[] = [
@@ -95,21 +119,27 @@ export const TurfBoxGroundSettingsView: React.FC = () => {
       })
       .then((data: any[]) => {
         if (isMounted && Array.isArray(data) && data.length > 0) {
-          const mapped: GroundFacilityConfig[] = data.map((d) => ({
-            id: d.id,
-            code: d.code,
-            name: d.name,
-            sportType: (d.sport_type === 'Cricket' ? 'Cricket' : d.sport_type === 'Multi-Sport' ? 'Multi-Sport' : 'Football'),
-            slotDurationMinutes: (d.slot_duration_minutes === 30 ? 30 : 60),
-            openTime: d.open_time || '06:00',
-            closeTime: d.close_time || '02:00',
-            crossMidnight: true,
-            daytimeRate: d.day_rate || 600,
-            floodlightRate: d.prime_rate || 1000,
-            weekendSurgePct: d.weekend_surge_pct || 10,
-            facilities: d.facilities || [],
-            isActive: d.is_active !== false,
-          }));
+          const mapped: GroundFacilityConfig[] = data.map((d) => {
+            const is24 = Boolean(d.is_24_hours) || (d.open_time === '00:00' && d.close_time === '23:59');
+            const openVal = is24 ? '00:00' : (d.open_time || '06:00');
+            const closeVal = is24 ? '23:59' : (d.close_time || '02:00');
+            return {
+              id: d.id,
+              code: d.code,
+              name: d.name,
+              sportType: (d.sport_type === 'Cricket' ? 'Cricket' : d.sport_type === 'Multi-Sport' ? 'Multi-Sport' : 'Football'),
+              slotDurationMinutes: (d.slot_duration_minutes === 30 ? 30 : 60),
+              openTime: openVal,
+              closeTime: closeVal,
+              crossMidnight: !is24 && closeVal < openVal,
+              is24Hours: is24,
+              daytimeRate: d.day_rate || 600,
+              floodlightRate: d.prime_rate || 1000,
+              weekendSurgePct: d.weekend_surge_pct || 10,
+              facilities: d.facilities || [],
+              isActive: d.is_active !== false,
+            };
+          });
           setGrounds(mapped);
         }
       })
@@ -134,6 +164,7 @@ export const TurfBoxGroundSettingsView: React.FC = () => {
       openTime: '06:00',
       closeTime: '02:00',
       crossMidnight: true,
+      is24Hours: false,
       daytimeRate: 800,
       floodlightRate: 1100,
       weekendSurgePct: 0,
@@ -190,8 +221,9 @@ export const TurfBoxGroundSettingsView: React.FC = () => {
       name: editingGround.name,
       sport_type: editingGround.sportType,
       format_label: editingGround.name,
-      open_time: editingGround.openTime,
-      close_time: editingGround.closeTime,
+      open_time: editingGround.is24Hours ? '00:00' : editingGround.openTime,
+      close_time: editingGround.is24Hours ? '23:59' : editingGround.closeTime,
+      is_24_hours: Boolean(editingGround.is24Hours),
       slot_duration_minutes: editingGround.slotDurationMinutes,
       day_rate: editingGround.daytimeRate,
       prime_rate: editingGround.floodlightRate,
@@ -226,16 +258,11 @@ export const TurfBoxGroundSettingsView: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white border border-slate-200 shadow-sm rounded-2xl p-5">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-teal-50 text-teal-700 border border-teal-200">
-              ground_settings.php &bull; ground_facilities.php
-            </span>
-          </div>
-          <h1 className="text-xl font-bold text-slate-900 mt-1">
+          <h1 className="text-xl font-bold text-slate-900">
             Ground &amp; Pitch Facility Configuration
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Manage arena dimensions, operating hours (06:00 AM &ndash; 02:00 AM cross-midnight), base tariffs, and pitch amenities.
+            Manage arena dimensions, operating hours (12-hour AM/PM or 24-hour open), base tariffs, and pitch amenities.
           </p>
         </div>
         <button
@@ -313,13 +340,24 @@ export const TurfBoxGroundSettingsView: React.FC = () => {
                 </div>
                 <div className="col-span-2 pt-1.5 border-t border-slate-200/70 flex items-center justify-between text-[11px] text-slate-600">
                   <span>
-                    Hours: <strong>{ground.openTime}</strong> to <strong>{ground.closeTime}</strong>
+                    {ground.is24Hours ? (
+                      <strong>Open 24 Hours (12:00 AM – 11:59 PM)</strong>
+                    ) : (
+                      <>
+                        Hours: <strong>{format24To12Hour(ground.openTime)}</strong> to{' '}
+                        <strong>{format24To12Hour(ground.closeTime)}</strong>
+                      </>
+                    )}
                   </span>
-                  {ground.crossMidnight && (
+                  {ground.is24Hours ? (
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold text-[10px]">
+                      24 Hours Open
+                    </span>
+                  ) : ground.crossMidnight ? (
                     <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold text-[10px]">
                       Cross-Midnight (+1d)
                     </span>
-                  )}
+                  ) : null}
                 </div>
               </div>
 
@@ -386,7 +424,9 @@ export const TurfBoxGroundSettingsView: React.FC = () => {
                   <td className="px-4 py-3 text-slate-600">{g.sportType}</td>
                   <td className="px-4 py-3 text-slate-600">{g.slotDurationMinutes} mins</td>
                   <td className="px-4 py-3 text-slate-600">
-                    {g.openTime} &ndash; {g.closeTime} {g.crossMidnight ? '(+1d)' : ''}
+                    {g.is24Hours
+                      ? '24 Hours Open (12:00 AM – 11:59 PM)'
+                      : `${format24To12Hour(g.openTime)} – ${format24To12Hour(g.closeTime)}${g.crossMidnight ? ' (+1d)' : ''}`}
                   </td>
                   <td className="px-4 py-3 font-semibold text-slate-800">₹{g.daytimeRate}</td>
                   <td className="px-4 py-3 font-bold text-teal-700">₹{g.floodlightRate}</td>
@@ -531,44 +571,83 @@ export const TurfBoxGroundSettingsView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
-                    Opening Time
-                  </label>
-                  <input
-                    type="time"
-                    value={editingGround.openTime}
-                    onChange={(e) =>
-                      setEditingGround({ ...editingGround, openTime: e.target.value })
-                    }
-                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
-                  />
+              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                      Opening Time (AM / PM)
+                    </label>
+                    <select
+                      disabled={Boolean(editingGround.is24Hours)}
+                      value={editingGround.openTime}
+                      onChange={(e) =>
+                        setEditingGround({ ...editingGround, openTime: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs font-semibold disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    >
+                      {TIME_SLOTS_12H.map((t) => (
+                        <option key={`open-${t.value}`} value={t.value}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                      Closing Time (AM / PM)
+                    </label>
+                    <select
+                      disabled={Boolean(editingGround.is24Hours)}
+                      value={editingGround.closeTime}
+                      onChange={(e) =>
+                        setEditingGround({ ...editingGround, closeTime: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs font-semibold disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    >
+                      {TIME_SLOTS_12H.map((t) => (
+                        <option key={`close-${t.value}`} value={t.value}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
-                    Closing Time
-                  </label>
-                  <input
-                    type="time"
-                    value={editingGround.closeTime}
-                    onChange={(e) =>
-                      setEditingGround({ ...editingGround, closeTime: e.target.value })
-                    }
-                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
-                  />
-                </div>
-                <div className="flex items-center pt-5">
+
+                <div className="flex flex-wrap items-center gap-5 pt-1">
                   <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={editingGround.crossMidnight}
+                      disabled={Boolean(editingGround.is24Hours)}
+                      checked={editingGround.crossMidnight && !editingGround.is24Hours}
                       onChange={(e) =>
-                        setEditingGround({ ...editingGround, crossMidnight: e.target.checked })
+                        setEditingGround({
+                          ...editingGround,
+                          crossMidnight: e.target.checked,
+                          is24Hours: false,
+                        })
                       }
                       className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
                     />
-                    <span>Cross-Midnight (02:00 AM)</span>
+                    <span>Cross-Midnight (e.g. 02:00 AM)</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-emerald-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingGround.is24Hours)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setEditingGround({
+                          ...editingGround,
+                          is24Hours: checked,
+                          crossMidnight: checked ? false : editingGround.crossMidnight,
+                          openTime: checked ? '00:00' : '06:00',
+                          closeTime: checked ? '23:59' : '23:00',
+                        });
+                      }}
+                      className="rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>24 Hours Open (12:00 AM – 11:59 PM)</span>
                   </label>
                 </div>
               </div>

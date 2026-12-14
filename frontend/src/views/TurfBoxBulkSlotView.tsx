@@ -16,6 +16,7 @@ import {
   GraduationCap,
   Play,
   Pause,
+  Loader2,
 } from 'lucide-react';
 import { GroundTab, DEFAULT_TURF_ID } from '../types/turfbox';
 
@@ -131,6 +132,8 @@ export const TurfBoxBulkSlotView: React.FC = () => {
   const [rules, setRules] = useState<BulkSlotRuleRecord[]>(INITIAL_RULES);
   const [filterType, setFilterType] = useState<'ALL' | RuleType>('ALL');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isPublishing, setIsPublishing] = useState<boolean>(false);
+  const [highlightedRuleId, setHighlightedRuleId] = useState<string | null>(null);
 
   // Form state (`bulk_slot_rule_add.php` parity)
   const [title, setTitle] = useState('');
@@ -210,13 +213,14 @@ export const TurfBoxBulkSlotView: React.FC = () => {
     return Math.max(1, selectedGrounds.length * selectedDays.length * hoursPerDay * 4);
   }, [selectedGrounds, selectedDays, startTime, endTime]);
 
-  const handleCreateRule = (e: React.FormEvent) => {
+  const handleCreateRule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (selectedGrounds.length === 0 || selectedDays.length === 0) {
       triggerToast('Select at least one Ground and one Day of Week.');
       return;
     }
 
+    setIsPublishing(true);
     const newRule: BulkSlotRuleRecord = {
       rule_id: `BSR-${Math.floor(105 + Math.random() * 890)}`,
       title:
@@ -238,11 +242,11 @@ export const TurfBoxBulkSlotView: React.FC = () => {
       created_by: 'Owner (Admin)',
     };
 
-    if (ruleType === 'SLOT_BLOCK') {
-      try {
+    try {
+      if (ruleType === 'SLOT_BLOCK') {
         const startDt = new Date(`${startDate}T${startTime.length === 5 ? startTime : '06:00'}:00Z`).toISOString();
         const endDt = new Date(`${endDate}T${endTime.length === 5 ? endTime : '23:00'}:00Z`).toISOString();
-        fetch('/api/v1/admin/bulk-block', {
+        await fetch('/api/v1/admin/bulk-block', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -254,15 +258,21 @@ export const TurfBoxBulkSlotView: React.FC = () => {
             selected_days: selectedDays,
           }),
         }).catch(() => null);
-      } catch {
-        // Non-blocking
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 250));
       }
+    } finally {
+      setIsPublishing(false);
     }
 
     setRules((prev) => [newRule, ...prev]);
     setTitle('');
+    setHighlightedRuleId(newRule.rule_id);
+    setTimeout(() => {
+      setHighlightedRuleId((prev) => (prev === newRule.rule_id ? null : prev));
+    }, 3000);
     triggerToast(
-      `Applied "${newRule.title}" across ${newRule.grounds.join(', ')} (${newRule.affected_slots_count} slots updated).`
+      `Bulk rule published — ${newRule.affected_slots_count} slots updated (${newRule.title}).`
     );
   };
 
@@ -322,15 +332,10 @@ export const TurfBoxBulkSlotView: React.FC = () => {
       {/* Header Banner */}
       <div className="bg-white border border-slate-200 shadow-sm rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-teal-50 text-teal-700 border border-teal-200">
-              bulk_slot_rules.php &amp; bulk_slot_rule_add.php
-            </span>
-            <span className="text-xs text-slate-500 font-medium">
-              Multi-Ground Dynamic Tariff &amp; Maintenance Engine
-            </span>
-          </div>
-          <h1 className="text-2xl font-black text-slate-900 mt-1 flex items-center gap-2.5">
+          <span className="text-xs text-teal-700 font-semibold uppercase tracking-wider">
+            Multi-Ground Dynamic Tariff &amp; Maintenance Engine
+          </span>
+          <h1 className="text-2xl font-black text-slate-900 mt-0.5 flex items-center gap-2.5">
             <Layers className="w-6 h-6 text-teal-600" />
             Bulk Slot Actions &amp; Dynamic Pricing Rules
           </h1>
@@ -376,15 +381,19 @@ export const TurfBoxBulkSlotView: React.FC = () => {
       </div>
 
       {toastMessage && (
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl flex items-center justify-between shadow-sm">
-          <div className="flex items-center gap-2 text-sm font-bold">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            {toastMessage}
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 max-w-md bg-emerald-600 text-white px-4 py-3.5 rounded-xl flex items-center justify-between gap-3 shadow-lg border border-emerald-500 animate-in fade-in slide-in-from-bottom-2 duration-200"
+        >
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm font-bold">
+            <CheckCircle2 className="w-4 h-4 text-emerald-100 shrink-0" />
+            <span>{toastMessage}</span>
           </div>
           <button
             type="button"
             onClick={() => setToastMessage(null)}
-            className="text-xs font-bold text-emerald-700 hover:underline"
+            className="text-xs font-bold text-emerald-100 hover:text-white underline shrink-0 cursor-pointer"
           >
             Dismiss
           </button>
@@ -680,16 +689,26 @@ export const TurfBoxBulkSlotView: React.FC = () => {
 
           <button
             type="submit"
-            className="w-full py-3 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm shadow-sm transition flex items-center justify-center gap-2"
+            disabled={isPublishing}
+            className="w-full py-3 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 disabled:pointer-events-none text-white font-bold text-sm shadow-sm transition flex items-center justify-center gap-2 cursor-pointer"
           >
-            <CheckCircle2 className="w-4 h-4" />
-            Publish Bulk Slot Rule ({estimatedAffectedSlots} Slots)
+            {isPublishing ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Publishing...</span>
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Publish Bulk Slot Rule ({estimatedAffectedSlots} Slots)</span>
+              </>
+            )}
           </button>
         </form>
 
-        {/* Right Column: Active Rules Table (`bulk_slot_rules.php`) */}
-        <div className="xl:col-span-7 bg-white border border-slate-200 shadow-sm rounded-2xl overflow-hidden flex flex-col">
-          <div className="p-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        {/* Right Column: Active Rules Table */}
+        <div className="xl:col-span-7 min-w-0 bg-white border border-slate-200 shadow-sm rounded-2xl overflow-hidden flex flex-col">
+          <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
               <h2 className="text-base font-black text-slate-900">
                 Active Bulk Pricing &amp; Block Rules ({filteredRules.length})
@@ -698,12 +717,12 @@ export const TurfBoxBulkSlotView: React.FC = () => {
                 Synchronized live with 30-day calendar matrix and Pillow PNG schedule generator
               </p>
             </div>
-            <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+            <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
               <Filter className="w-3.5 h-3.5 text-slate-500 ml-2" />
               <button
                 type="button"
                 onClick={() => setFilterType('ALL')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
                   filterType === 'ALL'
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
@@ -714,7 +733,7 @@ export const TurfBoxBulkSlotView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setFilterType('PRICE_OVERRIDE')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
                   filterType === 'PRICE_OVERRIDE'
                     ? 'bg-white text-teal-700 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
@@ -725,7 +744,7 @@ export const TurfBoxBulkSlotView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setFilterType('SLOT_BLOCK')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
                   filterType === 'SLOT_BLOCK'
                     ? 'bg-white text-amber-700 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
@@ -737,33 +756,38 @@ export const TurfBoxBulkSlotView: React.FC = () => {
           </div>
 
           <div className="overflow-x-auto flex-1">
-            <table className="w-full bg-white divide-y divide-slate-200">
+            <table className="w-full bg-white divide-y divide-slate-200 table-auto">
               <thead className="bg-slate-50 text-slate-600 font-bold text-[10px] uppercase tracking-wider">
                 <tr>
-                  <th className="px-4 py-3.5 text-left">Rule &amp; Grounds</th>
-                  <th className="px-4 py-3.5 text-left">Date &amp; Days</th>
-                  <th className="px-4 py-3.5 text-left">Time Window</th>
-                  <th className="px-4 py-3.5 text-left">Tariff / Block</th>
-                  <th className="px-4 py-3.5 text-left">Status</th>
-                  <th className="px-4 py-3.5 text-right">Actions</th>
+                  <th className="px-3 py-3 text-left">Rule &amp; Grounds</th>
+                  <th className="px-3 py-3 text-left">Schedule</th>
+                  <th className="px-3 py-3 text-left whitespace-nowrap">Tariff / Block</th>
+                  <th className="px-3 py-3 text-left whitespace-nowrap">Status</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 text-sm">
-                {filteredRules.map((rule) => (
+              <tbody className="divide-y divide-slate-200 text-xs">
+                {filteredRules.map((rule) => {
+                  const isNewlyAdded = highlightedRuleId === rule.rule_id;
+                  return (
                   <tr
                     key={rule.rule_id}
-                    className="hover:bg-slate-50/80 transition"
+                    className={`transition-colors duration-500 ${
+                      isNewlyAdded
+                        ? 'bg-emerald-50 ring-1 ring-inset ring-emerald-300 animate-pulse'
+                        : 'hover:bg-slate-50/80'
+                    }`}
                   >
-                    <td className="px-4 py-4">
-                      <div className="font-bold text-slate-900">{rule.title}</div>
-                      <div className="flex items-center gap-1.5 mt-1">
-                        <span className="font-mono text-[11px] text-slate-400">
+                    <td className="px-3 py-3">
+                      <div className="font-bold text-slate-900 leading-snug">{rule.title}</div>
+                      <div className="flex flex-wrap items-center gap-1 mt-1">
+                        <span className="font-mono text-[10px] text-slate-400">
                           {rule.rule_id}
                         </span>
                         {rule.grounds.map((g) => (
                           <span
                             key={g}
-                            className="px-2 py-0.5 rounded text-[10px] font-black bg-slate-100 text-slate-700 border border-slate-200"
+                            className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200"
                           >
                             {g}
                           </span>
@@ -771,12 +795,19 @@ export const TurfBoxBulkSlotView: React.FC = () => {
                       </div>
                     </td>
 
-                    <td className="px-4 py-4">
-                      <div className="flex items-center gap-1 text-xs font-mono text-slate-700">
-                        <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                        {rule.start_date} → {rule.end_date}
+                    <td className="px-3 py-3">
+                      <div className="flex items-center gap-1 text-[11px] text-slate-700 whitespace-nowrap tabular-nums">
+                        <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
+                        <span>{rule.start_date} → {rule.end_date}</span>
                       </div>
-                      <div className="flex flex-wrap gap-1 mt-1.5">
+                      <div className="flex items-center gap-1.5 mt-1 text-[11px] font-semibold text-slate-800 whitespace-nowrap tabular-nums">
+                        <Clock className="w-3 h-3 text-teal-600 shrink-0" />
+                        <span>{rule.start_time} – {rule.end_time}</span>
+                        <span className="text-[10px] text-slate-400 font-normal">
+                          ({rule.affected_slots_count} slots)
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1 mt-1">
                         {rule.days_of_week.map((d) => (
                           <span
                             key={d}
@@ -788,19 +819,9 @@ export const TurfBoxBulkSlotView: React.FC = () => {
                       </div>
                     </td>
 
-                    <td className="px-4 py-4">
-                      <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold text-slate-800 bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200">
-                        <Clock className="w-3.5 h-3.5 text-teal-600" />
-                        {rule.start_time} – {rule.end_time}
-                      </span>
-                      <div className="text-[11px] text-slate-500 mt-1 font-mono">
-                        {rule.affected_slots_count} slots matched
-                      </div>
-                    </td>
-
-                    <td className="px-4 py-4">
+                    <td className="px-3 py-3 whitespace-nowrap">
                       {rule.rule_type === 'PRICE_OVERRIDE' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-mono font-black bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums">
                           ₹{rule.override_price?.toLocaleString('en-IN')}/hr
                         </span>
                       ) : (
@@ -808,9 +829,9 @@ export const TurfBoxBulkSlotView: React.FC = () => {
                       )}
                     </td>
 
-                    <td className="px-4 py-4">
+                    <td className="px-3 py-3 whitespace-nowrap">
                       <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border ${
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border ${
                           rule.status === 'Active'
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                             : 'bg-slate-100 text-slate-600 border-slate-200'
@@ -825,13 +846,13 @@ export const TurfBoxBulkSlotView: React.FC = () => {
                       </span>
                     </td>
 
-                    <td className="px-4 py-4 text-right">
-                      <div className="inline-flex items-center gap-1.5">
+                    <td className="px-3 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() => toggleRuleStatus(rule.rule_id)}
                           title={rule.status === 'Active' ? 'Pause Rule' : 'Resume Rule'}
-                          className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition"
+                          className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition cursor-pointer"
                         >
                           {rule.status === 'Active' ? (
                             <Pause className="w-3.5 h-3.5 text-amber-600" />
@@ -843,14 +864,15 @@ export const TurfBoxBulkSlotView: React.FC = () => {
                           type="button"
                           onClick={() => deleteRule(rule.rule_id)}
                           title="Delete Rule"
-                          className="p-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 transition"
+                          className="p-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 transition cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -16,6 +16,8 @@ export interface LedgerSummary {
   auto_offset_balance: number;
   today_total_revenue: number;
   completed_matches_count: number;
+  confirmed_booked_hours?: number;
+  advance_per_hour?: number;
 }
 
 export interface ShiftCloseRequest {

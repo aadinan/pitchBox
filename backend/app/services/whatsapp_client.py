@@ -99,6 +99,7 @@ class WhatsAppClient:
         target_date_str: str,
         open_slots: List[Dict[str, Any]],  # [{slot_id, time_label, rate_desc}]
         day_part: str = "prime",  # morning | afternoon | prime
+        advance_per_hour: float = 100.0,
     ) -> dict:
         """Sends WhatsApp Interactive List Message with available slots.
 
@@ -119,6 +120,7 @@ class WhatsAppClient:
             "prime": "⚡ Prime Evening",
         }
         section_title = day_part_label_map.get(day_part.lower(), f"{day_part.capitalize()} Slots")
+        adv_int = int(round(advance_per_hour))
         payload = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
@@ -127,7 +129,7 @@ class WhatsAppClient:
             "interactive": {
                 "type": "list",
                 "header": {"type": "text", "text": f"⚽ {turf_name} — {target_date_str}"},
-                "body": {"text": "Select a kickoff slot to lock your pitch with ₹100 advance:"},
+                "body": {"text": f"Select a kickoff slot to lock your pitch with ₹{adv_int}/hr advance:"},
                 "action": {
                     "button": "View Open Slots",
                     "sections": [{"title": section_title, "rows": rows}],
@@ -145,13 +147,14 @@ class WhatsAppClient:
         kickoff_time_str: str,
         hourly_rate: float,
         duration_hours: int = 1,
+        advance_per_hour: float = 100.0,
     ) -> dict:
         """Sends 3-Button Dual-Payment Deck:
-        [💳 Pay ₹100 Advance] [💰 Pay Full Fee] [🔄 Change/Cancel]
+        [💳 Pay ₹{advance} Advance] [💰 Pay Full Fee] [🔄 Change/Cancel]
         """
         total_fee = int(hourly_rate * duration_hours)
-        advance = 100 * duration_hours
-        balance = total_fee - advance
+        advance = int(round(advance_per_hour * duration_hours))
+        balance = max(0, total_fee - advance)
         body = (
             f"⚽ *{turf_name}*\n"
             f"📅 {match_date_str} @ {kickoff_time_str} ({duration_hours}hr)\n\n"

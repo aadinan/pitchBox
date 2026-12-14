@@ -568,10 +568,12 @@ async def execute_tiered_cancellation(
     booking_id: uuid.UUID,
     current_time: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Applies the canonical 3-tier cancellation policy:
-    - > 24 hours: Full net advance (₹80/hr) as 30-day voucher. Slot freed.
-    - 12 - 24 hours: 50% net credit (₹40/hr) as 30-day voucher; ₹40 retained by owner. Slot freed.
-    - < 12 hours: 0% refund. Advance forfeited to owner. Slot freed + Flash Fill flag.
+    """Applies the canonical 3-tier cancellation & reschedule policy:
+    - > 24 hours: 100% refund as a Store Credit Voucher / Coupon Code (30-day validity). Slot freed.
+    - 12 - 24 hours: No refund. Player may reschedule/modify up to 2 times (reschedule_count < 2).
+      If explicitly cancelled, advance is retained by owner and slot is freed.
+    - < 12 hours: No refund and no reschedule under any condition. Advance forfeited to owner.
+      Slot freed + Flash Fill flag.
     Also reverses any associated TurfEscrowLedger rows and frees all linked unit slots.
     """
     if not current_time:
@@ -625,7 +627,13 @@ async def execute_tiered_cancellation(
         escrow_row.settlement_status = "REVERSED_CANCELLED"
         escrow_row.settled_at = current_time
 
-    hours_to_kickoff = (slot.start_time - current_time).total_seconds() / 3600.0
+    slot_start = slot.start_time
+    if slot_start.tzinfo is None:
+        slot_start = slot_start.replace(tzinfo=timezone.utc)
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=timezone.utc)
+
+    hours_to_kickoff = (slot_start - current_time).total_seconds() / 3600.0
     advance_paid = to_money(booking.advance_paid)
 
     duration_hours = max(1, int((slot.end_time - slot.start_time).total_seconds() / 3600.0))
@@ -636,21 +644,21 @@ async def execute_tiered_cancellation(
     bal_result = await session.execute(bal_stmt)
     turf_bal = bal_result.scalar_one_or_none()
 
-    # Note: confirm_booking already credited `net_advance` (₹80/hr) to `turf_bal.balance`.
-    # When issuing a customer voucher, we deduct the voucher portion from the owner's previously
-    # credited escrow balance (or leave the owner's retained portion intact) so we never double-credit.
-
-    # Tier 1: > 24 Hours (Full net advance goes to voucher; owner gets 0 from this cancelled booking)
+    # Tier 1: > 24 Hours — 100% refund as Store Credit Voucher / Coupon Code
     if hours_to_kickoff > 24.0:
+        clean_ref = (booking.booking_ref or "PB").lstrip("#").replace("-", "").upper()[:6]
+        voucher_code = f"BMP-{clean_ref}-{uuid.uuid4().hex[:4].upper()}"
         voucher = CreditVoucher(
             turf_id=slot.turf_id,
             customer_phone=booking.customer_phone,
-            amount=net_advance,
+            code=voucher_code,
+            amount=advance_paid,
             status="ACTIVE",
             expires_at=current_time + timedelta(days=30),
             created_at=current_time,
         )
         session.add(voucher)
+        await session.flush()
         booking.checkin_status = "CANCELLED"
         booking.updated_at = current_time
 
@@ -662,53 +670,48 @@ async def execute_tiered_cancellation(
         return {
             "tier": 1,
             "status": "VOUCHER_ISSUED",
-            "voucher_amount": float(net_advance),
+            "voucher_id": str(voucher.id),
+            "voucher_code": voucher_code,
+            "voucher_amount": float(advance_paid),
             "voucher_days": 30,
-            "platform_retained": float(platform_retained),
+            "owner_credited": 0.0,
+            "platform_retained": 0.0,
+            "refund_eligible": True,
         }
 
-    # Tier 2: 12 - 24 Hours (50% voucher to player, 50% retained by owner)
+    # Tier 2: 12 - 24 Hours — No refund (reschedule allowed up to 2 times prior to cancellation)
     elif 12.0 <= hours_to_kickoff <= 24.0:
-        half_net = to_money(net_advance * Decimal("0.50"))
-        owner_credited = to_money(net_advance - half_net)
-        voucher = CreditVoucher(
-            turf_id=slot.turf_id,
-            customer_phone=booking.customer_phone,
-            amount=half_net,
-            status="ACTIVE",
-            expires_at=current_time + timedelta(days=30),
-            created_at=current_time,
-        )
-        session.add(voucher)
         booking.checkin_status = "CANCELLED"
         booking.updated_at = current_time
 
         if turf_bal:
             current_bal = to_money(turf_bal.balance)
-            if current_bal >= net_advance:
-                # confirm_booking already added full net_advance; deduct the half converted to voucher
-                turf_bal.balance = to_money(current_bal - half_net)
-            else:
-                turf_bal.balance = to_money(current_bal + owner_credited)
+            if current_bal < net_advance:
+                turf_bal.balance = to_money(current_bal + net_advance)
             turf_bal.updated_at = current_time
 
+        reschedule_count = int(getattr(booking, "reschedule_count", 0) or 0)
         await session.commit()
         return {
             "tier": 2,
-            "status": "PARTIAL_VOUCHER_ISSUED",
-            "voucher_amount": float(half_net),
-            "owner_credited": float(owner_credited),
+            "status": "NO_REFUND_RESCHEDULE_ONLY",
+            "voucher_id": None,
+            "voucher_code": None,
+            "voucher_amount": float(ZERO),
+            "owner_credited": float(net_advance),
             "platform_retained": float(platform_retained),
+            "refund_eligible": False,
+            "reschedule_allowed": reschedule_count < 2,
+            "remaining_reschedules": max(0, 2 - reschedule_count),
         }
 
-    # Tier 3: < 12 Hours (100% of net advance forfeited to owner)
+    # Tier 3: < 12 Hours — No refund and no reschedule (100% forfeited to owner)
     else:
         booking.checkin_status = "FORFEITED"
         booking.updated_at = current_time
 
         if turf_bal:
             current_bal = to_money(turf_bal.balance)
-            # Only credit if confirm_booking hadn't already credited net_advance
             if current_bal < net_advance:
                 turf_bal.balance = to_money(current_bal + net_advance)
             turf_bal.updated_at = current_time
@@ -717,11 +720,187 @@ async def execute_tiered_cancellation(
         return {
             "tier": 3,
             "status": "FORFEITED_TO_OWNER",
+            "voucher_id": None,
+            "voucher_code": None,
             "voucher_amount": float(ZERO),
             "owner_credited": float(net_advance),
             "platform_retained": float(platform_retained),
+            "refund_eligible": False,
+            "reschedule_allowed": False,
             "flash_fill_eligible": True,
         }
+
+
+async def reschedule_booking(
+    session: AsyncSession,
+    booking_id: uuid.UUID,
+    new_start_time: datetime,
+    new_end_time: datetime,
+    new_ground_id: Optional[str] = None,
+    new_pitch_uuids: Optional[List[uuid.UUID]] = None,
+    current_time: Optional[datetime] = None,
+    enforce_policy: bool = True,
+) -> Dict[str, Any]:
+    """Atomically reschedules a booking to a new date/time/pitch window.
+
+    Policy when enforce_policy=True:
+    - < 12 hours before kickoff: blocked (no refund, no reschedule).
+    - 12 - 24 hours (and overall): maximum of 2 reschedules (`reschedule_count < 2`).
+    """
+    now = current_time or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+
+    stmt = (
+        select(Booking, Slot)
+        .join(Slot, Booking.slot_id == Slot.id)
+        .where(Booking.id == booking_id)
+        .with_for_update()
+    )
+    result = await session.execute(stmt)
+    row = result.first()
+    if not row:
+        raise SlotStateError(f"Booking {booking_id} not found.")
+
+    booking, current_slot = row
+    if booking.checkin_status in ("CANCELLED", "FORFEITED", "NO_SHOW"):
+        raise SlotStateError(f"Booking {booking_id} is {booking.checkin_status} and cannot be rescheduled.")
+
+    slot_start = current_slot.start_time
+    if slot_start.tzinfo is None:
+        slot_start = slot_start.replace(tzinfo=timezone.utc)
+
+    hours_to_kickoff = (slot_start - now).total_seconds() / 3600.0
+    current_count = int(getattr(booking, "reschedule_count", 0) or 0)
+
+    if enforce_policy:
+        if hours_to_kickoff < 12.0:
+            raise SlotStateError(
+                "No refund and no reschedule allowed within 12 hours of kickoff."
+            )
+        if current_count >= 2:
+            raise SlotStateError(
+                "Maximum reschedule limit (2) reached for this booking."
+            )
+
+    target_start = new_start_time if new_start_time.tzinfo else new_start_time.replace(tzinfo=timezone.utc)
+    target_end = new_end_time if new_end_time.tzinfo else new_end_time.replace(tzinfo=timezone.utc)
+    if target_end <= target_start:
+        raise SlotStateError("new_end_time must be after new_start_time.")
+
+    target_pitch_uuids = new_pitch_uuids or [booking.pitch_id or current_slot.pitch_id]
+    target_ground = new_ground_id or booking.ground_id
+
+    # Lock old linked slots
+    old_slots_stmt = (
+        select(Slot)
+        .where(or_(Slot.id == booking.slot_id, Slot.booking_id == booking.id))
+        .with_for_update()
+    )
+    old_slots_res = await session.execute(old_slots_stmt)
+    old_slots = list(old_slots_res.scalars().all())
+    old_slot_ids = {s.id for s in old_slots}
+
+    # Check target overlap excluding this booking's own slots
+    overlap_stmt = (
+        select(Slot)
+        .where(
+            Slot.turf_id == booking.turf_id,
+            Slot.pitch_id.in_(target_pitch_uuids),
+            Slot.start_time < target_end,
+            Slot.end_time > target_start,
+        )
+        .order_by(Slot.pitch_id, Slot.start_time)
+        .with_for_update()
+    )
+    overlap_res = await session.execute(overlap_stmt)
+    overlapping_slots = list(overlap_res.scalars().all())
+
+    for s in overlapping_slots:
+        if s.id in old_slot_ids:
+            continue
+        if s.status in (SlotStatus.BOOKED.value, SlotStatus.IN_PLAY.value, "BOOKED", "IN_PLAY", "BLOCKED"):
+            raise SlotStateError(f"Target slot is already {s.status}.")
+        if s.status in (SlotStatus.HELD.value, "HELD"):
+            exp = s.hold_expires_at
+            if exp is None or (exp.replace(tzinfo=timezone.utc) if exp.tzinfo is None else exp) > now:
+                raise SlotStateError("Target slot is currently HELD by another player.")
+
+    # Release old slots
+    target_status = SlotStatus.COMPLETED.value if booking.settled_at is not None else SlotStatus.BOOKED.value
+    for s in old_slots:
+        s.status = SlotStatus.AVAILABLE.value
+        s.booking_id = None
+        s.locked_by_user_id = None
+        s.hold_expires_at = None
+        s.updated_at = now
+
+    duration_minutes = max(30, int(round((target_end - target_start).total_seconds() / 60.0)))
+    num_hours = max(1, int(round(duration_minutes / 60.0)))
+    unit_price = current_slot.price or Decimal("800.00")
+
+    primary_new_slot: Optional[Slot] = None
+    claimed_slots: List[Slot] = []
+    for u_uuid in target_pitch_uuids:
+        for hr_idx in range(num_hours):
+            sub_st = target_start + timedelta(hours=hr_idx)
+            sub_et = sub_st + timedelta(hours=1)
+            matched = next(
+                (
+                    s
+                    for s in overlapping_slots
+                    if s.pitch_id == u_uuid
+                    and (s.start_time.replace(tzinfo=timezone.utc) if s.start_time.tzinfo is None else s.start_time) == sub_st
+                ),
+                None,
+            )
+            if matched is not None:
+                matched.status = target_status
+                matched.booking_id = booking.id
+                matched.locked_by_user_id = None
+                matched.hold_expires_at = None
+                matched.updated_at = now
+                claimed_slots.append(matched)
+                if primary_new_slot is None:
+                    primary_new_slot = matched
+            else:
+                new_slot = Slot(
+                    id=uuid.uuid4(),
+                    turf_id=booking.turf_id,
+                    pitch_id=u_uuid,
+                    start_time=sub_st,
+                    end_time=sub_et,
+                    status=target_status,
+                    price=unit_price,
+                    booking_id=booking.id,
+                )
+                session.add(new_slot)
+                await session.flush()
+                claimed_slots.append(new_slot)
+                if primary_new_slot is None:
+                    primary_new_slot = new_slot
+
+    old_slot_id_str = str(booking.slot_id)
+    booking.slot_id = primary_new_slot.id
+    booking.pitch_id = target_pitch_uuids[0]
+    if target_ground:
+        booking.ground_id = target_ground
+    booking.duration_minutes = duration_minutes
+    booking.reschedule_count = current_count + 1
+    booking.updated_at = now
+
+    await session.commit()
+    await session.refresh(booking)
+
+    return {
+        "booking": booking,
+        "old_slot_id": old_slot_id_str,
+        "new_slot_id": str(primary_new_slot.id),
+        "reschedule_count": int(booking.reschedule_count),
+        "remaining_reschedules": max(0, 2 - int(booking.reschedule_count)),
+        "start_time": target_start,
+        "end_time": target_end,
+    }
 
 
 async def caretaker_checkin_match(
@@ -770,10 +949,12 @@ async def caretaker_checkin_match(
 async def caretaker_settle_match(
     session: AsyncSession,
     booking_id: uuid.UUID,
-    payment_mode: str,  # UPI_SOUNDBOX or CASH
+    payment_mode: str,  # UPI_SOUNDBOX, CASH, or SPLIT
     settled_amount: Union[Decimal, float],
+    cash_amount: Optional[Union[Decimal, float]] = None,
+    upi_amount: Optional[Union[Decimal, float]] = None,
 ) -> Booking:
-    """Caretaker confirms post-match balance settlement."""
+    """Caretaker confirms post-match balance settlement (including Split Cash + UPI)."""
     now = datetime.now(timezone.utc)
     stmt = (
         select(Booking, Slot)
@@ -813,6 +994,18 @@ async def caretaker_settle_match(
     booking.settlement_mode = payment_mode
     booking.settled_amount = settled_dec
     booking.balance_due = ZERO
+    if cash_amount is not None:
+        existing_cash = to_money(getattr(booking, "cash_amount", None))
+        booking.cash_amount = to_money(existing_cash + to_money(cash_amount))
+    elif (payment_mode or "").upper() == "CASH":
+        existing_cash = to_money(getattr(booking, "cash_amount", None))
+        booking.cash_amount = to_money(existing_cash + settled_dec)
+    if upi_amount is not None:
+        existing_upi = to_money(getattr(booking, "upi_amount", None))
+        booking.upi_amount = to_money(existing_upi + to_money(upi_amount))
+    elif (payment_mode or "").upper() in ("UPI_SOUNDBOX", "UPI"):
+        existing_upi = to_money(getattr(booking, "upi_amount", None))
+        booking.upi_amount = to_money(existing_upi + settled_dec)
     booking.updated_at = now
 
     await session.commit()

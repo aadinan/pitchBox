@@ -6,20 +6,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
 import '../../../core/theme/app_theme.dart';
-import '../../../data/services/slot_websocket_service.dart';
 import '../../../domain/models/pitch_slot.dart';
 import '../../providers/app_providers.dart';
 import '../updates/update_available_dialog.dart';
 import 'widgets/booking_detail_sheet.dart';
 import 'widgets/slot_card.dart';
 import 'widgets/sos_escalation_banner.dart';
-import 'widgets/sync_status_banner.dart';
 import 'widgets/walk_in_sheet.dart';
 
 /// Live Slot Grid Home Screen for ground staff.
-/// Features Today/Tomorrow switcher, Pitch filter pills, persistent sync status banner,
-/// sticky SOS escalation alert, 10m live hold countdown, double-tap hardware back guard,
-/// and non-blocking startup update checker.
+/// Features Today/Tomorrow/Select Date switcher, Pitch filter pills, compact AppBar
+/// Online/Offline status pill, sticky SOS escalation alert, 10m live hold countdown,
+/// double-tap hardware back guard, and non-blocking startup update checker.
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
@@ -28,7 +26,9 @@ class HomeScreen extends ConsumerStatefulWidget {
 }
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
-  int _selectedDayOffset = 0; // 0 = Today, 1 = Tomorrow
+  int _selectedDayOffset = 0; // 0 = Today, 1 = Tomorrow, 2 = Custom Date
+  DateTime? _customDate;
+  bool _loadingCustomDate = false;
   String _selectedPitch = 'ALL';
   DateTime _now = DateTime.now();
   Timer? _clockTimer;
@@ -82,7 +82,56 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       );
   }
 
-  Future<void> _openSlotInteraction(PitchSlot slot, bool isOnline) async {
+  Future<void> _pickCustomDate() async {
+    final now = DateTime.now();
+    final initial = _customDate ?? now;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: now.subtract(const Duration(days: 30)),
+      lastDate: now.add(const Duration(days: 90)),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _customDate = picked;
+      _selectedDayOffset = 2;
+      _loadingCustomDate = true;
+    });
+    final turfId = ref.read(authControllerProvider).session?.turfId;
+    if (turfId != null && turfId.isNotEmpty) {
+      try {
+        await ref.read(slotRepositoryProvider).fetchSlotsForDate(turfId, picked);
+      } catch (e) {
+        _showFeedback('Offline: showing cached slots for ${DateFormat('d MMM').format(picked)}');
+      } finally {
+        if (mounted) {
+          setState(() => _loadingCustomDate = false);
+        }
+      }
+    } else if (mounted) {
+      setState(() => _loadingCustomDate = false);
+    }
+  }
+
+  Future<void> _refreshCurrentView() async {
+    await ref.read(syncCoordinatorProvider.notifier).flushAndRefresh();
+    if (_selectedDayOffset == 2 && _customDate != null) {
+      final turfId = ref.read(authControllerProvider).session?.turfId;
+      if (turfId != null && turfId.isNotEmpty) {
+        try {
+          await ref
+              .read(slotRepositoryProvider)
+              .fetchSlotsForDate(turfId, _customDate!);
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _openSlotInteraction(
+    PitchSlot slot,
+    bool isOnline,
+    List<MapEntry<String, String>> availablePitches,
+  ) async {
     if (slot.isOpen) {
       await showModalBottomSheet<void>(
         context: context,
@@ -99,6 +148,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             required String playerPhone,
             required double amount,
             required String paymentMode,
+            double? cashAmount,
+            double? upiAmount,
           }) async {
             final outcome = await ref.read(slotRepositoryProvider).createWalkIn(
                   slot: slot,
@@ -106,6 +157,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   playerPhone: playerPhone,
                   amountCollected: amount,
                   paymentMode: paymentMode,
+                  cashAmount: cashAmount,
+                  upiAmount: upiAmount,
                   isOnline: isOnline,
                 );
             _showFeedback(outcome.message);
@@ -125,6 +178,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         ),
         builder: (_) => BookingDetailSheet(
           slot: slot,
+          availablePitches: availablePitches,
           onCheckIn: () async {
             final outcome = await ref.read(slotRepositoryProvider).checkIn(
                   slot: slot,
@@ -132,14 +186,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 );
             _showFeedback(outcome.message);
           },
-          onSettleBalance: (paymentMode, amount) async {
+          onSettleBalance: (
+            paymentMode,
+            amount, {
+            double? cashAmount,
+            double? upiAmount,
+          }) async {
             final outcome =
                 await ref.read(slotRepositoryProvider).markBalancePaid(
                       slot: slot,
                       paymentMode: paymentMode,
                       amountCollected: amount,
+                      cashAmount: cashAmount,
+                      upiAmount: upiAmount,
                       isOnline: isOnline,
                     );
+            _showFeedback(outcome.message);
+          },
+          onReleaseSlot: () async {
+            final outcome = await ref.read(slotRepositoryProvider).releaseSlot(
+                  slot: slot,
+                  isOnline: isOnline,
+                );
             _showFeedback(outcome.message);
           },
           onMarkNoShow: () async {
@@ -148,6 +216,25 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   isOnline: isOnline,
                 );
             _showFeedback(outcome.message);
+          },
+          onReschedule: ({
+            required DateTime newStartTime,
+            required DateTime newEndTime,
+            String? newGroundId,
+          }) async {
+            final outcome =
+                await ref.read(slotRepositoryProvider).rescheduleSlot(
+                      slot: slot,
+                      newStartTime: newStartTime,
+                      newEndTime: newEndTime,
+                      newGroundId: newGroundId,
+                    );
+            _showFeedback(outcome.message);
+          },
+          onFetchAvailableSlots: (date) async {
+            return ref
+                .read(slotRepositoryProvider)
+                .fetchSlotsForDate(slot.turfId, date);
           },
         ),
       );
@@ -176,24 +263,27 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final syncState = ref.watch(syncCoordinatorProvider);
     final isOnline = ref.watch(connectivityStatusProvider).valueOrNull ?? true;
     final pendingCount = ref.watch(pendingOutboxCountProvider).valueOrNull ?? 0;
-    final wsState = ref.watch(wsConnectionStateProvider).valueOrNull ??
-        WsConnectionState.disconnected;
     final slotsAsync = ref.watch(cachedSlotsProvider);
 
     final allSlots = slotsAsync.valueOrNull ?? const <PitchSlot>[];
-    final targetDate = DateTime(
-      _now.year,
-      _now.month,
-      _now.day + _selectedDayOffset,
-    );
+    final targetDate = _selectedDayOffset == 2 && _customDate != null
+        ? DateTime(_customDate!.year, _customDate!.month, _customDate!.day)
+        : DateTime(
+            _now.year,
+            _now.month,
+            _now.day + _selectedDayOffset,
+          );
 
     final pitches = <String>{'ALL'};
+    final groundMap = <String, String>{};
     for (final slot in allSlots) {
       if (slot.pitchName.trim().isNotEmpty) {
         pitches.add(slot.pitchName.trim());
+        groundMap[slot.groundId] = slot.pitchName.trim();
       }
     }
     final pitchList = pitches.toList();
+    final availablePitches = groundMap.entries.toList();
     final effectivePitch =
         pitchList.contains(_selectedPitch) ? _selectedPitch : 'ALL';
 
@@ -206,6 +296,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
     final sosOverdueSlots =
         allSlots.where((slot) => slot.isSosOverdue(_now)).toList();
+
+    final pillBg = !isOnline
+        ? const Color(0xFFFEF2F2)
+        : (pendingCount > 0
+            ? const Color(0xFFFFFBEB)
+            : const Color(0xFFECFDF5));
+    final pillBorder = !isOnline
+        ? const Color(0xFFFECACA)
+        : (pendingCount > 0
+            ? const Color(0xFFFDE68A)
+            : const Color(0xFFA7F3D0));
+    final pillDot = !isOnline
+        ? AppTheme.dangerRed
+        : (pendingCount > 0 ? AppTheme.amberWarn : AppTheme.emeraldPrimary);
+    final pillTextColor = !isOnline
+        ? const Color(0xFF991B1B)
+        : (pendingCount > 0
+            ? const Color(0xFF92400E)
+            : AppTheme.emeraldDark);
+    final pillLabel = !isOnline
+        ? (pendingCount > 0 ? 'Offline ($pendingCount)' : 'Offline')
+        : (pendingCount > 0 ? 'Online ($pendingCount)' : 'Online');
 
     return PopScope(
       canPop: false,
@@ -229,14 +341,51 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ],
           ),
           actions: [
+            Center(
+              child: InkWell(
+                onTap: syncState.isRefreshing ? null : _refreshCurrentView,
+                borderRadius: BorderRadius.circular(99),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: pillBg,
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(color: pillBorder),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: pillDot,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        pillLabel,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: pillTextColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
             IconButton(
               tooltip: 'Refresh slots',
-              onPressed: syncState.isRefreshing
+              onPressed: (syncState.isRefreshing || _loadingCustomDate)
                   ? null
-                  : () => ref
-                      .read(syncCoordinatorProvider.notifier)
-                      .flushAndRefresh(),
-              icon: syncState.isRefreshing
+                  : _refreshCurrentView,
+              icon: (syncState.isRefreshing || _loadingCustomDate)
                   ? const SizedBox(
                       width: 18,
                       height: 18,
@@ -284,15 +433,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           top: false,
           child: Column(
             children: [
-              SyncStatusBanner(
-                isOnline: isOnline,
-                wsState: wsState,
-                pendingCount: pendingCount,
-                isSyncing: syncState.isRefreshing || syncState.isFlushingOutbox,
-                onSyncTap: () => ref
-                    .read(syncCoordinatorProvider.notifier)
-                    .flushAndRefresh(),
-              ),
               SosEscalationBanner(
                 overdueSlots: sosOverdueSlots,
                 now: _now,
@@ -327,26 +467,53 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   children: [
                     Expanded(
                       child: SegmentedButton<int>(
+                        showSelectedIcon: false,
                         segments: [
-                          ButtonSegment<int>(
+                          const ButtonSegment<int>(
                             value: 0,
-                            label: Text(
-                              'Today (${DateFormat('d MMM').format(_now)})',
-                            ),
+                            label: Text('Today'),
+                          ),
+                          const ButtonSegment<int>(
+                            value: 1,
+                            label: Text('Tomorrow'),
                           ),
                           ButtonSegment<int>(
-                            value: 1,
+                            value: 2,
+                            icon: const Icon(
+                              Icons.calendar_month_rounded,
+                              size: 16,
+                            ),
                             label: Text(
-                              'Tomorrow (${DateFormat('d MMM').format(_now.add(const Duration(days: 1)))})',
+                              _selectedDayOffset == 2 && _customDate != null
+                                  ? DateFormat('d MMM').format(_customDate!)
+                                  : 'Select Date',
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ],
                         selected: {_selectedDayOffset},
                         onSelectionChanged: (selection) {
-                          setState(() => _selectedDayOffset = selection.first);
+                          final next = selection.first;
+                          if (next == 2) {
+                            _pickCustomDate();
+                          } else {
+                            setState(() => _selectedDayOffset = next);
+                          }
                         },
                       ),
                     ),
+                    if (_selectedDayOffset == 2) ...[
+                      const SizedBox(width: 6),
+                      IconButton(
+                        tooltip: 'Pick another date',
+                        onPressed: _pickCustomDate,
+                        icon: const Icon(
+                          Icons.edit_calendar_rounded,
+                          size: 20,
+                          color: AppTheme.emeraldDark,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -371,9 +538,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               const SizedBox(height: 4),
               Expanded(
                 child: RefreshIndicator(
-                  onRefresh: () => ref
-                      .read(syncCoordinatorProvider.notifier)
-                      .flushAndRefresh(),
+                  onRefresh: _refreshCurrentView,
                   child: filteredSlots.isEmpty
                       ? ListView(
                           physics: const AlwaysScrollableScrollPhysics(),
@@ -387,7 +552,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             ),
                             const SizedBox(height: 14),
                             Text(
-                              syncState.isRefreshing
+                              (syncState.isRefreshing || _loadingCustomDate)
                                   ? 'Loading live pitch schedule...'
                                   : 'No slots cached for ${DateFormat('EEE, d MMM').format(targetDate)}.',
                               textAlign: TextAlign.center,
@@ -424,7 +589,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             return SlotCard(
                               slot: slot,
                               now: _now,
-                              onTap: () => _openSlotInteraction(slot, isOnline),
+                              onTap: () => _openSlotInteraction(
+                                slot,
+                                isOnline,
+                                availablePitches,
+                              ),
                             );
                           },
                         ),

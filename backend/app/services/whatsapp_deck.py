@@ -99,6 +99,7 @@ class BookingSessionState(BaseModel):
     duration_minutes: int = 60
     standard_rate: Optional[float] = None
     prime_rate: Optional[float] = None
+    advance_per_hour: float = 100.0
     cashfree_vendor_id: Optional[str] = None
     held_slot_ids: List[str] = Field(default_factory=list)
     total_amount: float = 0.0
@@ -146,9 +147,10 @@ class BookingSessionState(BaseModel):
 
         hours = max(1.0, self.duration_minutes / 60.0)
         advance_units = max(1, math.ceil(self.duration_minutes / 60.0))
+        adv_rate = float(self.advance_per_hour if self.advance_per_hour is not None else 100.0)
 
         self.total_amount = round(hourly_rate * hours, 2)
-        self.advance_amount = round(100.0 * advance_units, 2)
+        self.advance_amount = round(adv_rate * advance_units, 2)
         self.balance_due = max(0.0, round(self.total_amount - self.advance_amount, 2))
 
     def missing_step(self) -> FunnelStep:
@@ -384,12 +386,14 @@ class LinkedInventoryManager:
         day_part: str,
         duration_minutes: int = 60,
         exclude_phone: Optional[str] = None,
+        advance_per_hour: float = 100.0,
     ) -> List[Dict[str, str]]:
         """Returns up to 10 open kickoff slots for the requested ground, date, and day_part,
         offering 1-hr and 2-hr package options."""
         self._purge_expired()
         ground = GROUND_CATALOG.get(ground_id, GROUND_CATALOG[GroundId.FULL_7S.value])
         rate = int(ground["hourly_rate"])
+        adv_int = int(round(advance_per_hour))
 
         if day_part == DayPart.MORNING.value:
             candidate_hours = [f"{h:02d}:00" for h in range(6, 12)]
@@ -410,7 +414,7 @@ class LinkedInventoryManager:
                         "slot_time": f"{hr}_60",
                         "title": f"{format_12hr(hr)} (1 hr)"[:24],
                         "full_window": f"{format_12hr(hr)} - {format_12hr(compute_end_time_24hr(hr, 60))}",
-                        "description": f"₹{rate} • ₹100 Adv • {ground['short_title']}"[:72],
+                        "description": f"₹{rate} • ₹{adv_int} Adv • {ground['short_title']}"[:72],
                     })
                     if len(open_slots) >= 10:
                         break
@@ -420,13 +424,13 @@ class LinkedInventoryManager:
                             "slot_time": f"{hr}_120",
                             "title": f"{format_12hr(hr)} (2 hrs)"[:24],
                             "full_window": f"{format_12hr(hr)} - {format_12hr(compute_end_time_24hr(hr, 120))}",
-                            "description": f"₹{rate * 2} • ₹200 Adv • {ground['short_title']}"[:72],
+                            "description": f"₹{rate * 2} • ₹{adv_int * 2} Adv • {ground['short_title']}"[:72],
                         })
             else:
                 # Specific multi-hour package requested (e.g. 120 mins)
                 if self.is_available(ground_id, date_str, hr, duration_minutes, exclude_phone=exclude_phone):
                     hours_int = max(1, duration_minutes // 60)
-                    adv_calc = 100 * hours_int
+                    adv_calc = adv_int * hours_int
                     tot_calc = rate * hours_int
                     open_slots.append({
                         "slot_time": f"{hr}_{duration_minutes}",
@@ -445,12 +449,14 @@ class WhatsAppDeckBuilder:
         recipient_phone: str,
         venue_name: str = "GreenPlay Arena",
         preface_text: Optional[str] = None,
+        advance_per_hour: float = 100.0,
     ) -> dict:
         """Step 1: Ground & Sport Selection Interactive List (4 configurations)."""
+        adv_int = int(round(advance_per_hour))
         body_text = preface_text or (
-            f"👋 *Welcome to {venue_name}!*\n"
-            f"⚡ Lock any pitch instantly with a *₹100/hr micro-advance*.\n\n"
-            f"Select your pitch below, or simply type/voice your plan (e.g. *'Tomorrow 8 PM 7s full ground'*):"
+            f"👋 Welcome to 🏟️ {venue_name}!\n"
+            f"⚡ Lock any pitch instantly with a ₹{adv_int}/hr advance.\n"
+            f"Select your pitch below:"
         )
         active_grounds = ground_registry.get_active_grounds()
         rows = []
@@ -459,7 +465,7 @@ class WhatsAppDeckBuilder:
             rows.append({
                 "id": f"ground_{g.code}",
                 "title": f"{sport_emoji} {g.format_label}"[:24],
-                "description": f"₹{int(g.prime_rate)}/hr • {g.format_label} • ₹100/hr Adv"[:72],
+                "description": f"₹{int(g.prime_rate)}/hr • {g.format_label} • ₹{adv_int}/hr Adv"[:72],
             })
 
         return {
@@ -469,9 +475,7 @@ class WhatsAppDeckBuilder:
             "type": "interactive",
             "interactive": {
                 "type": "list",
-                "header": {"type": "text", "text": f"🏟️ {venue_name}"[:60]},
                 "body": {"text": body_text[:1024]},
-                "footer": {"text": "Type or send a voice note anytime to skip steps"},
                 "action": {
                     "button": "Select Ground",
                     "sections": [
@@ -495,10 +499,11 @@ class WhatsAppDeckBuilder:
         tmrw_date = base_date + timedelta(days=1)
         ground_info = GROUND_CATALOG.get(session.ground_id or GroundId.FULL_7S.value)
         ground_title = ground_info["title"] if ground_info else "Selected Pitch"
+        adv_int = int(round(getattr(session, "advance_per_hour", 100.0) or 100.0))
 
         body = (
             f"✅ *Pitch:* {ground_title}\n"
-            f"💰 *Price:* ₹{int(ground_info['hourly_rate'])}/hr (₹100/hr Advance)\n\n"
+            f"💰 *Price:* ₹{int(ground_info['hourly_rate'])}/hr (₹{adv_int}/hr Advance)\n\n"
             f"📅 *Which day are you playing?*\n\n"
             f"💡 _Or simply type any date and time (e.g. 'Wednesday 8pm to 10pm' or '5 Nov 9pm')._"
         )
@@ -591,8 +596,7 @@ class WhatsAppDeckBuilder:
             f"⏰ *Select your preferred kickoff session:*\n"
             f"• 🌅 *Morning:* 6 AM – 12 PM\n"
             f"• ☀️ *Afternoon:* 12 PM – 6 PM\n"
-            f"• 🌙 *Floodlight:* 6 PM – 3 AM\n\n"
-            f"_(Or type an exact time like '8pm to 10pm')_"
+            f"• 🌙 *Floodlight:* 6 PM – 3 AM"
         )
         return {
             "messaging_product": "whatsapp",
@@ -630,6 +634,7 @@ class WhatsAppDeckBuilder:
             for s in open_slots[:10]
         ]
 
+        adv_int = int(round(getattr(session, "advance_per_hour", 100.0) or 100.0))
         return {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
@@ -641,7 +646,7 @@ class WhatsAppDeckBuilder:
                 "body": {
                     "text": (
                         f"Select an available kickoff slot below to place a 5-minute lock "
-                        f"with *₹100/hr advance*:"
+                        f"with *₹{adv_int}/hr advance*:"
                     )
                 },
                 "action": {
@@ -696,9 +701,8 @@ class WhatsAppDeckBuilder:
             f"🏟️ *Balance at Turf:* ₹{bal_int:,}\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"💡 _You can also reply 'make it 9pm' or 'change to 5s Pitch A' to adjust instantly._\n\n"
-            f"By paying, you agree to our Terms (https://boxmypitch.in/terms), Privacy (https://boxmypitch.in/privacy), "
-            f"& Cancellation Policy (>24h: 100% credit, 12-24h: 50% credit, <12h: forfeited — https://boxmypitch.in/refund-policy). "
-            f"Support: https://boxmypitch.in/contact"
+            f"By paying, you agree to our Terms, Privacy & Cancellation Policy\n"
+            f"(https://boxmypitch.in/terms), (https://boxmypitch.in/privacy), (https://boxmypitch.in/refund-policy)"
         )
 
         return {

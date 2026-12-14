@@ -1,6 +1,8 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../providers/app_providers.dart';
@@ -15,16 +17,43 @@ class LoginScreen extends ConsumerStatefulWidget {
 }
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
+  static final Uri _hqWhatsAppUri = Uri.parse(
+    'https://wa.me/918921075089?text=Hi%20BoxMyPitch%20HQ%2C%20I%20need%20help%20with%20Caretaker%20App%20login%20credentials.',
+  );
+
   final _formKey = GlobalKey<FormState>();
   final _mobileController = TextEditingController();
   final _passwordController = TextEditingController();
+  late final TapGestureRecognizer _hqTapRecognizer;
   bool _obscurePassword = true;
+  bool _trustThisDevice = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _hqTapRecognizer = TapGestureRecognizer()..onTap = _openHqSupport;
+  }
 
   @override
   void dispose() {
+    _hqTapRecognizer.dispose();
     _mobileController.dispose();
     _passwordController.dispose();
     super.dispose();
+  }
+
+  Future<void> _openHqSupport() async {
+    final launched = await launchUrl(
+      _hqWhatsAppUri,
+      mode: LaunchMode.externalApplication,
+    );
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unable to open WhatsApp. Contact +91 89210 75089.'),
+        ),
+      );
+    }
   }
 
   Future<void> _submit() async {
@@ -34,6 +63,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     await ref.read(authControllerProvider.notifier).login(
           mobile: _mobileController.text.trim(),
           password: _passwordController.text,
+          trustedDevice: _trustThisDevice,
         );
   }
 
@@ -169,6 +199,29 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                 return null;
                               },
                             ),
+                            const SizedBox(height: 10),
+                            CheckboxListTile(
+                              value: _trustThisDevice,
+                              onChanged: authState.isSubmitting
+                                  ? null
+                                  : (value) {
+                                      setState(() {
+                                        _trustThisDevice = value ?? true;
+                                      });
+                                    },
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              activeColor: AppTheme.emeraldPrimary,
+                              title: const Text(
+                                'Trust this device (Stay signed in)',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppTheme.inkPrimary,
+                                ),
+                              ),
+                            ),
                             if (authState.errorMessage != null &&
                                 authState.errorMessage!.isNotEmpty) ...[
                               const SizedBox(height: 16),
@@ -224,12 +277,41 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     ),
                   ),
                   const SizedBox(height: 18),
-                  const Text(
-                    'Need staff credentials? Contact your turf owner or BoxMyPitch HQ.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppTheme.inkSecondary,
+                  Center(
+                    child: InkWell(
+                      onTap: _openHqSupport,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
+                        child: Text.rich(
+                          TextSpan(
+                            text:
+                                'Need staff credentials? Contact your turf owner or ',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: AppTheme.inkSecondary,
+                              height: 1.4,
+                            ),
+                            children: [
+                              TextSpan(
+                                text: 'BoxMyPitch HQ',
+                                recognizer: _hqTapRecognizer,
+                                style: const TextStyle(
+                                  color: AppTheme.emeraldDark,
+                                  fontWeight: FontWeight.w700,
+                                  decoration: TextDecoration.underline,
+                                  decorationColor: AppTheme.emeraldDark,
+                                ),
+                              ),
+                              const TextSpan(text: '.'),
+                            ],
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
                     ),
                   ),
                 ],

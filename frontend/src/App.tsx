@@ -1282,6 +1282,7 @@ const VenueCrmWorkspace: React.FC<VenueCrmWorkspaceProps> = ({
               prefilledRate={prefilledSlot?.price}
               isOpenMobile={isMobileNewBookingOpen}
               onCloseMobile={() => setIsMobileNewBookingOpen(false)}
+              onSelectGround={setSelectedGround}
               onCreateBooking={handleCreateNewBooking}
             />
           )}

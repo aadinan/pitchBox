@@ -29,6 +29,7 @@ from backend.app.crud.booking import (
     caretaker_checkin_match,
     caretaker_settle_match,
     execute_tiered_cancellation,
+    reschedule_booking,
     SlotStateError,
 )
 from backend.app.services.websocket_manager import ws_manager
@@ -108,8 +109,10 @@ class CheckinRequest(BaseModel):
 
 class SettleRequest(BaseModel):
     booking_id: uuid.UUID
-    payment_mode: str = Field(description="UPI_SOUNDBOX or CASH")
+    payment_mode: str = Field(description="UPI_SOUNDBOX, CASH, or SPLIT")
     settled_amount: float
+    cash_amount: Optional[float] = Field(default=None, ge=0.0)
+    upi_amount: Optional[float] = Field(default=None, ge=0.0)
 
     @field_validator("booking_id", mode="before")
     @classmethod
@@ -118,8 +121,31 @@ class SettleRequest(BaseModel):
 
 
 class PayBookingRequest(BaseModel):
-    payment_mode: str = Field(default="UPI_SOUNDBOX", description="UPI_SOUNDBOX or CASH")
+    payment_mode: str = Field(default="UPI_SOUNDBOX", description="UPI_SOUNDBOX, CASH, or SPLIT")
     settled_amount: float = Field(..., ge=0.0)
+    cash_amount: Optional[float] = Field(default=None, ge=0.0)
+    upi_amount: Optional[float] = Field(default=None, ge=0.0)
+
+
+class RescheduleBookingRequest(BaseModel):
+    new_start_time: datetime
+    new_end_time: datetime
+    new_ground_id: Optional[str] = None
+    staff_override: bool = False
+
+
+class RescheduleBookingResponse(BaseModel):
+    status: str
+    booking_id: str
+    booking_ref: str
+    old_slot_id: str
+    new_slot_id: str
+    ground_id: str
+    start_time: str
+    end_time: str
+    reschedule_count: int
+    remaining_reschedules: int
+    message: str
 
 
 class CancelBookingResponse(BaseModel):
@@ -182,8 +208,10 @@ class CreateBookingRequest(BaseModel):
     price_per_hour: Optional[float] = Field(default=None, ge=0.0)
     discount: float = Field(default=0.0, ge=0.0)
     advance_paid: float = Field(default=0.0, ge=0.0)
+    cash_amount: Optional[float] = Field(default=None, ge=0.0)
+    upi_amount: Optional[float] = Field(default=None, ge=0.0)
     notes: Optional[str] = None
-    payment_mode: Optional[str] = "UPI_SOUNDBOX"  # UPI_SOUNDBOX, CASH, UNPAID
+    payment_mode: Optional[str] = "UPI_SOUNDBOX"  # UPI_SOUNDBOX, CASH, SPLIT, PAY_LATER, UNPAID
 
     @field_validator("turf_id", mode="before")
     @classmethod
@@ -213,6 +241,9 @@ class BookingDetailResponse(BaseModel):
     duration_hours: Optional[float] = 1.0
     match_pass_url: Optional[str] = None
     slot_id: Optional[str] = None
+    reschedule_count: int = 0
+    cash_amount: Optional[float] = None
+    upi_amount: Optional[float] = None
 
 
 def _resolve_ground_name(ground_id: Optional[str]) -> str:
@@ -1144,7 +1175,27 @@ async def create_crm_booking(
         (duration_seconds / Decimal("3600")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
     )
     discount_dec = _quantize_money(payload.discount)
-    advance_dec = _quantize_money(payload.advance_paid)
+    mode_upper = (payload.payment_mode or "UPI_SOUNDBOX").strip().upper()
+    cash_dec: Optional[Decimal] = None
+    upi_dec: Optional[Decimal] = None
+
+    if mode_upper in ("PAY_LATER", "UNPAID"):
+        advance_dec = Decimal("0.00")
+        cash_dec = Decimal("0.00")
+        upi_dec = Decimal("0.00")
+    elif mode_upper == "SPLIT":
+        cash_dec = _quantize_money(payload.cash_amount or 0)
+        upi_dec = _quantize_money(payload.upi_amount or 0)
+        advance_dec = _quantize_money(cash_dec + upi_dec)
+    else:
+        advance_dec = _quantize_money(payload.advance_paid)
+        if mode_upper == "CASH":
+            cash_dec = _quantize_money(payload.cash_amount if payload.cash_amount is not None else advance_dec)
+            upi_dec = Decimal("0.00")
+        elif mode_upper in ("UPI_SOUNDBOX", "UPI"):
+            upi_dec = _quantize_money(payload.upi_amount if payload.upi_amount is not None else advance_dec)
+            cash_dec = Decimal("0.00")
+
     total_dec = max(Decimal("0.00"), _quantize_money((effective_price_per_hour * duration_hours_dec) - discount_dec))
     due_dec = max(Decimal("0.00"), _quantize_money(total_dec - advance_dec))
 
@@ -1267,7 +1318,9 @@ async def create_crm_booking(
         unit_rate_snapshot=effective_price_per_hour,
         advance_paid=advance_dec,
         balance_due=due_dec,
-        payment_mode=payload.payment_mode,
+        payment_mode=mode_upper,
+        cash_amount=cash_dec,
+        upi_amount=upi_dec,
         notes=payload.notes,
         checkin_status=CheckinStatus.PENDING.value,
     )
@@ -1340,6 +1393,9 @@ async def create_crm_booking(
         duration_hours=float(duration_hours_dec),
         match_pass_url=match_pass_url,
         slot_id=slot_id_str,
+        reschedule_count=0,
+        cash_amount=float(cash_dec) if cash_dec is not None else None,
+        upi_amount=float(upi_dec) if upi_dec is not None else None,
     )
 
     await ws_manager.broadcast_event(
@@ -1531,6 +1587,9 @@ async def list_crm_bookings(
             duration_hours=duration_hrs,
             match_pass_url=match_pass_url,
             slot_id=b_slot_id_str,
+            reschedule_count=int(getattr(b, "reschedule_count", None) or meta.get("reschedule_count", 0) or 0),
+            cash_amount=float(b.cash_amount) if getattr(b, "cash_amount", None) is not None else (float(meta["cash_amount"]) if meta.get("cash_amount") is not None else None),
+            upi_amount=float(b.upi_amount) if getattr(b, "upi_amount", None) is not None else (float(meta["upi_amount"]) if meta.get("upi_amount") is not None else None),
         )
         items.append((start_dt, detail))
 
@@ -1623,6 +1682,9 @@ async def list_crm_bookings(
             duration_hours=duration_hrs,
             match_pass_url=match_pass_url,
             slot_id=b_slot_id_str,
+            reschedule_count=int(meta.get("reschedule_count", 0) or 0),
+            cash_amount=float(meta["cash_amount"]) if meta.get("cash_amount") is not None else None,
+            upi_amount=float(meta["upi_amount"]) if meta.get("upi_amount") is not None else None,
         )
         items.append((b_st or datetime.now(timezone.utc), detail))
 
@@ -1670,12 +1732,16 @@ async def list_crm_bookings(
 async def cancel_crm_booking(
     booking_id: str,
     session: AsyncSession = Depends(get_db),
-    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER")),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
 ):
-    """Executes tiered cancellation (Golden Pass >4h, Tier-1 1-4h, Forfeiture <1h) and frees slot."""
+    """Executes tiered cancellation (>24h 100% store credit voucher, 12-24h no refund, <12h forfeited) and frees slot."""
     b_uuid = coerce_uuid(booking_id)
 
-    pre_stmt = select(Booking).where(Booking.id == b_uuid)
+    pre_stmt = (
+        select(Booking)
+        .options(selectinload(Booking.pitch), selectinload(Booking.slot))
+        .where(Booking.id == b_uuid)
+    )
     pre_res = await session.execute(pre_stmt)
     booking = pre_res.scalar_one_or_none()
     if not booking:
@@ -1684,6 +1750,9 @@ async def cancel_crm_booking(
             detail=f"Booking {booking_id} not found",
         )
     resolve_tenant_scope(current_user, booking.turf_id)
+    inferred_ground = _infer_booking_ground_code(booking)
+    if inferred_ground:
+        assert_ground_access(current_user, inferred_ground)
 
     try:
         result = await execute_tiered_cancellation(session, b_uuid)
@@ -1701,12 +1770,31 @@ async def cancel_crm_booking(
 
         tier = str(result.get("tier", "1"))
         voucher_id = result.get("voucher_id")
-        voucher_code = f"VCH-{str(voucher_id)[:8].upper()}" if voucher_id else None
+        voucher_code = result.get("voucher_code") or (f"VCH-{str(voucher_id)[:8].upper()}" if voucher_id else None)
         voucher_amt = float(_quantize_money(result.get("voucher_amount", 0.0)))
         owner_credited = float(_quantize_money(result.get("owner_credited", 0.0)))
         platform_retained = float(_quantize_money(result.get("platform_retained", 0.0)))
 
         slot_id_str = str(booking.slot_id) if booking and getattr(booking, "slot_id", None) else None
+
+        # Non-blocking WhatsApp notification with auto-generated Store Credit Voucher code for >24h cancellations
+        if voucher_code and voucher_amt > 0 and booking.customer_phone:
+            try:
+                from backend.app.services.meta_whatsapp_client import meta_wa_client
+                if getattr(meta_wa_client, "is_configured", False):
+                    await meta_wa_client.send_text_message(
+                        to_phone=booking.customer_phone,
+                        body=(
+                            f"🎟️ *Store Credit Voucher Issued*\n\n"
+                            f"Your booking `{booking.booking_ref}` was cancelled (>24 hrs before kickoff).\n"
+                            f"• *Voucher Code:* `{voucher_code}`\n"
+                            f"• *Credit Value:* ₹{int(voucher_amt):,} (100% of advance)\n"
+                            f"• *Validity:* 30 days\n\n"
+                            f"Share this code on your next booking to redeem!"
+                        ),
+                    )
+            except Exception as wa_err:
+                logger.warning("Non-blocking WhatsApp voucher dispatch skipped: %s", wa_err)
 
         response_payload = CancelBookingResponse(
             status="cancelled",
@@ -1716,7 +1804,7 @@ async def cancel_crm_booking(
             voucher_amount=voucher_amt,
             owner_credited=owner_credited,
             platform_retained=platform_retained,
-            message=f"Booking cancelled under {tier} policy.",
+            message=f"Booking cancelled under Tier {tier} policy.",
             slot_id=slot_id_str,
         )
 
@@ -1741,6 +1829,100 @@ async def cancel_crm_booking(
                 detail=str(exc),
             )
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.post("/bookings/{booking_id}/reschedule", response_model=RescheduleBookingResponse)
+async def reschedule_crm_booking(
+    booking_id: str,
+    payload: RescheduleBookingRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: UserAuthProfile = Depends(require_roles("OWNER", "MANAGER", "CARETAKER")),
+):
+    """Reschedules an existing booking to a new date/time/ground.
+    Enforces the 12-24h max-2 reschedule limit and <12h block unless staff_override is set.
+    """
+    b_uuid = coerce_uuid(booking_id)
+    pre_stmt = (
+        select(Booking)
+        .options(selectinload(Booking.pitch), selectinload(Booking.slot))
+        .where(Booking.id == b_uuid)
+    )
+    pre_res = await session.execute(pre_stmt)
+    booking = pre_res.scalar_one_or_none()
+    if not booking:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Booking {booking_id} not found")
+
+    resolve_tenant_scope(current_user, booking.turf_id)
+    current_ground = _infer_booking_ground_code(booking) or "MCGA"
+    assert_ground_access(current_user, current_ground)
+
+    target_ground = _normalize_ground_code(payload.new_ground_id) if payload.new_ground_id else current_ground
+    assert_ground_access(current_user, target_ground)
+
+    unit_pitch_codes = sorted(["MCGA", "MCGB"]) if target_ground == "FULL_7S" else [target_ground]
+    unit_pitch_uuids = [coerce_uuid(f"{booking.turf_id}-{u}") for u in unit_pitch_codes]
+
+    try:
+        res = await reschedule_booking(
+            session=session,
+            booking_id=b_uuid,
+            new_start_time=_to_utc(payload.new_start_time),
+            new_end_time=_to_utc(payload.new_end_time),
+            new_ground_id=target_ground,
+            new_pitch_uuids=unit_pitch_uuids,
+            enforce_policy=not payload.staff_override,
+        )
+    except SlotStateError as exc:
+        err_msg = str(exc)
+        if "not found" in err_msg.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=err_msg)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=err_msg)
+
+    updated_booking = res["booking"]
+    inv = _get_whatsapp_inventory()
+    if inv and updated_booking.booking_ref:
+        inv.release_lock_by_ref(updated_booking.booking_ref)
+        start_ist = _to_ist(payload.new_start_time)
+        dur_mins = max(30, int(round((payload.new_end_time - payload.new_start_time).total_seconds() / 60.0)))
+        for u in unit_pitch_codes:
+            inv.register_external_lock(
+                date_str=start_ist.date().isoformat(),
+                start_time_24=start_ist.strftime("%H:%M"),
+                duration_minutes=dur_mins,
+                physical_unit=u,
+                status="BOOKED",
+                booking_ref=updated_booking.booking_ref,
+            )
+
+    meta = _BOOKING_EXT_METADATA.setdefault(str(b_uuid), {})
+    meta["ground_id"] = target_ground
+    meta["ground_name"] = _resolve_ground_name(target_ground)
+    meta["start_time"] = payload.new_start_time
+    meta["end_time"] = payload.new_end_time
+    meta["date"] = _to_ist(payload.new_start_time).date().isoformat()
+    meta["slot_label"] = _format_slot_label(payload.new_start_time, payload.new_end_time)
+    meta["slot_id"] = res["new_slot_id"]
+
+    resp = RescheduleBookingResponse(
+        status="rescheduled",
+        booking_id=str(b_uuid),
+        booking_ref=updated_booking.booking_ref,
+        old_slot_id=res["old_slot_id"],
+        new_slot_id=res["new_slot_id"],
+        ground_id=target_ground,
+        start_time=payload.new_start_time.isoformat(),
+        end_time=payload.new_end_time.isoformat(),
+        reschedule_count=res["reschedule_count"],
+        remaining_reschedules=res["remaining_reschedules"],
+        message="Booking rescheduled successfully.",
+    )
+
+    await ws_manager.broadcast_event(
+        turf_id=str(updated_booking.turf_id),
+        event_type="BOOKING_RESCHEDULED",
+        data=resp.model_dump(),
+    )
+    return resp
 
 
 @router.delete("/bookings/{booking_id}")
@@ -1854,6 +2036,8 @@ async def pay_crm_booking(
             booking_id=b_uuid,
             payment_mode=payload.payment_mode,
             settled_amount=settled_dec,
+            cash_amount=_quantize_money(payload.cash_amount) if payload.cash_amount is not None else None,
+            upi_amount=_quantize_money(payload.upi_amount) if payload.upi_amount is not None else None,
         )
         inferred_ground = _infer_booking_ground_code(booking) or "MCGA"
         payment_rec = record_settlement_payment(
@@ -2062,6 +2246,8 @@ async def settle_match(
             booking_id=payload.booking_id,
             payment_mode=payload.payment_mode,
             settled_amount=settled_dec,
+            cash_amount=_quantize_money(payload.cash_amount) if payload.cash_amount is not None else None,
+            upi_amount=_quantize_money(payload.upi_amount) if payload.upi_amount is not None else None,
         )
         inferred_ground = _infer_booking_ground_code(booking) or "MCGA"
         payment_rec = record_settlement_payment(

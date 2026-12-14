@@ -48,13 +48,15 @@ class GroundConfig:
     is_active: bool = True
     facilities: List[str] = field(default_factory=list)
     weekend_surge_pct: float = 0.0
+    is_24_hours: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
-    def to_whatsapp_catalog_entry(self) -> Dict[str, Any]:
+    def to_whatsapp_catalog_entry(self, advance_per_hour: float = 100.0) -> Dict[str, Any]:
         """Maps ground config into WhatsApp catalog format."""
         sport_emoji = "⚽" if "foot" in self.sport_type.lower() else ("🏏" if "crick" in self.sport_type.lower() else "🏟️")
+        adv_int = int(round(advance_per_hour))
         return {
             "id": self.code,
             "title": f"{sport_emoji} {self.format_label}"[:24],
@@ -64,7 +66,7 @@ class GroundConfig:
             "day_rate": float(self.day_rate),
             "prime_rate": float(self.prime_rate),
             "physical_units": self.linked_ground_codes if self.linked_ground_codes else [self.code],
-            "description": f"₹{int(self.prime_rate)}/hr • {self.format_label} • ₹100/hr Adv"[:72],
+            "description": f"₹{int(self.prime_rate)}/hr • {self.format_label} • ₹{adv_int}/hr Adv"[:72],
         }
 
 
@@ -225,6 +227,7 @@ class GroundRegistry:
             is_active=bool(data.get("is_active", True)),
             facilities=data.get("facilities", []),
             weekend_surge_pct=float(data.get("weekend_surge_pct", 0.0)),
+            is_24_hours=bool(data.get("is_24_hours", False)),
         )
         self._grounds[code] = ground
         self._save_to_disk()
@@ -249,7 +252,7 @@ class GroundRegistry:
                     setattr(ground, k, int(v))
                 elif k in ("day_rate", "prime_rate", "weekend_surge_pct"):
                     setattr(ground, k, float(v))
-                elif k == "is_active":
+                elif k in ("is_active", "is_24_hours"):
                     setattr(ground, k, bool(v))
                 else:
                     setattr(ground, k, v)
@@ -282,18 +285,29 @@ class GroundRegistry:
         if not ground:
             return []
 
-        open_parts = [int(p) for p in ground.open_time.strip().split(":")]
-        close_parts = [int(p) for p in ground.close_time.strip().split(":")]
+        open_raw = (ground.open_time or "06:00").strip()
+        close_raw = (ground.close_time or "02:00").strip()
+        is_24h = (
+            bool(getattr(ground, "is_24_hours", False))
+            or (open_raw == "00:00" and close_raw in ("00:00", "23:59", "24:00"))
+        )
 
-        open_t = time(open_parts[0], open_parts[1])
-        close_t = time(close_parts[0], close_parts[1])
+        if is_24h:
+            start_dt = datetime.combine(target_date, time(0, 0))
+            end_dt = start_dt + timedelta(hours=24)
+        else:
+            open_parts = [int(p) for p in open_raw.split(":")]
+            close_parts = [int(p) for p in close_raw.split(":")]
 
-        start_dt = datetime.combine(target_date, open_t)
-        end_dt = datetime.combine(target_date, close_t)
+            open_t = time(open_parts[0] % 24, open_parts[1] if len(open_parts) > 1 else 0)
+            close_t = time(close_parts[0] % 24, close_parts[1] if len(close_parts) > 1 else 0)
 
-        # Cross-midnight handler: if close_time <= open_time, close_time is next day!
-        if close_t <= open_t:
-            end_dt += timedelta(days=1)
+            start_dt = datetime.combine(target_date, open_t)
+            end_dt = datetime.combine(target_date, close_t)
+
+            # Cross-midnight handler: if close_time <= open_time, close_time is next day!
+            if close_t <= open_t:
+                end_dt += timedelta(days=1)
 
         duration = timedelta(minutes=max(15, ground.slot_duration_minutes))
         slots: List[Dict[str, Any]] = []

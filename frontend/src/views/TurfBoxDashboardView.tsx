@@ -153,10 +153,10 @@ export const TurfBoxDashboardView: React.FC<TurfBoxDashboardViewProps> = ({
             type="button"
             onClick={onOpenNewBooking}
             data-testid="dashboard-new-booking-btn"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white text-teal-800 hover:bg-teal-50 text-xs font-extrabold shadow-sm"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white text-teal-800 hover:bg-teal-50 text-xs font-extrabold shadow-sm cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>+ New Booking</span>
+            <span>New Booking</span>
           </button>
 
           <button

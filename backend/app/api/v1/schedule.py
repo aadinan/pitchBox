@@ -183,6 +183,9 @@ async def get_day_timeline_card_image(
 
     cache_key = f"daycard:{turf_id}:{gid}:{match_d.isoformat()}"
 
+    from backend.app.services.tenant_config import get_turf_advance_per_hour
+    adv_per_hour = await get_turf_advance_per_hour(session, turf_id)
+
     buffer, elapsed_ms = await run_in_threadpool(
         PILScheduleGridRenderer.render_day_timeline_card,
         venue_name=turf_name,
@@ -190,6 +193,7 @@ async def get_day_timeline_card_image(
         match_date=match_d,
         slot_status_dict=slot_status_dict,
         hourly_rate=rate,
+        advance_rate=adv_per_hour,
         cache_key=cache_key,
     )
 

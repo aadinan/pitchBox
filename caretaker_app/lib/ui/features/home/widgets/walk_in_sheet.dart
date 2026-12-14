@@ -22,6 +22,8 @@ class WalkInSheet extends StatefulWidget {
     required String playerPhone,
     required double amount,
     required String paymentMode,
+    double? cashAmount,
+    double? upiAmount,
   }) onSubmit;
 
   @override
@@ -33,10 +35,22 @@ class _WalkInSheetState extends State<WalkInSheet> {
   final _nameController = TextEditingController();
   final _phoneController = TextEditingController();
   late final TextEditingController _amountController;
+  final _splitCashController = TextEditingController(text: '0');
+  final _splitUpiController = TextEditingController(text: '0');
 
   String _paymentMode = PaymentMode.cash;
   bool _submitting = false;
   String? _errorText;
+
+  double get _slotTotal => widget.slot.hourlyRate > 0 ? widget.slot.hourlyRate : 0.0;
+
+  double get _splitCash =>
+      double.tryParse(_splitCashController.text.trim()) ?? 0.0;
+  double get _splitUpi =>
+      double.tryParse(_splitUpiController.text.trim()) ?? 0.0;
+  double get _splitTotalCollected => _splitCash + _splitUpi;
+  double get _splitBalanceDue =>
+      (_slotTotal - _splitTotalCollected).clamp(0.0, double.infinity);
 
   @override
   void initState() {
@@ -45,13 +59,29 @@ class _WalkInSheetState extends State<WalkInSheet> {
         ? widget.slot.hourlyRate.toStringAsFixed(0)
         : '100';
     _amountController = TextEditingController(text: initialRate);
+    final half = (_slotTotal / 2).floor();
+    final rem = (_slotTotal - half).round();
+    if (_slotTotal > 0) {
+      _splitCashController.text = half.toString();
+      _splitUpiController.text = rem.toString();
+    }
+    _splitCashController.addListener(_onSplitChanged);
+    _splitUpiController.addListener(_onSplitChanged);
+  }
+
+  void _onSplitChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _splitCashController.removeListener(_onSplitChanged);
+    _splitUpiController.removeListener(_onSplitChanged);
     _nameController.dispose();
     _phoneController.dispose();
     _amountController.dispose();
+    _splitCashController.dispose();
+    _splitUpiController.dispose();
     super.dispose();
   }
 
@@ -62,12 +92,31 @@ class _WalkInSheetState extends State<WalkInSheet> {
       _errorText = null;
     });
     try {
-      final parsedAmount = double.tryParse(_amountController.text.trim()) ?? 0.0;
+      double amount;
+      double? cashAmount;
+      double? upiAmount;
+
+      if (_paymentMode == PaymentMode.payLater) {
+        amount = 0.0;
+        cashAmount = 0.0;
+        upiAmount = 0.0;
+      } else if (_paymentMode == PaymentMode.split) {
+        cashAmount = _splitCash;
+        upiAmount = _splitUpi;
+        amount = cashAmount + upiAmount;
+      } else {
+        amount = double.tryParse(_amountController.text.trim()) ?? 0.0;
+        cashAmount = _paymentMode == PaymentMode.cash ? amount : 0.0;
+        upiAmount = _paymentMode == PaymentMode.soundboxUpi ? amount : 0.0;
+      }
+
       await widget.onSubmit(
         playerName: _nameController.text.trim(),
         playerPhone: _phoneController.text.trim(),
-        amount: parsedAmount,
+        amount: amount,
         paymentMode: _paymentMode,
+        cashAmount: cashAmount,
+        upiAmount: upiAmount,
       );
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
@@ -78,6 +127,20 @@ class _WalkInSheetState extends State<WalkInSheet> {
         });
       }
     }
+  }
+
+  Widget _buildModeChip(String label, String value) {
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+      ),
+      selected: _paymentMode == value,
+      onSelected: (_) => setState(() {
+        _paymentMode = value;
+        _errorText = null;
+      }),
+    );
   }
 
   @override
@@ -194,46 +257,162 @@ class _WalkInSheetState extends State<WalkInSheet> {
                   },
                 ),
                 const SizedBox(height: 14),
-                Row(
+                const Text(
+                  'Payment Mode',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.inkSecondary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
-                    Expanded(
-                      child: ChoiceChip(
-                        label: const Center(child: Text('Cash')),
-                        selected: _paymentMode == PaymentMode.cash,
-                        onSelected: (_) =>
-                            setState(() => _paymentMode = PaymentMode.cash),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: ChoiceChip(
-                        label: const Center(child: Text('Soundbox UPI')),
-                        selected: _paymentMode == PaymentMode.soundboxUpi,
-                        onSelected: (_) => setState(
-                          () => _paymentMode = PaymentMode.soundboxUpi,
-                        ),
-                      ),
+                    _buildModeChip('Cash', PaymentMode.cash),
+                    _buildModeChip('Soundbox UPI', PaymentMode.soundboxUpi),
+                    _buildModeChip('Split (Cash + UPI)', PaymentMode.split),
+                    _buildModeChip(
+                      'Pay Later (After Play)',
+                      PaymentMode.payLater,
                     ),
                   ],
                 ),
                 const SizedBox(height: 14),
-                TextFormField(
-                  controller: _amountController,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  textInputAction: TextInputAction.done,
-                  decoration: const InputDecoration(
-                    labelText: 'Amount Collected Now (₹)',
-                    prefixText: '₹ ',
+                if (_paymentMode == PaymentMode.split) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: _splitCashController,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          textInputAction: TextInputAction.next,
+                          decoration: const InputDecoration(
+                            labelText: 'Cash ₹',
+                            prefixText: '₹ ',
+                          ),
+                          validator: (v) {
+                            final parsed = double.tryParse((v ?? '').trim());
+                            if (parsed == null || parsed < 0) {
+                              return 'Invalid';
+                            }
+                            return null;
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextFormField(
+                          controller: _splitUpiController,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          textInputAction: TextInputAction.done,
+                          decoration: const InputDecoration(
+                            labelText: 'UPI ₹',
+                            prefixText: '₹ ',
+                          ),
+                          validator: (v) {
+                            final parsed = double.tryParse((v ?? '').trim());
+                            if (parsed == null || parsed < 0) {
+                              return 'Invalid';
+                            }
+                            if ((_splitCash + parsed) <= 0) {
+                              return 'Enter > 0';
+                            }
+                            return null;
+                          },
+                        ),
+                      ),
+                    ],
                   ),
-                  validator: (v) {
-                    final parsed = double.tryParse((v ?? '').trim());
-                    if (parsed == null || parsed < 0) {
-                      return 'Enter a valid amount';
-                    }
-                    return null;
-                  },
-                ),
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF0FDF4),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFBBF7D0)),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Collected: ₹${_splitTotalCollected.toStringAsFixed(0)}',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.emeraldDark,
+                          ),
+                        ),
+                        Text(
+                          'Balance Due: ₹${_splitBalanceDue.toStringAsFixed(0)}',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: _splitBalanceDue > 0
+                                ? AppTheme.dangerRed
+                                : AppTheme.emeraldDark,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else if (_paymentMode == PaymentMode.payLater) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFFDE68A)),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Collected Now: ₹0',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF92400E),
+                          ),
+                        ),
+                        Text(
+                          'Balance Due: ₹${_slotTotal.toStringAsFixed(0)}',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.dangerRed,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else ...[
+                  TextFormField(
+                    controller: _amountController,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    textInputAction: TextInputAction.done,
+                    decoration: const InputDecoration(
+                      labelText: 'Amount Collected Now (₹)',
+                      prefixText: '₹ ',
+                    ),
+                    validator: (v) {
+                      final parsed = double.tryParse((v ?? '').trim());
+                      if (parsed == null || parsed < 0) {
+                        return 'Enter a valid amount';
+                      }
+                      return null;
+                    },
+                  ),
+                ],
                 if (_errorText != null) ...[
                   const SizedBox(height: 12),
                   Text(

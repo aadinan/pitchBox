@@ -1,6 +1,12 @@
+import 'dart:convert';
+
 import 'package:boxmypitch_caretaker/data/local/app_database.dart';
 import 'package:boxmypitch_caretaker/data/repositories/outbox_sync_repository.dart';
+import 'package:boxmypitch_caretaker/data/repositories/slot_repository.dart';
+import 'package:boxmypitch_caretaker/data/services/api_client.dart';
 import 'package:boxmypitch_caretaker/domain/models/outbox_mutation.dart';
+import 'package:boxmypitch_caretaker/domain/models/pitch_slot.dart';
+import 'package:boxmypitch_caretaker/domain/models/slot_status.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
@@ -210,5 +216,160 @@ void main() {
     expect(report.failed, 1);
     expect(report.remaining, 2);
     expect(executor.seenTypes, [OutboxMutationType.markNoShow]);
+  });
+
+  test('Split Payment and Pay Later walk-in bookings compute amounts and queue clean payloads', () async {
+    final slotRepo = SlotRepository(
+      db: db,
+      apiClient: ApiClient(),
+      outboxRepository: outboxRepo,
+      clock: () => DateTime.utc(2026, 12, 9, 14, 0, 0),
+    );
+
+    final openSlot1 = PitchSlot(
+      slotId: 'slot-split-1',
+      turfId: 'turf-1',
+      pitchName: '7s Pitch A',
+      groundId: 'MCGA',
+      startTime: DateTime.utc(2026, 12, 9, 18, 0),
+      endTime: DateTime.utc(2026, 12, 9, 19, 0),
+      status: SlotStatus.open,
+      hourlyRate: 1200,
+      updatedAt: DateTime.utc(2026, 12, 9, 14, 0),
+    );
+
+    // 1. Split Payment (Cash ₹500 + UPI ₹400 on ₹1200 slot -> ₹900 collected, ₹300 due)
+    await slotRepo.createWalkIn(
+      slot: openSlot1,
+      playerName: 'Split Squad',
+      playerPhone: '9876543210',
+      amountCollected: 900,
+      paymentMode: PaymentMode.split,
+      cashAmount: 500,
+      upiAmount: 400,
+      isOnline: false,
+    );
+
+    final splitRow = await db.getSlotById('slot-split-1');
+    expect(splitRow, isNotNull);
+    expect(splitRow!.advancePaid, 900);
+    expect(splitRow.balanceDue, 300);
+    expect(splitRow.status, 'BOOKED');
+
+    final openSlot2 = PitchSlot(
+      slotId: 'slot-paylater-1',
+      turfId: 'turf-1',
+      pitchName: '5s Pitch B',
+      groundId: 'MCGB',
+      startTime: DateTime.utc(2026, 12, 9, 19, 0),
+      endTime: DateTime.utc(2026, 12, 9, 20, 0),
+      status: SlotStatus.open,
+      hourlyRate: 1000,
+      updatedAt: DateTime.utc(2026, 12, 9, 14, 0),
+    );
+
+    // 2. Pay Later -> ₹0 collected, full ₹1000 balance due, status BOOKED
+    await slotRepo.createWalkIn(
+      slot: openSlot2,
+      playerName: 'Pay Later FC',
+      playerPhone: '9123456780',
+      amountCollected: 500, // ignored when PAY_LATER
+      paymentMode: PaymentMode.payLater,
+      isOnline: false,
+    );
+
+    final payLaterRow = await db.getSlotById('slot-paylater-1');
+    expect(payLaterRow, isNotNull);
+    expect(payLaterRow!.advancePaid, 0);
+    expect(payLaterRow.balanceDue, 1000);
+    expect(payLaterRow.status, 'BOOKED');
+
+    final queued = await outboxRepo.getPendingEntries();
+    expect(queued.length, 2);
+    final splitPayload = jsonDecode(queued[0].payloadJson) as Map<String, dynamic>;
+    expect(splitPayload['payment_mode'], PaymentMode.split);
+    expect(splitPayload['cash_amount'], 500);
+    expect(splitPayload['upi_amount'], 400);
+    expect(splitPayload['advance_paid'], 900);
+
+    final payLaterPayload = jsonDecode(queued[1].payloadJson) as Map<String, dynamic>;
+    expect(payLaterPayload['payment_mode'], PaymentMode.payLater);
+    expect(payLaterPayload['advance_paid'], 0);
+    expect(payLaterPayload['cash_amount'], 0);
+    expect(payLaterPayload['upi_amount'], 0);
+  });
+
+  test('ApiClient sends trusted_device and only triggers onUnauthorized on explicit HTTP 401', () async {
+    var unauthorizedCalls = 0;
+    Map<String, dynamic>? capturedLoginBody;
+
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.boxmypitch.in'));
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          if (options.path == '/api/v1/auth/login') {
+            capturedLoginBody = Map<String, dynamic>.from(options.data as Map);
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: {'access_token': 'tok-90d', 'user': {'role': 'CARETAKER'}},
+              ),
+            );
+            return;
+          }
+          if (options.path == '/offline-test') {
+            handler.reject(
+              DioException(
+                requestOptions: options,
+                type: DioExceptionType.connectionError,
+                message: 'No internet',
+              ),
+              true,
+            );
+            return;
+          }
+          if (options.path == '/unauthorized-test') {
+            handler.reject(
+              DioException(
+                requestOptions: options,
+                type: DioExceptionType.badResponse,
+                response: Response(
+                  requestOptions: options,
+                  statusCode: 401,
+                  data: {'detail': 'Token expired'},
+                ),
+              ),
+              true,
+            );
+            return;
+          }
+          handler.next(options);
+        },
+      ),
+    );
+
+    final client = ApiClient(
+      dio: dio,
+      onUnauthorized: () => unauthorizedCalls++,
+    );
+
+    // 1. Login sends trusted_device: true by default
+    await client.login(mobile: '9999999999', password: 'secret', trustedDevice: true);
+    expect(capturedLoginBody?['trusted_device'], isTrue);
+
+    // 2. Network / offline error must NOT trigger onUnauthorized
+    await expectLater(
+      () => client.dio.get<dynamic>('/offline-test'),
+      throwsA(isA<DioException>()),
+    );
+    expect(unauthorizedCalls, 0);
+
+    // 3. Explicit HTTP 401 badResponse MUST trigger onUnauthorized
+    await expectLater(
+      () => client.dio.get<dynamic>('/unauthorized-test'),
+      throwsA(isA<DioException>()),
+    );
+    expect(unauthorizedCalls, 1);
   });
 }
