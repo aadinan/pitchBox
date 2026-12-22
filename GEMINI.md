@@ -1,5 +1,7 @@
 # Project Guidelines & Continuous Evolution
 
+> **UI, Branding & PIL Contract:** Read [/DESIGN.md](DESIGN.md) for all UI, branding, WhatsApp copy, and PIL image generation tasks.
+
 ## End-of-Task / Continuous Learning Rule
 Whenever completing a milestone, complex feature, or resolving a non-obvious bug:
 1. Identify any verified CLI flags, runtime workarounds, or configuration edge cases discovered.

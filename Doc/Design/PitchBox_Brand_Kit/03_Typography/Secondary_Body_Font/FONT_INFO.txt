@@ -1,6 +1,0 @@
-FONT: Inter
-WEIGHTS USED: Regular (400), Medium (500), SemiBold (600), Bold (700)
-LICENSE: SIL OFL 1.1 — Free for commercial use
-DOWNLOAD: https://fonts.google.com/specimen/Inter
-USAGE: All UI text, body copy, labels, captions, WhatsApp messages
-NOTES: Default system fallback stack: Inter, system-ui, -apple-system, sans-serif

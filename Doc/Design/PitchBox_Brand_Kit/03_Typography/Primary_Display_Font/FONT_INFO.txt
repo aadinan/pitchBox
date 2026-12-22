@@ -1,6 +1,0 @@
-FONT: Plus Jakarta Sans
-WEIGHTS USED: ExtraBold (800), Bold (700)
-LICENSE: SIL OFL 1.1 — Free for commercial use
-DOWNLOAD: https://fonts.google.com/specimen/Plus+Jakarta+Sans
-USAGE: Logo wordmark, hero headings, display type
-LETTER-SPACING: -1.7px to -2px for logo/display

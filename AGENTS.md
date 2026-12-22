@@ -2,6 +2,8 @@
 
 Welcome to the **PitchBox** repository. All autonomous AI agents, coding assistants, and subagents operating within this workspace **must** adhere strictly to the invariants, architectural patterns, state machines, and operational guidelines detailed below.
 
+> **UI, Branding & PIL Contract:** Read [/DESIGN.md](DESIGN.md) for all UI, branding, WhatsApp copy, and PIL image generation tasks.
+
 ---
 
 ## 1. System Overview & Core Philosophy
