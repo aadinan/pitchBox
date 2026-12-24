@@ -61,6 +61,7 @@ class ApiClient {
     required String mobile,
     required String password,
     bool trustedDevice = true,
+    String acceptedTermsVersion = '2026-12-v2',
   }) async {
     final response = await dio.post<dynamic>(
       AppConfig.loginEndpoint,
@@ -68,6 +69,7 @@ class ApiClient {
         'mobile': mobile.trim(),
         'password': password,
         'trusted_device': trustedDevice,
+        'accepted_terms_version': acceptedTermsVersion,
       },
     );
     return _asMap(response.data);

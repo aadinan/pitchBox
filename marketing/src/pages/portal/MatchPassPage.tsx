@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Calendar,
@@ -25,6 +25,7 @@ import {
 } from '../../components/portal/PortalStates';
 
 export function MatchPassPage() {
+  const navigate = useNavigate();
   const { id = '' } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const location = useLocation();
@@ -37,6 +38,7 @@ export function MatchPassPage() {
   const [loading, setLoading] = useState(!statePass);
   const [error, setError] = useState<string | null>(null);
   const [slowLoading, setSlowLoading] = useState(false);
+  const [slowTimedOut, setSlowTimedOut] = useState(false);
   const [isOffline, setIsOffline] = useState(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
@@ -45,7 +47,9 @@ export function MatchPassPage() {
     if (!id) return;
     setLoading(true);
     setError(null);
+    setSlowTimedOut(false);
     const slowTimer = window.setTimeout(() => setSlowLoading(true), 3000);
+    const timeoutTimer = window.setTimeout(() => setSlowTimedOut(true), 10000);
 
     try {
       // If redirected back from Cashfree with lock_id/order_id, verify first
@@ -68,7 +72,9 @@ export function MatchPassPage() {
       );
     } finally {
       window.clearTimeout(slowTimer);
+      window.clearTimeout(timeoutTimer);
       setSlowLoading(false);
+      setSlowTimedOut(false);
       setLoading(false);
     }
   }, [id, lockIdParam, orderIdParam]);
@@ -108,8 +114,10 @@ export function MatchPassPage() {
           <div className="mb-4">
             <SlowNetworkBanner
               steps={['Verifying Payment', 'Issuing Match Pass', 'Rendering QR']}
-              activeIndex={1}
-              timedOut={false}
+              activeIndex={slowTimedOut ? 2 : 1}
+              timedOut={slowTimedOut}
+              onRetry={() => void loadPass()}
+              onKeepWaiting={() => setSlowTimedOut(false)}
             />
           </div>
         )}
@@ -140,9 +148,7 @@ export function MatchPassPage() {
               primaryLabel="Retry"
               onPrimary={() => void loadPass()}
               secondaryLabel="Back to Turfs"
-              onSecondary={() => {
-                window.location.href = '/turfs';
-              }}
+              onSecondary={() => navigate('/turfs')}
             />
           </div>
         ) : (

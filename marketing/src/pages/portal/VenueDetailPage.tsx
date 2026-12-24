@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
@@ -35,6 +35,7 @@ import { CheckoutDrawer } from '../../components/portal/CheckoutDrawer';
 const POLL_INTERVAL_MS = 15000;
 
 export function VenueDetailPage() {
+  const navigate = useNavigate();
   const { slug = '' } = useParams<{ slug: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -447,6 +448,7 @@ export function VenueDetailPage() {
             activeIndex={slowTimedOut ? 2 : 1}
             timedOut={slowTimedOut}
             onRetry={() => void loadSlots()}
+            onKeepWaiting={() => setSlowTimedOut(false)}
           />
         )}
 
@@ -461,7 +463,7 @@ export function VenueDetailPage() {
             primaryLabel="Retry"
             onPrimary={() => void loadSlots()}
             secondaryLabel="Browse Other Turfs"
-            onSecondary={() => window.history.back()}
+            onSecondary={() => navigate('/turfs')}
           />
         ) : !data || data.pitches.length === 0 ? (
           <PortalEmptyCard
@@ -469,7 +471,7 @@ export function VenueDetailPage() {
             title="No pitches open for booking yet"
             description="This venue has not published active pitches yet. Check back soon or explore nearby arenas."
             ctaLabel="Browse Other Turfs"
-            onCta={() => window.history.back()}
+            onCta={() => navigate('/turfs')}
           />
         ) : groupedSlots.length === 0 ? (
           <PortalNoResultsCard

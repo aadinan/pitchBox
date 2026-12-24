@@ -303,6 +303,7 @@ export function TurfDiscoveryPage() {
               activeIndex={slowTimedOut ? 2 : 1}
               timedOut={slowTimedOut}
               onRetry={() => void loadVenues()}
+              onKeepWaiting={() => setSlowTimedOut(false)}
             />
           </div>
         )}

@@ -1409,13 +1409,22 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={fetchOverview}
-            className="min-h-[44px] px-4 rounded-brand-md bg-white border border-[#D97706]/40 text-xs font-semibold text-[#92400E] cursor-pointer"
-          >
-            Retry Now
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsSlowNetwork(false)}
+              className="min-h-[44px] px-4 rounded-brand-md bg-white/80 border border-[#D97706]/30 text-xs font-semibold text-[#92400E] cursor-pointer"
+            >
+              Keep Waiting
+            </button>
+            <button
+              type="button"
+              onClick={fetchOverview}
+              className="min-h-[44px] px-4 rounded-brand-md bg-white border border-[#D97706]/40 text-xs font-semibold text-[#92400E] cursor-pointer"
+            >
+              Retry Now
+            </button>
+          </div>
         </div>
       )}
 

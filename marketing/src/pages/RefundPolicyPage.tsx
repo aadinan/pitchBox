@@ -207,6 +207,20 @@ export function RefundPolicyPage() {
                     Support Hours: {SITE_CONFIG.supportHours} ·{' '}
                     {SITE_CONFIG.physicalAddress}
                   </p>
+                  <div className="mt-4 flex flex-wrap gap-2.5 border-t border-surface-border pt-4">
+                    <Link
+                      to="/turfs"
+                      className="inline-flex min-h-[44px] items-center rounded-brand-md bg-brand-forest px-4 py-2 text-xs font-semibold text-white hover:bg-brand-brunswick"
+                    >
+                      Browse Open Turfs
+                    </Link>
+                    <Link
+                      to="/terms"
+                      className="inline-flex min-h-[44px] items-center rounded-brand-md border border-surface-border bg-white px-4 py-2 text-xs font-semibold text-brand-obsidian hover:bg-surface-cardMuted"
+                    >
+                      Terms &amp; Partner Agreement
+                    </Link>
+                  </div>
                 </div>
               </div>
             </section>

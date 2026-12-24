@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../../../../core/theme/app_theme.dart';
 import '../../../../domain/models/pitch_slot.dart';
 import '../../../../domain/models/slot_status.dart';
 
@@ -64,6 +65,7 @@ class SlotCard extends StatelessWidget {
                         fontSize: 13,
                         fontWeight: FontWeight.w800,
                         color: style.textColor,
+                        fontFeatures: AppTheme.tabularFigures,
                       ),
                     ),
                   ),
@@ -138,6 +140,7 @@ class SlotCard extends StatelessWidget {
                         fontSize: 11,
                         fontWeight: FontWeight.w800,
                         color: style.textColor,
+                        fontFeatures: AppTheme.tabularFigures,
                       ),
                     ),
                   ),
@@ -148,6 +151,7 @@ class SlotCard extends StatelessWidget {
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
                         color: style.accentColor,
+                        fontFeatures: AppTheme.tabularFigures,
                       ),
                     )
                   else if (slot.hourlyRate > 0)
@@ -157,6 +161,7 @@ class SlotCard extends StatelessWidget {
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: style.textColor.withValues(alpha: 0.78),
+                        fontFeatures: AppTheme.tabularFigures,
                       ),
                     ),
                 ],
