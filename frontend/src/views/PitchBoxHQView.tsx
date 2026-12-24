@@ -26,13 +26,14 @@ import {
 } from 'lucide-react';
 import { AuthUser } from '../types/turfbox';
 import { formatINR } from '../utils/formatters';
+import { OwnerDashboardView } from './OwnerDashboardView';
 
 interface PitchBoxHQViewProps {
   currentUser: AuthUser;
   onSignOut: () => void;
 }
 
-type HQTab = 'directory' | 'onboard' | 'revenue' | 'integrations' | 'observability';
+type HQTab = 'analytics' | 'directory' | 'onboard' | 'revenue' | 'integrations' | 'observability';
 
 interface BookingEventItem {
   id: number;
@@ -1024,6 +1025,20 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
           <nav className="flex items-center gap-1 min-w-max">
             <button
               type="button"
+              data-testid="hq-tab-analytics"
+              onClick={() => setActiveTab('analytics')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer ${
+                activeTab === 'analytics'
+                  ? 'bg-action-primary text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <TrendingUp className="w-3.5 h-3.5" />
+              <span>Channel &amp; Venue Analytics</span>
+            </button>
+
+            <button
+              type="button"
               data-testid="hq-tab-directory"
               onClick={() => setActiveTab('directory')}
               className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer ${
@@ -1093,6 +1108,15 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
             </button>
           </nav>
         </div>
+
+        {/* TAB: Channel & Venue Analytics (Upgraded OwnerDashboardView) */}
+        {activeTab === 'analytics' && (
+          <OwnerDashboardView
+            currentUser={currentUser}
+            userRole={currentUser.role}
+            onSignOut={onSignOut}
+          />
+        )}
 
         {/* TAB (a): Tenant Directory & Kill Switch */}
         {activeTab === 'directory' && (

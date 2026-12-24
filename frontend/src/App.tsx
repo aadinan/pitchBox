@@ -1233,7 +1233,14 @@ const VenueCrmWorkspace: React.FC<VenueCrmWorkspaceProps> = ({
             ) : activeTab === 'settings' ? (
               <TurfBoxSystemSettingsView />
             ) : activeTab === 'owner' ? (
-              <OwnerDashboardView slots={slots} turfId={activeTurfId} />
+              <OwnerDashboardView
+                slots={slots}
+                turfId={activeTurfId}
+                currentUser={currentUser}
+                userRole={currentUser?.role}
+                onNavigateBack={() => setActiveTab('dashboard')}
+                onSignOut={onSignOut}
+              />
             ) : activeTab === 'dashboard' ? (
               <TurfBoxDashboardView
                 snapshot={financialSnapshot}
