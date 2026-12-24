@@ -11,26 +11,12 @@ export function Footer() {
         <div className="grid grid-cols-1 gap-10 md:grid-cols-2 lg:grid-cols-4">
           {/* Brand & Legal Entity */}
           <div className="lg:col-span-2">
-            <Link to="/" className="inline-flex items-center gap-2.5">
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-600 to-teal-600 text-white shadow-apple-sm">
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  className="h-5 w-5"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="3" y="4" width="18" height="16" rx="2.5" />
-                  <line x1="12" y1="4" x2="12" y2="20" />
-                  <circle cx="12" cy="12" r="2.75" />
-                </svg>
-              </span>
-              <span className="text-lg font-bold tracking-tight text-slate-900">
-                {SITE_CONFIG.brandName}
-              </span>
+            <Link to="/" className="inline-flex items-center py-1" aria-label="BoxMyPitch Home">
+              <img
+                src="/boxmypitch-wordmark.png"
+                alt="BoxMyPitch"
+                className="h-10 w-auto min-w-[152px] object-contain"
+              />
             </Link>
 
             <p className="mt-4 max-w-md text-sm leading-relaxed text-slate-600">

@@ -22,12 +22,20 @@ from backend.app.models.booking import Booking
 from backend.app.models.turf import Turf
 from backend.app.models.pitch import Pitch
 from backend.app.models.slot import Slot
-from backend.app.services.pil_grid import PILScheduleGridRenderer
+from backend.app.services.pil_grid import (
+    IST,
+    PILScheduleGridRenderer,
+    build_day_slot_status_ist,
+    build_week_slot_matrix_ist,
+    to_ist,
+)
 from backend.app.services.whatsapp_deck import GROUND_CATALOG, GroundId
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Schedule Grid & Public Availability"])
+
+_NO_CACHE_HEADER = "no-store, no-cache, must-revalidate, max-age=0"
 
 _INACTIVE_PASS_STATUSES = frozenset({
     "CANCELLED",
@@ -159,29 +167,26 @@ async def get_day_timeline_card_image(
     ground_name = ground_info["title"]
     rate = float(ground_info["hourly_rate"])
 
-    match_d = target_date or datetime.now(timezone.utc).date()
+    match_d = target_date or datetime.now(IST).date()
 
-    # Query existing slots for this day from DB if available
-    start_dt = datetime(match_d.year, match_d.month, match_d.day, 0, 0, 0, tzinfo=timezone.utc)
-    end_dt = start_dt + timedelta(days=1, hours=4)  # extend to 4 AM next morning for cross-midnight
+    # Query existing slots for this IST day (00:00 IST on match_d through 04:00 IST next morning)
+    day_start_ist = datetime(match_d.year, match_d.month, match_d.day, 0, 0, 0, tzinfo=IST)
+    day_end_ist = day_start_ist + timedelta(days=1, hours=4)
+    start_dt = day_start_ist.astimezone(timezone.utc)
+    end_dt = day_end_ist.astimezone(timezone.utc)
 
     stmt_slots = (
         select(Slot)
         .where(
             Slot.turf_id == turf_id,
-            Slot.start_time >= start_dt,
+            Slot.end_time > start_dt,
             Slot.start_time < end_dt,
         )
     )
     res_slots = await session.execute(stmt_slots)
     db_slots = res_slots.scalars().all()
 
-    slot_status_dict: Dict[str, str] = {}
-    for s in db_slots:
-        time_key = s.start_time.strftime("%H:%M")
-        slot_status_dict[time_key] = s.status
-
-    cache_key = f"daycard:{turf_id}:{gid}:{match_d.isoformat()}"
+    slot_status_dict: Dict[str, str] = build_day_slot_status_ist(db_slots, match_d)
 
     from backend.app.services.tenant_config import get_turf_advance_per_hour
     adv_per_hour = await get_turf_advance_per_hour(session, turf_id)
@@ -194,7 +199,7 @@ async def get_day_timeline_card_image(
         slot_status_dict=slot_status_dict,
         hourly_rate=rate,
         advance_rate=adv_per_hour,
-        cache_key=cache_key,
+        cache_key=None,
     )
 
     return Response(
@@ -202,7 +207,7 @@ async def get_day_timeline_card_image(
         media_type="image/png",
         headers={
             "X-Render-Time-Ms": f"{elapsed_ms:.2f}",
-            "Cache-Control": "public, max-age=60",
+            "Cache-Control": _NO_CACHE_HEADER,
         },
     )
 
@@ -237,21 +242,22 @@ async def get_schedule_grid_image(
             pitch_id = first_pitch.id
             pitch_name = first_pitch.name
 
-    # 3. Compute Date Range (7 days)
+    # 3. Compute Date Range (7 days in IST converted to UTC for DB query)
     if not start_date:
-        start_date = datetime.now(timezone.utc).date()
-    end_date = start_date + timedelta(days=7)
+        start_date = datetime.now(IST).date()
 
-    start_dt = datetime(start_date.year, start_date.month, start_date.day, 0, 0, 0, tzinfo=timezone.utc)
-    end_dt = datetime(end_date.year, end_date.month, end_date.day, 23, 59, 59, tzinfo=timezone.utc)
+    week_start_ist = datetime(start_date.year, start_date.month, start_date.day, 0, 0, 0, tzinfo=IST)
+    week_end_ist = week_start_ist + timedelta(days=7, hours=4)
+    start_dt = week_start_ist.astimezone(timezone.utc)
+    end_dt = week_end_ist.astimezone(timezone.utc)
 
     # 4. Fetch Slots
     stmt_slots = (
         select(Slot)
         .where(
             Slot.turf_id == turf_id,
-            Slot.start_time >= start_dt,
-            Slot.start_time <= end_dt,
+            Slot.end_time > start_dt,
+            Slot.start_time < end_dt,
         )
     )
     if pitch_id:
@@ -260,17 +266,10 @@ async def get_schedule_grid_image(
     res_slots = await session.execute(stmt_slots)
     slots = res_slots.scalars().all()
 
-    # 5. Build Slot Status Matrix
-    slot_matrix: Dict[Tuple[int, int], str] = {}
-    for slot in slots:
-        day_offset = (slot.start_time.date() - start_date).days
-        hour = slot.start_time.hour
-        if 0 <= day_offset < 7 and 6 <= hour <= 24:
-            slot_matrix[(day_offset, hour)] = slot.status
+    # 5. Build IST Slot Status Matrix (expanding multi-hour slots across every covered hour)
+    slot_matrix: Dict[Tuple[int, int], str] = build_week_slot_matrix_ist(slots, start_date)
 
-    cache_key = f"{turf_id}:{pitch_id}:{start_date.isoformat()}"
-
-    # 6. Render PIL Grid
+    # 6. Render PIL Grid (no stale cache so live updates & IST timestamp render fresh)
     buffer, elapsed_ms = await run_in_threadpool(
         PILScheduleGridRenderer.render_7day_grid,
         turf_name=turf.name,
@@ -279,7 +278,7 @@ async def get_schedule_grid_image(
         slot_status_matrix=slot_matrix,
         standard_rate=float(turf.hourly_rate_standard),
         prime_rate=float(turf.hourly_rate_prime),
-        cache_key=cache_key,
+        cache_key=None,
     )
 
     return Response(
@@ -287,7 +286,7 @@ async def get_schedule_grid_image(
         media_type="image/png",
         headers={
             "X-Render-Time-Ms": f"{elapsed_ms:.2f}",
-            "Cache-Control": "public, max-age=60",
+            "Cache-Control": _NO_CACHE_HEADER,
         },
     )
 
@@ -378,18 +377,21 @@ async def get_match_pass_image(
     slot_start = getattr(slot, "start_time", None) if slot else getattr(booking, "start_time", None)
     slot_end = getattr(slot, "end_time", None) if slot else getattr(booking, "end_time", None)
     if isinstance(slot_start, datetime):
-        m_date = slot_start.strftime("%Y-%m-%d")
-        s_time = slot_start.strftime("%I:%M %p")
+        slot_start_ist = to_ist(slot_start)
+        m_date = slot_start_ist.strftime("%a, %d %b %Y")
+        s_time = slot_start_ist.strftime("%I:%M %p")
         if isinstance(slot_end, datetime):
-            e_time = slot_end.strftime("%I:%M %p")
+            e_time = to_ist(slot_end).strftime("%I:%M %p")
         else:
-            e_time = (slot_start + timedelta(hours=1)).strftime("%I:%M %p")
+            e_time = (slot_start_ist + timedelta(hours=1)).strftime("%I:%M %p")
     else:
         raw_date = getattr(booking, "match_date", None) or getattr(booking, "date", None)
-        if isinstance(raw_date, (datetime, date)):
-            m_date = raw_date.strftime("%Y-%m-%d")
+        if isinstance(raw_date, datetime):
+            m_date = to_ist(raw_date).strftime("%a, %d %b %Y")
+        elif isinstance(raw_date, date):
+            m_date = raw_date.strftime("%a, %d %b %Y")
         else:
-            m_date = str(raw_date) if raw_date else datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            m_date = str(raw_date) if raw_date else datetime.now(IST).strftime("%a, %d %b %Y")
         s_time = str(slot_start) if slot_start else "00:00"
         e_time = str(slot_end) if slot_end else "01:00"
 
@@ -464,6 +466,6 @@ async def get_match_pass_image(
         media_type="image/png",
         headers={
             "X-Render-Time-Ms": f"{elapsed_ms:.2f}",
-            "Cache-Control": "private, no-store",
+            "Cache-Control": _NO_CACHE_HEADER,
         },
     )

@@ -19,6 +19,8 @@ class UserAuthProfile(BaseModel):
     turf_id: str | None = None
     is_demo: bool = False
     must_reset_password: bool = False
+    terms_accepted_at: str | None = None
+    terms_version: str | None = None
 
 
 class StaffUserRecord(BaseModel):
@@ -35,6 +37,10 @@ class StaffUserRecord(BaseModel):
     turf_id: str | None = None
     is_demo: bool = False
     must_reset_password: bool = False
+    terms_accepted_at: str | None = None
+    terms_version: str | None = None
+    terms_accepted_ip: str | None = None
+    terms_accepted_ua: str | None = None
 
 
 class StaffUserPublic(BaseModel):

@@ -216,15 +216,19 @@ export const PublicBookingPortalView: React.FC<PublicBookingPortalViewProps> = (
     >
       <div>
         {/* 1. Header Bar */}
-        <header className="bg-[#0D1322] border-b border-gray-800 px-4 py-4">
+        <header className="bg-brand-obsidian border-b border-surface-borderDark px-4 py-4">
           <div className="max-w-5xl mx-auto flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <span className="h-3 w-3 rounded-full bg-[#10B981] shadow-[0_0_12px_#10B981]" />
-              <span className="text-2xl font-black tracking-tight text-[#10B981]">
+              <img
+                src="/boxmypitch-icon.png"
+                alt="BoxMyPitch"
+                className="h-8 w-8 rounded-lg object-cover shrink-0"
+              />
+              <span className="text-2xl font-bold tracking-tight text-brand-frost">
                 BoxMyPitch
               </span>
             </div>
-            <p className="text-sm font-bold text-gray-300">
+            <p className="text-sm font-semibold text-gray-300">
               Book your pitch in seconds via WhatsApp
             </p>
           </div>

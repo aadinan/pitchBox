@@ -4,8 +4,8 @@
   "description": "High-contrast outdoor slot calendar, Dual-Pill Live Switch, and match check-in dashboard.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#090D16",
-  "theme_color": "#10B981",
+  "background_color": "#F8F7F4",
+  "theme_color": "#004D40",
   "orientation": "portrait",
   "icons": [
     {
@@ -19,6 +19,12 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
+    },
+    {
+      "src": "/boxmypitch-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
     }
   ]
 }

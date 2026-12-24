@@ -6,38 +6,61 @@ export function TermsPage() {
     <div className="py-12 sm:py-16 lg:py-20">
       <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
         <div className="surface-card rounded-3xl p-6 sm:p-10 lg:p-12">
-          <span className="inline-flex rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
-            Legal &amp; Compliance
+          <span className="inline-flex rounded-full bg-brand-frost px-3 py-1 text-xs font-semibold text-brand-brunswick">
+            Legal &amp; Partner Agreement · Version 2026-12-v2
           </span>
-          <h1 className="mt-4 text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl">
-            Terms of Service
+          <h1 className="mt-4 text-3xl font-extrabold tracking-tight text-brand-obsidian sm:text-4xl">
+            Terms of Service &amp; Partner Agreement
           </h1>
           <p className="mt-2 text-sm text-slate-500">
-            Effective Date: January 1, 2025 · Entity: {SITE_CONFIG.legalName} (
-            {SITE_CONFIG.entityType})
+            Effective Date: December 24, 2026 · Version: <span className="font-mono font-semibold text-brand-obsidian">2026-12-v2</span> · Entity:{' '}
+            {SITE_CONFIG.legalName} ({SITE_CONFIG.entityType})
           </p>
 
           <div className="mt-8 space-y-8 text-sm leading-relaxed text-slate-600">
             <section>
-              <h2 className="text-lg font-bold text-slate-900">
-                1. Acceptance &amp; Scope of Agreement
+              <h2 className="text-lg font-bold text-brand-obsidian">
+                1. Acceptance, Deemed Consent &amp; Section 10A IT Act Electronic Telemetry
               </h2>
               <p className="mt-2">
-                These Terms of Service (“Terms”) govern your access to and use of the
-                website <strong>https://boxmypitch.in</strong>, the web application{' '}
-                <strong>https://app.boxmypitch.in</strong>, the WhatsApp Booking Bot, and
-                all related booking automation, Match Pass generation, and Caretaker POS
-                services (collectively, the “Platform”) operated by{' '}
-                <strong>{SITE_CONFIG.legalName}</strong>, having its principal place of
-                business at <strong>{SITE_CONFIG.physicalAddress}</strong> (“BoxMyPitch”,
-                “we”, “us”, or “our”). By accessing the Platform as a turf owner,
-                caretaker, or player (“User”), you unconditionally agree to be bound by
-                these Terms.
+                These Terms of Service &amp; Partner Agreement (“Terms”) govern your access
+                to and use of the website <strong>https://boxmypitch.in</strong>, the web
+                CRM and Owner HQ application <strong>https://app.boxmypitch.in</strong>,
+                the Caretaker Mobile App, the WhatsApp Booking Bot, and all related booking
+                automation, Match Pass generation, and POS services (collectively, the
+                “Platform”) operated by <strong>{SITE_CONFIG.legalName}</strong>, having
+                its principal place of business at{' '}
+                <strong>{SITE_CONFIG.physicalAddress}</strong> (“BoxMyPitch”, “we”, “us”,
+                or “our”).
               </p>
+              <p className="mt-2">
+                <strong>Automatic &amp; Deemed Acceptance:</strong> By signing in to any
+                BoxMyPitch account, onboarding a turf facility, logging a booking, or
+                continuing to access or use the Platform as a turf owner, partner, manager,
+                caretaker, or player (“User”), you automatically and unconditionally accept
+                and agree to be legally bound by these Terms, including all applicable
+                Platform Fees and future fee revisions.
+              </p>
+              <div className="mt-3 rounded-2xl border border-brand-forest/20 bg-brand-frost/50 p-4 text-xs leading-relaxed text-brand-obsidian">
+                <p className="font-bold text-brand-brunswick">
+                  Electronic Contract Validity &amp; Audit Telemetry Notice (Section 10A, IT Act, 2000)
+                </p>
+                <p className="mt-1 text-slate-700">
+                  This document is an electronic record under the Information Technology
+                  Act, 2000 and does not require physical or wet-ink signatures. Pursuant
+                  to <strong>Section 10A of the Information Technology Act, 2000</strong>{' '}
+                  (validity of contracts formed through electronic means), each login or
+                  continued session automatically records verifiable electronic acceptance
+                  telemetry—including the exact UTC/IST acceptance timestamp, active Terms
+                  version (<span className="font-mono font-semibold">2026-12-v2</span>),
+                  originating client IP address, and browser/device User-Agent—which
+                  constitutes conclusive, legally binding evidence of your consent.
+                </p>
+              </div>
             </section>
 
             <section>
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-lg font-bold text-brand-obsidian">
                 2. Intermediary Disclaimer (Section 79 of the IT Act, 2000 &amp; IT Rules,
                 2021)
               </h2>
@@ -59,41 +82,60 @@ export function TermsPage() {
             </section>
 
             <section>
-              <h2 className="text-lg font-bold text-slate-900">
-                3. Pricing, Platform Fees &amp; Cashfree Easy Split Settlement
+              <h2 className="text-lg font-bold text-brand-obsidian">
+                3. Universal Platform Fees, Unilateral Fee Revisions &amp; Cashfree Settlement
               </h2>
-              <ul className="mt-2 list-disc space-y-2 pl-5">
+              <ul className="mt-2 list-disc space-y-2.5 pl-5">
                 <li>
-                  <strong>Starter Launch Offer:</strong> Newly onboarded Venue Operators
-                  receive their first 100 confirmed bookings completely free of BoxMyPitch
-                  platform fees (₹0 setup fee, ₹0 monthly SaaS fee).
+                  <strong>Universal Per-Hour Platform Fee Across All Channels:</strong>{' '}
+                  Unless covered by an active written promotional waiver, BoxMyPitch
+                  charges a universal Platform Fee of{' '}
+                  <strong className="tabular-nums text-brand-obsidian">
+                    INR 20 + applicable GST per booked hour
+                  </strong>{' '}
+                  on every confirmed booking recorded or processed across{' '}
+                  <strong>all booking channels</strong>, including{' '}
+                  <strong>
+                    WhatsApp Booking Bot, Walk-In, Caretaker POS, Web CRM, and Bulk
+                    bookings
+                  </strong>
+                  .
                 </li>
                 <li>
-                  <strong>Standard Pay-As-You-Grow Pricing:</strong> After completion of
-                  the first 100 bookings, BoxMyPitch charges a platform fee of{' '}
-                  <strong>₹20 per booked hour</strong> on each confirmed booking processed
-                  through the Platform.
+                  <strong>Unilateral Fee Revision Right:</strong> BoxMyPitch expressly
+                  reserves the unilateral right to revise, modify, or increase Platform
+                  Fees, convenience charges, or commercial pricing tiers at any time{' '}
+                  <strong>without requiring prior partner approval</strong>. Any revised
+                  fee structure shall take immediate effect upon publication on{' '}
+                  <strong>https://boxmypitch.in/terms</strong> or upon intimation to the
+                  Venue Operator via email or WhatsApp. Continued login or use of the
+                  Platform after publication or intimation constitutes automatic, deemed
+                  acceptance of the revised fees.
                 </li>
                 <li>
-                  <strong>Payment Split Authorization:</strong> Venue Operators expressly
-                  authorize BoxMyPitch and our payment gateway partner, Cashfree Payments
-                  India Pvt. Ltd. (“Cashfree”), to collect player UPI booking advances and
-                  automatically split settlements via Cashfree Easy Split (for example,
-                  routing ₹80/hr to the Venue Operator’s bank account and ₹20/hr to
-                  BoxMyPitch out of a ₹100/hr advance, subject to applicable gateway
-                  charges and statutory taxes).
+                  <strong>Payment Split &amp; Auto-Offset Authorization:</strong> Venue
+                  Operators expressly authorize BoxMyPitch and our payment gateway partner,
+                  Cashfree Payments India Pvt. Ltd. (“Cashfree”), to collect online player
+                  booking advances and automatically split settlements via Cashfree Easy
+                  Split (deducting the applicable Platform Fee plus GST and routing the
+                  partner’s net share directly to their verified bank account, subject to
+                  gateway charges and statutory taxes). Platform Fees accrued on offline
+                  channels (Walk-In, Caretaker POS, CRM, and Bulk) may be automatically
+                  reconciled via the Partner Auto-Offset Ledger or periodic settlement
+                  invoices.
                 </li>
                 <li>
                   <strong>Balance Collection:</strong> Any remaining turf rental balance
                   payable at the venue is collected directly by the Venue Operator or
-                  their caretaker. BoxMyPitch has no responsibility for unpaid on-site
-                  balances or cash discrepancies at the venue.
+                  their caretaker via cash or venue Soundbox UPI. BoxMyPitch has no
+                  responsibility for unpaid on-site balances or cash discrepancies at the
+                  venue.
                 </li>
               </ul>
             </section>
 
             <section>
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-lg font-bold text-brand-obsidian">
                 4. Explicit Disclaimer of Venue, Safety &amp; Force Majeure Liability
               </h2>
               <p className="mt-2">
@@ -132,26 +174,44 @@ export function TermsPage() {
             </section>
 
             <section>
-              <h2 className="text-lg font-bold text-slate-900">
-                5. Cancellations, Vouchers &amp; Refund Policy
+              <h2 className="text-lg font-bold text-brand-obsidian">
+                5. 3-Tier Cancellation, Reschedule &amp; Voucher Policy
               </h2>
               <p className="mt-2">
-                All player cancellations, no-shows, and late-payment hold expiries are
-                governed strictly by our{' '}
+                All player cancellations, reschedules, no-shows, and late-payment hold
+                expiries are governed strictly by our 3-tier{' '}
                 <Link
                   to="/refund-policy"
-                  className="font-semibold text-emerald-700 hover:underline"
+                  className="font-semibold text-brand-forest hover:text-brand-brunswick hover:underline"
                 >
                   Refund &amp; Cancellation Policy
                 </Link>
-                , which is incorporated herein by reference. Venue Operators are solely
-                responsible for honoring valid venue-specific Match Credit Vouchers issued
-                through the Platform.
+                , which is incorporated herein by reference:
+              </p>
+              <ul className="mt-2 list-disc space-y-1.5 pl-5">
+                <li>
+                  <strong>More than 24 hours before kickoff (&gt;24h):</strong> 100%
+                  venue-specific Store Credit Voucher with <strong>90-day validity</strong>.
+                </li>
+                <li>
+                  <strong>12 to 24 hours before kickoff (12–24h):</strong> Up to{' '}
+                  <strong>2 reschedules</strong> permitted (subject to slot availability);
+                  no cash refund or voucher.
+                </li>
+                <li>
+                  <strong>Less than 12 hours before kickoff or No-Show (&lt;12h):</strong>{' '}
+                  Advance is <strong>forfeited</strong> (no refund, no voucher, and no
+                  reschedule).
+                </li>
+              </ul>
+              <p className="mt-2">
+                Venue Operators are solely responsible for honoring valid venue-specific
+                Store Credit Vouchers issued through the Platform.
               </p>
             </section>
 
             <section>
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-lg font-bold text-brand-obsidian">
                 6. Strict Limitation of Liability
               </h2>
               <p className="mt-2">
@@ -162,13 +222,16 @@ export function TermsPage() {
                 of goodwill. In all circumstances, BoxMyPitch’s maximum aggregate
                 liability arising out of or in connection with any disputed booking shall
                 be strictly capped at the{' '}
-                <strong>₹20 per booked hour platform fee</strong> actually earned and
-                retained by BoxMyPitch for that specific disputed booking.
+                <strong className="tabular-nums">
+                  INR 20 per booked hour platform fee
+                </strong>{' '}
+                (excluding statutory taxes) actually earned and retained by BoxMyPitch for
+                that specific disputed booking.
               </p>
             </section>
 
             <section>
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-lg font-bold text-brand-obsidian">
                 7. Venue Operator Responsibilities &amp; Indemnity
               </h2>
               <p className="mt-2">
@@ -183,20 +246,21 @@ export function TermsPage() {
             </section>
 
             <section>
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-lg font-bold text-brand-obsidian">
                 8. Account Suspension &amp; Intellectual Property
               </h2>
               <p className="mt-2">
                 All software code, UI designs, Match Pass templates, logos, and workflows
                 belong exclusively to {SITE_CONFIG.legalName}. We reserve the right to
                 suspend or terminate access to the Platform without prior notice if we
-                detect fraudulent transactions, excessive chargebacks, misuse of the
-                WhatsApp Cloud API, or conduct harmful to users or payment partners.
+                detect fraudulent transactions, excessive chargebacks, unpaid Platform Fee
+                dues, misuse of the WhatsApp Cloud API, or conduct harmful to users or
+                payment partners.
               </p>
             </section>
 
             <section>
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-lg font-bold text-brand-obsidian">
                 9. Governing Law &amp; Exclusive Jurisdiction
               </h2>
               <p className="mt-2">
@@ -211,8 +275,8 @@ export function TermsPage() {
               </p>
             </section>
 
-            <section className="rounded-2xl border border-slate-200/80 bg-slate-50 p-5">
-              <h2 className="text-base font-bold text-slate-900">
+            <section className="rounded-2xl border border-surface-border bg-brand-chalk p-5">
+              <h2 className="text-base font-bold text-brand-obsidian">
                 Legal &amp; Support Contact
               </h2>
               <p className="mt-2">
@@ -223,14 +287,14 @@ export function TermsPage() {
                 Email:{' '}
                 <a
                   href={`mailto:${SITE_CONFIG.supportEmail}`}
-                  className="font-semibold text-emerald-700 hover:underline"
+                  className="font-semibold text-brand-forest hover:text-brand-brunswick hover:underline"
                 >
                   {SITE_CONFIG.supportEmail}
                 </a>{' '}
                 · Phone / WhatsApp:{' '}
                 <a
                   href={SITE_CONFIG.telHref}
-                  className="font-semibold text-slate-900 hover:text-emerald-700"
+                  className="font-semibold text-brand-obsidian hover:text-brand-forest tabular-nums"
                 >
                   {SITE_CONFIG.supportPhone}
                 </a>

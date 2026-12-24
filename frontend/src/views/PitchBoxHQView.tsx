@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Building2,
-  ShieldCheck,
   LogOut,
   Search,
   RefreshCw,
@@ -815,21 +814,23 @@ export const PitchBoxHQView: React.FC<PitchBoxHQViewProps> = ({
   return (
     <div
       data-testid="pitchbox-hq-view"
-      className="min-h-screen bg-slate-50 text-slate-900 font-sans"
+      className="min-h-screen bg-brand-chalk text-brand-obsidian font-sans"
     >
       {/* Top SaaS Header */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-surface-border">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-teal-600 text-white flex items-center justify-center shadow-sm">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
-            <div>
+            <img
+              src="/boxmypitch-wordmark.png"
+              alt="BoxMyPitch"
+              className="h-9 w-auto min-w-[152px] object-contain shrink-0"
+            />
+            <div className="border-l border-surface-border pl-3">
               <div className="flex items-center gap-2">
-                <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
+                <h1 className="text-sm font-bold tracking-tight text-brand-obsidian">
                   BoxMyPitch HQ
                 </h1>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-indigo-50 text-indigo-700 border border-indigo-200">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-brand-frost text-brand-brunswick border border-brand-forest/20">
                   SUPER ADMIN
                 </span>
               </div>

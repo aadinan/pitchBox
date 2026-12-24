@@ -46,7 +46,7 @@ export function App() {
   return (
     <BrowserRouter>
       <ScrollAndTitleManager />
-      <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
+      <div className="flex min-h-screen flex-col bg-brand-chalk text-brand-obsidian font-sans">
         <Navbar onOpenDemo={() => setIsDemoModalOpen(true)} />
 
         <main className="flex-1">

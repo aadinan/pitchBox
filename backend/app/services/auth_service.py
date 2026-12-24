@@ -24,7 +24,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib import PasswordHash
 from pwdlib.exceptions import PwdlibError
 
-from backend.app.core.config import DEFAULT_TURF_ID, DEFAULT_TURF_ID_STR, settings
+from backend.app.core.config import (
+    CURRENT_TERMS_VERSION,
+    DEFAULT_TURF_ID,
+    DEFAULT_TURF_ID_STR,
+    settings,
+)
 from backend.app.models.staff import (
     StaffUserPublic,
     StaffUserRecord,
@@ -37,6 +42,7 @@ from backend.app.services.ground_registry import ground_registry
 DEFAULT_DEMO_TURF_ID_STR: str = DEFAULT_TURF_ID_STR
 
 __all__ = [
+    "CURRENT_TERMS_VERSION",
     "DEFAULT_DEMO_TURF_ID_STR",
     "DEFAULT_TURF_ID",
     "DEFAULT_TURF_ID_STR",
@@ -58,6 +64,7 @@ __all__ = [
     "hash_password",
     "list_staff_public",
     "load_staff_records",
+    "record_staff_terms_acceptance",
     "require_roles",
     "resolve_tenant_scope",
     "save_staff_records",
@@ -517,6 +524,34 @@ def update_staff_status_by_customer_id(customer_id: str, new_status: str) -> int
     return updated_count
 
 
+def record_staff_terms_acceptance(
+    user_id: str,
+    terms_accepted_at: datetime,
+    terms_version: str,
+    terms_accepted_ip: str | None = None,
+    terms_accepted_ua: str | None = None,
+) -> bool:
+    """Persists electronic terms acceptance telemetry on the staff JSON record."""
+    records = load_staff_records()
+    updated = False
+    iso_ts = terms_accepted_at.isoformat()
+    for rec in records:
+        if rec.get("id") == user_id:
+            rec["terms_accepted_at"] = iso_ts
+            rec["terms_version"] = terms_version
+            rec["terms_accepted_ip"] = terms_accepted_ip
+            rec["terms_accepted_ua"] = terms_accepted_ua
+            rec["last_active"] = "Just now"
+            updated = True
+            break
+    if updated:
+        try:
+            save_staff_records(records)
+        except OSError as exc:
+            logger.warning("Failed to persist terms telemetry to staff store: %s", exc)
+    return updated
+
+
 # ==========================================
 # FastAPI Dependency Guards & RBAC
 # ==========================================
@@ -593,6 +628,8 @@ async def get_current_user(
         turf_id=turf_id,
         is_demo=is_demo,
         must_reset_password=must_reset_password,
+        terms_accepted_at=staff.get("terms_accepted_at"),
+        terms_version=staff.get("terms_version"),
     )
 
 

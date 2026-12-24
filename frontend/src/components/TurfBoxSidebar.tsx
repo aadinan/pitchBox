@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Trophy,
   LayoutDashboard,
   Calendar,
   ClipboardList,
@@ -251,18 +250,25 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
     >
       {/* Top Brand Header */}
       <div className="flex-1 overflow-y-auto">
-        <div className="sticky top-0 bg-slate-900 z-10 flex items-center justify-between px-4 py-4 border-b border-slate-800">
-          <div className="flex items-center gap-3 overflow-hidden">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500 via-emerald-600 to-indigo-600 flex items-center justify-center text-white shadow-md shrink-0">
-              <Trophy className="w-5 h-5" />
-            </div>
-            {!isCollapsed && (
-              <div className="leading-tight truncate">
-                <div className="text-sm font-extrabold text-white tracking-tight">
-                  Box Cricket Manager
+        <div className="sticky top-0 bg-brand-obsidian z-10 flex items-center justify-between gap-2 px-3 py-3.5 border-b border-slate-800">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {isCollapsed ? (
+              <img
+                src="/boxmypitch-icon.png"
+                alt="BoxMyPitch"
+                className="w-9 h-9 rounded-xl shadow-md shrink-0 object-cover"
+              />
+            ) : (
+              <div className="flex flex-col gap-1 min-w-0">
+                <div className="inline-flex items-center rounded-lg bg-brand-chalk px-2.5 py-1.5 shadow-sm">
+                  <img
+                    src="/boxmypitch-wordmark.png"
+                    alt="BoxMyPitch"
+                    className="h-7 w-auto min-w-[152px] object-contain"
+                  />
                 </div>
-                <div className="text-[11px] font-semibold text-teal-400">
-                  MCG Manager • Arena Ops
+                <div className="px-1 text-[10px] font-semibold text-brand-frost/90 truncate">
+                  Box Cricket Manager • Arena Ops
                 </div>
               </div>
             )}
@@ -272,7 +278,7 @@ export const TurfBoxSidebar: React.FC<TurfBoxSidebarProps> = ({
             onClick={onToggleCollapse}
             aria-label="Toggle sidebar"
             data-testid="sidebar-collapse-btn"
-            className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white border border-slate-700"
+            className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white border border-slate-700 shrink-0"
           >
             {isCollapsed ? (
               <ChevronRight className="w-4 h-4" />

@@ -29,6 +29,7 @@ from backend.app.models.staff import (
     UserRole,
 )
 from backend.app.models.turf import Turf
+from backend.app.models.user import User
 from backend.app.models.voucher import CreditVoucher, TurfCreditVoucher
 
 __all__ = [
@@ -57,6 +58,7 @@ __all__ = [
     "TurfCreditVoucher",
     "TurfEscrowLedger",
     "TurfSlot",
+    "User",
     "UserAuthProfile",
     "UserRole",
     "VoucherStatus",

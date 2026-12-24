@@ -12,6 +12,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_TURF_ID: uuid.UUID = uuid.UUID("11111111-2222-3333-4444-555555555555")
 DEFAULT_TURF_ID_STR: str = "11111111-2222-3333-4444-555555555555"
+CURRENT_TERMS_VERSION: str = "2026-12-v2"
 
 
 _DEFAULT_JWT_SECRETS = {
@@ -85,6 +86,10 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(
         default=480,
         description="Access token expiration in minutes (8-hour shift session)",
+    )
+    CURRENT_TERMS_VERSION: str = Field(
+        default=CURRENT_TERMS_VERSION,
+        description="Active electronic Terms & Partner Agreement version identifier",
     )
     SUPER_ADMIN_MOBILE: str | None = Field(
         default=None,

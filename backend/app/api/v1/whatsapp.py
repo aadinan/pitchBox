@@ -584,7 +584,10 @@ class OmniStepBookingEngine:
             session.current_step = FunnelStep.TIME_SELECT.value
             # Send single-day 800x1000 schedule timeline card if base_url is available
             if base_url and session.ground_id and session.date:
-                card_url = f"{base_url}/api/v1/schedule/day-card/{effective_turf_id}?ground_id={session.ground_id}&date={session.date}"
+                card_url = (
+                    f"{base_url}/api/v1/schedule/day-card/{effective_turf_id}"
+                    f"?ground_id={session.ground_id}&date={session.date}&ts={int(time.time())}"
+                )
                 ground_info = GROUND_CATALOG.get(session.ground_id, {})
                 ground_title = ground_info.get("short_title", "Pitch")
                 try:
@@ -781,7 +784,7 @@ class OmniStepBookingEngine:
         if base_url and session.booking_ref:
             clean_bref = session.booking_ref.replace("#", "")
             sig = generate_match_pass_signature(clean_bref)
-            pass_img_url = f"{base_url}/api/v1/schedule/match-pass/{clean_bref}?sig={sig}"
+            pass_img_url = f"{base_url}/api/v1/schedule/match-pass/{clean_bref}?sig={sig}&ts={int(time.time())}"
             try:
                 await effective_client.send_image_message(
                     sender,

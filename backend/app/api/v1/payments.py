@@ -1470,7 +1470,7 @@ async def _process_cashfree_event(
                     clean_bref = booking_ref.replace("#", "")
                     if clean_bref and base_url:
                         sig = generate_match_pass_signature(clean_bref)
-                        pass_img_url = f"{base_url}/api/v1/schedule/match-pass/{clean_bref}?sig={sig}"
+                        pass_img_url = f"{base_url}/api/v1/schedule/match-pass/{clean_bref}?sig={sig}&ts={int(time.time())}"
                         try:
                             await wa_client.send_image_message(
                                 cust_phone,
