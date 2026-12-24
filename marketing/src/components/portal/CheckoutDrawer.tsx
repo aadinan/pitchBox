@@ -46,7 +46,8 @@ const DRAFT_STORAGE_KEY = 'bmp_portal_checkout_draft_v1';
 
 interface CashfreeCheckoutInstance {
   checkout: (opts: { paymentSessionId: string; redirectTarget?: string }) => Promise<{
-    error?: { message?: string };
+    error?: { code?: string; message?: string };
+    redirect?: boolean;
     paymentDetails?: { paymentMessage?: string };
   }>;
 }
@@ -56,6 +57,8 @@ declare global {
     Cashfree?: (config: { mode: 'sandbox' | 'production' }) => CashfreeCheckoutInstance;
   }
 }
+
+const cashfreeInstanceCache: Partial<Record<'sandbox' | 'production', CashfreeCheckoutInstance>> = {};
 
 function loadCashfreeSdk(): Promise<boolean> {
   if (typeof window === 'undefined') return Promise.resolve(false);
@@ -76,6 +79,14 @@ function loadCashfreeSdk(): Promise<boolean> {
     script.onerror = () => resolve(false);
     document.head.appendChild(script);
   });
+}
+
+function getCashfreeInstance(mode: 'sandbox' | 'production'): CashfreeCheckoutInstance | null {
+  if (typeof window === 'undefined' || !window.Cashfree) return null;
+  if (!cashfreeInstanceCache[mode]) {
+    cashfreeInstanceCache[mode] = window.Cashfree({ mode });
+  }
+  return cashfreeInstanceCache[mode] ?? null;
 }
 
 export function CheckoutDrawer({
@@ -155,6 +166,11 @@ export function CheckoutDrawer({
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
+  }, []);
+
+  // Preload Cashfree JS v3 SDK once on mount so checkout opens instantly
+  useEffect(() => {
+    void loadCashfreeSdk();
   }, []);
 
   // Reset error & coupon when reopened with fresh slots
@@ -368,22 +384,46 @@ export function CheckoutDrawer({
 
       if (!isMockSession && sessionId) {
         const sdkLoaded = await loadCashfreeSdk();
-        if (sdkLoaded && window.Cashfree) {
-          const cf = window.Cashfree({
-            mode: lockData.cashfree_env === 'production' ? 'production' : 'sandbox',
-          });
+        const mode: 'sandbox' | 'production' =
+          lockData.cashfree_env === 'production' ? 'production' : 'sandbox';
+        const cf = sdkLoaded ? getCashfreeInstance(mode) : null;
+        if (cf) {
           const result = await cf.checkout({
             paymentSessionId: sessionId,
             redirectTarget: '_modal',
           });
+          // State 1: Cashfree redirected the window; MatchPassPage verifies on return_url
+          if (result.redirect) {
+            return;
+          }
+          // State 2: User closed modal or checkout returned an error code
           if (result.error) {
+            const isDismissed =
+              result.error.code === 'user_cancelled' ||
+              result.error.code === 'payment_aborted';
             setErrorState({
-              title: 'Cashfree checkout was interrupted',
-              reason: result.error.message || 'Payment window closed before completion.',
+              title: isDismissed
+                ? 'Checkout closed before payment'
+                : 'Cashfree checkout was interrupted',
+              reason: isDismissed
+                ? 'You closed the payment window before finishing UPI payment.'
+                : result.error.message || 'Payment could not be completed.',
               safetyNote: `No money was confirmed. Your slot is still held for ${formatCountdown(remainingSeconds)}.`,
             });
             return;
           }
+          // State 3: Modal finished with paymentDetails — always verify server-side
+          if (result.paymentDetails) {
+            const pass = await verifyPortalBooking({
+              lock_id: lockData.lock_id,
+              cashfree_order_id: lockData.cashfree_order_id,
+            });
+            navigate(`/bookings/${encodeURIComponent(pass.booking_ref.replace('#', ''))}`, {
+              state: { matchPass: pass },
+            });
+            return;
+          }
+          // Fallback: check backend status rather than assuming failure or success
           const pass = await verifyPortalBooking({
             lock_id: lockData.lock_id,
             cashfree_order_id: lockData.cashfree_order_id,

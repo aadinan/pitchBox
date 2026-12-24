@@ -176,7 +176,7 @@ class CashfreeService:
 
     @property
     def api_version(self) -> str:
-        return (self._api_version or settings.CASHFREE_API_VERSION or "2025-01-01").strip()
+        return (self._api_version or settings.CASHFREE_API_VERSION or "2026-01-01").strip()
 
     @property
     def base_url(self) -> str:

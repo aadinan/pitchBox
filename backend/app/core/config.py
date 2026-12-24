@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     PORT: int = Field(default=8000, description="Service listening port")
     HOST: str = Field(default="0.0.0.0", description="Service bind interface")
     BASE_URL: str = Field(default="http://localhost:8000", description="Base application URL")
+    PORTAL_BASE_URL: str = Field(
+        default="https://boxmypitch.in",
+        description="Public HTTPS origin for Consumer Web Portal return_url redirects",
+    )
     CORS_ORIGINS: list[str] = Field(
         default=[
             "https://boxmypitch.in",
@@ -242,7 +246,7 @@ class Settings(BaseSettings):
         description="Cashfree Production/Live Secret Key (Client Secret)",
     )
     CASHFREE_API_VERSION: str = Field(
-        default="2025-01-01",
+        default="2026-01-01",
         description="Cashfree Payment Gateway API version",
     )
 
@@ -295,6 +299,11 @@ class Settings(BaseSettings):
             if "*" in self.CORS_ORIGINS:
                 raise ValueError(
                     "CORS_ORIGINS cannot contain wildcard '*' when allow_credentials=True in non-development environments."
+                )
+
+            if not (self.PORTAL_BASE_URL or "").strip().lower().startswith("https://"):
+                raise ValueError(
+                    "PORTAL_BASE_URL must use HTTPS in non-development environments."
                 )
 
             cf_env = (self.CASHFREE_ENV or "sandbox").strip().lower()

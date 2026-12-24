@@ -598,3 +598,119 @@ async def test_webhook_rejects_underpayment_and_non_inr(
     assert usd_wh.status_code == 400
     assert "currency" in usd_wh.json()["detail"].lower()
 
+
+@pytest.mark.asyncio
+async def test_voucher_cannot_be_double_locked_across_concurrent_holds(
+    client, portal_venue, monkeypatch
+):
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+    pitch_id = str(portal_venue["pitch_5s"].id)
+    captured_return_urls = []
+
+    async def _fake_create_order(**kwargs):
+        captured_return_urls.append(kwargs.get("return_url", ""))
+        return {
+            "cf_order_id": 777,
+            "order_id": kwargs["order_id"],
+            "payment_session_id": f"sess_{kwargs['order_id']}",
+            "payment_link": f"https://payments-test.cashfree.com/links/{kwargs['order_id']}",
+            "order_status": "ACTIVE",
+            "environment": "SANDBOX",
+        }
+
+    monkeypatch.setattr(cf_module.cashfree_service, "create_order", _fake_create_order)
+
+    # First lock reserves CREDIT90
+    r1 = await client.post(
+        "/api/v1/slots/lock",
+        json={
+            "court_id": pitch_id,
+            "date": tomorrow,
+            "start_times": ["16:00"],
+            "customer_name": "First Player",
+            "customer_phone": "9876543210",
+            "payment_mode": "ADVANCE",
+            "coupon_code": "CREDIT90",
+        },
+    )
+    assert r1.status_code == 201
+    lock_id_1 = r1.json()["lock_id"]
+    assert captured_return_urls[0].startswith("https://boxmypitch.in/bookings/")
+
+    # Second lock on a different hour with the SAME voucher is rejected with 409
+    r2 = await client.post(
+        "/api/v1/slots/lock",
+        json={
+            "court_id": pitch_id,
+            "date": tomorrow,
+            "start_times": ["17:00"],
+            "customer_name": "Second Player",
+            "customer_phone": "9876543210",
+            "payment_mode": "ADVANCE",
+            "coupon_code": "CREDIT90",
+        },
+    )
+    assert r2.status_code == 409
+    assert "active checkout hold" in r2.json()["detail"].lower()
+
+    # Releasing first lock frees the voucher for reuse
+    rel = await client.delete(f"/api/v1/slots/lock/{lock_id_1}")
+    assert rel.status_code == 200
+
+    r3 = await client.post(
+        "/api/v1/slots/lock",
+        json={
+            "court_id": pitch_id,
+            "date": tomorrow,
+            "start_times": ["17:00"],
+            "customer_name": "Second Player",
+            "customer_phone": "9876543210",
+            "payment_mode": "ADVANCE",
+            "coupon_code": "CREDIT90",
+        },
+    )
+    assert r3.status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_webhook_x_signature_enforces_timestamp_replay_protection(
+    client, monkeypatch
+):
+    import hashlib
+    import hmac
+    import time
+
+    from backend.app.core.config import Settings
+
+    assert Settings.model_fields["CASHFREE_API_VERSION"].default == "2026-01-01"
+    assert settings.PORTAL_BASE_URL == "https://boxmypitch.in"
+
+    raw = json.dumps({"event": "payment.captured", "data": {}}).encode("utf-8")
+    secret = settings.PAYMENT_GATEWAY_WEBHOOK_SECRET or settings.PAYMENT_WEBHOOK_SECRET
+    sig = hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+
+    # Stale timestamp (> 300s drift) rejected even in test mode when supplied
+    stale_ts = str(int(time.time()) - 900)
+    res_stale = await client.post(
+        "/api/v1/webhooks/payment",
+        content=raw,
+        headers={
+            "Content-Type": "application/json",
+            "X-Signature": sig,
+            "x-webhook-timestamp": stale_ts,
+        },
+    )
+    assert res_stale.status_code == 401
+    assert "expired" in res_stale.json()["detail"].lower()
+
+    # Outside test mode, missing timestamp on X-Signature path is rejected
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    res_missing_ts = await client.post(
+        "/api/v1/webhooks/payment",
+        content=raw,
+        headers={"Content-Type": "application/json", "X-Signature": sig},
+    )
+    assert res_missing_ts.status_code == 401
+    assert "timestamp" in res_missing_ts.json()["detail"].lower()
+
+

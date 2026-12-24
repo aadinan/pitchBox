@@ -264,8 +264,9 @@ async def _validate_voucher(
     turf_id: uuid.UUID,
     coupon_code: Optional[str],
     customer_phone: Optional[str] = None,
+    lock_row: bool = False,
 ) -> tuple[Optional[CreditVoucher], Decimal, Optional[str]]:
-    """Validates a store credit voucher/coupon code against turf, status, and expiry."""
+    """Validates a store credit voucher/coupon code against turf, status, expiry, and active locks."""
     raw = (coupon_code or "").strip().upper()
     if not raw:
         return None, ZERO, None
@@ -275,6 +276,8 @@ async def _validate_voucher(
         CreditVoucher.turf_id == turf_id,
         CreditVoucher.status == VoucherStatus.ACTIVE.value,
     )
+    if lock_row:
+        stmt = stmt.with_for_update()
     res = await session.execute(stmt)
     candidates = res.scalars().all()
 
@@ -311,6 +314,19 @@ async def _validate_voucher(
                 )
         except ValueError:
             pass
+
+    active_lock_res = await session.execute(
+        select(PortalSlotLock.id).where(
+            PortalSlotLock.voucher_id == matched.id,
+            PortalSlotLock.status == "LOCKED",
+            PortalSlotLock.expires_at > now_utc,
+        )
+    )
+    if active_lock_res.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Voucher '{raw}' is currently applied to another active checkout hold. Complete or release that hold first.",
+        )
 
     return matched, to_money(matched.amount), raw
 
@@ -544,10 +560,23 @@ async def _finalize_portal_lock_to_booking(
     for s in slots:
         s.booking_id = booking.id
 
-    # Mark voucher redeemed if applied
+    # Mark voucher redeemed if applied (serialized via row lock to prevent double-spend)
     if lock.voucher_id:
-        voucher = await session.get(CreditVoucher, lock.voucher_id)
-        if voucher and voucher.status == VoucherStatus.ACTIVE.value:
+        v_res = await session.execute(
+            select(CreditVoucher)
+            .where(CreditVoucher.id == lock.voucher_id)
+            .with_for_update()
+        )
+        voucher = v_res.scalar_one_or_none()
+        if voucher is None or (
+            voucher.status != VoucherStatus.ACTIVE.value
+            and voucher.redeemed_booking_id != booking.id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Applied store credit voucher has already been redeemed by another booking.",
+            )
+        if voucher.status == VoucherStatus.ACTIVE.value:
             voucher.status = VoucherStatus.REDEEMED.value
             voucher.redeemed_booking_id = booking.id
             voucher.redeemed_at = now
@@ -1009,6 +1038,7 @@ async def lock_portal_slots(
             turf_id=turf.id,
             coupon_code=payload.coupon_code,
             customer_phone=payload.customer_phone,
+            lock_row=True,
         )
 
     # Atomically claim or create every requested hourly Slot row
@@ -1097,7 +1127,10 @@ async def lock_portal_slots(
         cf_env = "sandbox" if bool(getattr(turf, "is_demo", False)) or (settings.CASHFREE_ENV or "sandbox").lower() != "production" else "production"
 
         if payable_amount > ZERO:
-            return_url = f"{settings.CORS_ORIGINS[0] if settings.CORS_ORIGINS else 'https://boxmypitch.in'}/bookings/{lock_id}?order_id={{order_id}}&lock_id={lock_id}"
+            return_url = (
+                f"{settings.PORTAL_BASE_URL.rstrip('/')}/bookings/{lock_id}"
+                f"?order_id={{order_id}}&lock_id={lock_id}"
+            )
             cf_order = await cashfree_service.create_order(
                 order_id=cf_order_id,
                 order_amount=payable_amount,
@@ -1449,13 +1482,28 @@ async def portal_payment_webhook(
     turf: Optional[Turf] = await session.get(Turf, lock.turf_id) if lock else None
     is_demo = bool(getattr(turf, "is_demo", False)) if turf else None
 
-    # Signature verification (strict outside test env; verified if header supplied in test)
+    def _check_ts_drift(ts_raw: Optional[str]) -> bool:
+        if not ts_raw:
+            return False
+        try:
+            ts_int = int(ts_raw)
+            if ts_int > 10**11:
+                ts_int //= 1000
+            return abs(int(time.time()) - ts_int) <= 300
+        except (ValueError, TypeError):
+            return False
+
+    # Signature + replay-window verification (strict outside test env; verified if header supplied in test)
     if not is_test:
         if x_webhook_signature and x_webhook_timestamp:
             cf_secret = get_cashfree_webhook_secret(is_demo=is_demo)
+            if not cf_secret:
+                raise HTTPException(status_code=401, detail="Cashfree webhook secret is not configured.")
             if not verify_cashfree_webhook_signature(raw_body, x_webhook_signature, x_webhook_timestamp, cf_secret):
                 raise HTTPException(status_code=401, detail="Invalid Cashfree webhook signature.")
         elif x_signature:
+            if not _check_ts_drift(x_webhook_timestamp):
+                raise HTTPException(status_code=401, detail="Missing or expired webhook timestamp header.")
             pay_secret = settings.PAYMENT_GATEWAY_WEBHOOK_SECRET or settings.PAYMENT_WEBHOOK_SECRET
             if not verify_payment_signature(raw_body, x_signature, pay_secret):
                 raise HTTPException(status_code=401, detail="Invalid payment webhook signature.")
@@ -1463,9 +1511,11 @@ async def portal_payment_webhook(
             raise HTTPException(status_code=401, detail="Missing webhook signature header.")
     elif x_webhook_signature and x_webhook_timestamp:
         cf_secret = get_cashfree_webhook_secret(is_demo=is_demo)
-        if cf_secret and not verify_cashfree_webhook_signature(raw_body, x_webhook_signature, x_webhook_timestamp, cf_secret):
+        if not cf_secret or not verify_cashfree_webhook_signature(raw_body, x_webhook_signature, x_webhook_timestamp, cf_secret):
             raise HTTPException(status_code=401, detail="Invalid Cashfree webhook signature.")
     elif x_signature:
+        if x_webhook_timestamp and not _check_ts_drift(x_webhook_timestamp):
+            raise HTTPException(status_code=401, detail="Expired webhook timestamp header.")
         pay_secret = settings.PAYMENT_GATEWAY_WEBHOOK_SECRET or settings.PAYMENT_WEBHOOK_SECRET
         if not verify_payment_signature(raw_body, x_signature, pay_secret):
             raise HTTPException(status_code=401, detail="Invalid payment webhook signature.")
