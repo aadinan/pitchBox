@@ -1301,9 +1301,14 @@ async def verify_portal_booking(
     verified_txn_ref = payload.payment_id or lock.cashfree_order_id or f"VOUCHER_{lock.id}"
 
     if payable_dec > ZERO:
-        order_id = (payload.cashfree_order_id or lock.cashfree_order_id or "").strip()
+        order_id = (lock.cashfree_order_id or "").strip()
         if not order_id:
             raise HTTPException(status_code=400, detail="Missing Cashfree order_id for payment verification.")
+        if payload.cashfree_order_id and payload.cashfree_order_id.strip() != order_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Provided cashfree_order_id does not match this slot hold.",
+            )
 
         turf = await session.get(Turf, lock.turf_id)
         cf_order = await cashfree_service.get_order(
@@ -1316,18 +1321,42 @@ async def verify_portal_booking(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail=f"Payment not completed yet (status: {cf_status}). Complete UPI payment or retry checkout.",
             )
+        cf_currency = str(cf_order.get("order_currency") or "INR").upper()
+        if cf_currency != "INR":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported payment currency: {cf_currency}.",
+            )
+        raw_cf_amt = cf_order.get("order_amount")
+        is_test = (settings.ENVIRONMENT or "").strip().lower() == "test"
+        if raw_cf_amt is None and not is_test:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cashfree order response is missing order_amount.",
+            )
+        if raw_cf_amt is not None:
+            verified_amount = to_money(Decimal(str(raw_cf_amt)))
+            if verified_amount < payable_dec:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Verified payment amount ({verified_amount}) is less than required payable amount ({payable_dec}).",
+                )
+        else:
+            verified_amount = payable_dec
         verified_txn_ref = str(
             cf_order.get("cf_order_id")
             or cf_order.get("transaction_id")
             or payload.payment_id
             or order_id
         )
+    else:
+        verified_amount = payable_dec
 
     _, match_pass = await _finalize_portal_lock_to_booking(
         session=session,
         lock=lock,
         txn_ref=verified_txn_ref,
-        amount_paid=payable_dec,
+        amount_paid=verified_amount,
         now_utc=now_utc,
     )
     return match_pass
@@ -1488,9 +1517,54 @@ async def portal_payment_webhook(
         or order_data.get("order_amount")
         or data.get("amount")
         or payload.get("amount")
-        or lock.payable_amount
     )
+    if raw_amount is None:
+        if not is_test:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Webhook payload is missing payment amount.",
+            )
+        raw_amount = lock.payable_amount
+
+    currency = str(
+        payment_data.get("payment_currency")
+        or order_data.get("order_currency")
+        or data.get("currency")
+        or "INR"
+    ).upper()
+    if currency != "INR":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported payment currency: {currency}.",
+        )
+
     amount_paid = to_money(Decimal(str(raw_amount)))
+    required_amount = to_money(lock.payable_amount)
+    if amount_paid < required_amount:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Underpayment: received {amount_paid}, required {required_amount}.",
+        )
+
+    # Authoritative server-side re-verification against Cashfree outside test mode
+    if lock.cashfree_order_id and not is_test:
+        cf_order = await cashfree_service.get_order(lock.cashfree_order_id, is_demo=is_demo)
+        cf_status = str(cf_order.get("order_status") or "").upper()
+        if cf_status != "PAID":
+            return {"status": "pending_verification", "lock_id": lock.id, "txn_ref": txn_ref}
+        cf_currency = str(cf_order.get("order_currency") or "INR").upper()
+        if cf_currency != "INR":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported Cashfree order currency: {cf_currency}.",
+            )
+        raw_cf_amt = cf_order.get("order_amount")
+        if raw_cf_amt is None or to_money(Decimal(str(raw_cf_amt))) < required_amount:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Authoritative Cashfree order amount is less than required payable amount.",
+            )
+        amount_paid = to_money(Decimal(str(raw_cf_amt)))
 
     now_utc = datetime.now(timezone.utc)
     exp = _ensure_utc(lock.expires_at)

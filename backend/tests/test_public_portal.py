@@ -423,3 +423,178 @@ async def test_payment_captured_webhook_idempotent_confirmation(
     wh_dup = await client.post("/api/v1/webhooks/payment", json=wh_payload)
     assert wh_dup.status_code == 200
     assert wh_dup.json()["status"] == "already_processed"
+
+
+@pytest.mark.asyncio
+async def test_verify_rejects_mismatched_order_id_and_underpayment(
+    client, portal_venue, monkeypatch
+):
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+    pitch_id = str(portal_venue["pitch_5s"].id)
+
+    monkeypatch.setattr(
+        cf_module.cashfree_service,
+        "create_order",
+        AsyncMock(
+            return_value={
+                "cf_order_id": 555,
+                "order_id": "CF_FULL_ORDER_555",
+                "payment_session_id": "session_555",
+                "payment_link": "https://payments-test.cashfree.com/links/CF_FULL_ORDER_555",
+                "order_status": "ACTIVE",
+                "environment": "SANDBOX",
+            }
+        ),
+    )
+
+    lock_res = await client.post(
+        "/api/v1/slots/lock",
+        json={
+            "court_id": pitch_id,
+            "date": tomorrow,
+            "start_times": ["18:00"],
+            "customer_name": "Safe Player",
+            "customer_phone": "9876543210",
+            "payment_mode": "FULL",
+        },
+    )
+    assert lock_res.status_code == 201
+    lock_id = lock_res.json()["lock_id"]
+
+    # 1) Reject spoofed/mismatched cashfree_order_id
+    mismatch_res = await client.post(
+        "/api/v1/bookings/verify",
+        json={"lock_id": lock_id, "cashfree_order_id": "CF_OTHER_CHEAP_ORDER"},
+    )
+    assert mismatch_res.status_code == 400
+    assert "does not match" in mismatch_res.json()["detail"].lower()
+
+    # 2) Reject underpaid Cashfree order amount
+    monkeypatch.setattr(
+        cf_module.cashfree_service,
+        "get_order",
+        AsyncMock(
+            return_value={
+                "cf_order_id": 555,
+                "order_id": "CF_FULL_ORDER_555",
+                "order_status": "PAID",
+                "order_currency": "INR",
+                "order_amount": 100.00,
+            }
+        ),
+    )
+    underpay_res = await client.post(
+        "/api/v1/bookings/verify",
+        json={"lock_id": lock_id, "cashfree_order_id": "CF_FULL_ORDER_555"},
+    )
+    assert underpay_res.status_code == 400
+    assert "less than required" in underpay_res.json()["detail"].lower()
+
+    # 3) Reject non-INR currency
+    monkeypatch.setattr(
+        cf_module.cashfree_service,
+        "get_order",
+        AsyncMock(
+            return_value={
+                "cf_order_id": 555,
+                "order_id": "CF_FULL_ORDER_555",
+                "order_status": "PAID",
+                "order_currency": "USD",
+                "order_amount": 1200.00,
+            }
+        ),
+    )
+    curr_res = await client.post(
+        "/api/v1/bookings/verify",
+        json={"lock_id": lock_id, "cashfree_order_id": "CF_FULL_ORDER_555"},
+    )
+    assert curr_res.status_code == 400
+    assert "currency" in curr_res.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_webhook_rejects_underpayment_and_non_inr(
+    client, portal_venue, monkeypatch
+):
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+    pitch_id = str(portal_venue["pitch_5s"].id)
+
+    monkeypatch.setattr(
+        cf_module.cashfree_service,
+        "create_order",
+        AsyncMock(
+            return_value={
+                "cf_order_id": 666,
+                "order_id": "CF_WH_SEC_666",
+                "payment_session_id": "session_666",
+                "payment_link": "https://payments-test.cashfree.com/links/CF_WH_SEC_666",
+                "order_status": "ACTIVE",
+                "environment": "SANDBOX",
+            }
+        ),
+    )
+
+    lock_res = await client.post(
+        "/api/v1/slots/lock",
+        json={
+            "court_id": pitch_id,
+            "date": tomorrow,
+            "start_times": ["19:00"],
+            "customer_name": "Webhook Test",
+            "customer_phone": "9876543210",
+            "payment_mode": "FULL",
+        },
+    )
+    assert lock_res.status_code == 201
+    lock_id = lock_res.json()["lock_id"]
+
+    # Underpayment webhook rejected
+    under_wh = await client.post(
+        "/api/v1/webhooks/payment",
+        json={
+            "event": "payment.captured",
+            "data": {
+                "order": {
+                    "order_id": "CF_WH_SEC_666",
+                    "order_amount": 1.00,
+                    "order_currency": "INR",
+                    "order_status": "PAID",
+                    "order_tags": {"lock_id": lock_id},
+                },
+                "payment": {
+                    "cf_payment_id": "CF_PAY_UNDER_1",
+                    "payment_status": "SUCCESS",
+                    "payment_amount": 1.00,
+                    "payment_currency": "INR",
+                },
+            },
+        },
+    )
+    assert under_wh.status_code == 400
+    assert "underpayment" in under_wh.json()["detail"].lower()
+
+    # Non-INR currency rejected
+    usd_wh = await client.post(
+        "/api/v1/webhooks/payment",
+        json={
+            "event": "payment.captured",
+            "data": {
+                "order": {
+                    "order_id": "CF_WH_SEC_666",
+                    "order_amount": 1200.00,
+                    "order_currency": "USD",
+                    "order_status": "PAID",
+                    "order_tags": {"lock_id": lock_id},
+                },
+                "payment": {
+                    "cf_payment_id": "CF_PAY_USD_1",
+                    "payment_status": "SUCCESS",
+                    "payment_amount": 1200.00,
+                    "payment_currency": "USD",
+                },
+            },
+        },
+    )
+    assert usd_wh.status_code == 400
+    assert "currency" in usd_wh.json()["detail"].lower()
+
