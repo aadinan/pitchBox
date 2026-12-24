@@ -2,6 +2,7 @@
 from backend.app.models.base import (
     GUID,
     Base,
+    BookingChannel,
     CheckinStatus,
     PaymentMode,
     PaymentStatus,
@@ -20,6 +21,7 @@ from backend.app.models.ledger import (
 )
 from backend.app.models.payment import Payment
 from backend.app.models.pitch import Court, Pitch
+from backend.app.models.portal_lock import PortalSlotLock
 from backend.app.models.slot import Slot, TurfSlot
 from backend.app.models.staff import (
     StaffUserPublic,
@@ -37,6 +39,7 @@ __all__ = [
     "AutoOffsetLedger",
     "Base",
     "Booking",
+    "BookingChannel",
     "BookingEvent",
     "CheckinStatus",
     "Court",
@@ -47,6 +50,7 @@ __all__ = [
     "PaymentMode",
     "PaymentStatus",
     "Pitch",
+    "PortalSlotLock",
     "Slot",
     "SlotStatus",
     "StaffUserPublic",

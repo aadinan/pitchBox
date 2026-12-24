@@ -1,5 +1,6 @@
 const rawSupportPhone = import.meta.env.VITE_SUPPORT_PHONE || '+91 62820 69552';
 const supportPhoneDigits = rawSupportPhone.replace(/\D/g, '') || '916282069552';
+const rawApiBaseUrl = (import.meta.env.VITE_API_BASE_URL || 'https://api.boxmypitch.in').replace(/\/+$/, '');
 
 export const SITE_CONFIG = {
   brandName: 'BoxMyPitch',
@@ -19,6 +20,7 @@ export const SITE_CONFIG = {
   )}`,
   instagramHandle: '@boxmypitch',
   instagramUrl: 'https://instagram.com/boxmypitch',
+  apiBaseUrl: rawApiBaseUrl,
   appUrl: 'https://app.boxmypitch.in',
   siteUrl: 'https://boxmypitch.in',
   supportHours: '9:00 AM – 10:00 PM IST (Monday – Sunday)',

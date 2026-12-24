@@ -6,7 +6,7 @@ from typing import Optional, List, TYPE_CHECKING
 import sqlalchemy as sa
 from sqlalchemy import String, Integer, Numeric, ForeignKey, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
-from backend.app.models.base import Base, GUID, TZDateTime, CheckinStatus
+from backend.app.models.base import Base, GUID, TZDateTime, CheckinStatus, BookingChannel
 
 if TYPE_CHECKING:
     from backend.app.models.turf import Turf
@@ -58,6 +58,13 @@ class Booking(Base):
         Integer, default=0, server_default="0", nullable=False
     )
     payment_mode: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    booking_channel: Mapped[str] = mapped_column(
+        String(24),
+        default=BookingChannel.WHATSAPP.value,
+        server_default=BookingChannel.WHATSAPP.value,
+        nullable=False,
+        index=True,
+    )
     notes: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     checkin_status: Mapped[str] = mapped_column(
         String(20), default=CheckinStatus.PENDING.value, nullable=False
@@ -110,4 +117,5 @@ class Booking(Base):
         ),
         Index("idx_bookings_lookup", "turf_id", "slot_id", "customer_phone", "created_at"),
         Index("idx_bookings_customer_turf", "customer_id", "turf_id"),
+        Index("idx_bookings_channel", "booking_channel"),
     )

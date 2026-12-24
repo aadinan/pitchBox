@@ -9,9 +9,13 @@ import { TermsPage } from './pages/TermsPage';
 import { PrivacyPage } from './pages/PrivacyPage';
 import { RefundPolicyPage } from './pages/RefundPolicyPage';
 import { ContactPage } from './pages/ContactPage';
+import { TurfDiscoveryPage } from './pages/portal/TurfDiscoveryPage';
+import { VenueDetailPage } from './pages/portal/VenueDetailPage';
+import { MatchPassPage } from './pages/portal/MatchPassPage';
 
 const ROUTE_TITLES: Record<string, string> = {
   '/': 'BoxMyPitch — 24/7 WhatsApp Turf Booking Software & Caretaker POS for India',
+  '/turfs': 'Book a Turf or Box Cricket Pitch — BoxMyPitch',
   '/about': 'About Us — Moosa Adnan, trading as BoxMyPitch',
   '/terms': 'Terms of Service — BoxMyPitch',
   '/privacy': 'Privacy Policy (DPDP Compliant) — BoxMyPitch',
@@ -23,7 +27,15 @@ function ScrollAndTitleManager() {
   const { pathname, hash } = useLocation();
 
   useEffect(() => {
-    document.title = ROUTE_TITLES[pathname] || ROUTE_TITLES['/'];
+    if (ROUTE_TITLES[pathname]) {
+      document.title = ROUTE_TITLES[pathname];
+    } else if (pathname.startsWith('/turfs/')) {
+      document.title = 'Live Turf Slots & Booking — BoxMyPitch';
+    } else if (pathname.startsWith('/bookings/')) {
+      document.title = 'Match Pass Confirmed — BoxMyPitch';
+    } else {
+      document.title = ROUTE_TITLES['/'];
+    }
 
     if (hash) {
       const targetId = hash.replace('#', '');
@@ -55,6 +67,9 @@ export function App() {
               path="/"
               element={<HomePage onOpenDemo={() => setIsDemoModalOpen(true)} />}
             />
+            <Route path="/turfs" element={<TurfDiscoveryPage />} />
+            <Route path="/turfs/:slug" element={<VenueDetailPage />} />
+            <Route path="/bookings/:id" element={<MatchPassPage />} />
             <Route path="/about" element={<AboutPage />} />
             <Route path="/terms" element={<TermsPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />

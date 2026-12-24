@@ -308,6 +308,7 @@ async def confirm_booking(
     payment_mode: str = PaymentMode.UPI_ADVANCE.value,
     is_full_payment: bool = False,
     transaction_id: Optional[str] = None,
+    booking_channel: str = "WHATSAPP",
 ) -> Booking:
     """Transitions a held slot to BOOKED upon confirmed payment, creates Booking and Ledger records.
 
@@ -369,6 +370,7 @@ async def confirm_booking(
         duration_minutes=duration_minutes,
         unit_rate_snapshot=total_price,
         payment_mode=payment_mode,
+        booking_channel=booking_channel,
         checkin_status=CheckinStatus.PENDING.value,
         created_at=now,
         updated_at=now,

@@ -15,6 +15,7 @@ const SECTION_LINKS = [
 ] as const;
 
 const PAGE_LINKS = [
+  { label: 'Book a Turf', to: '/turfs' },
   { label: 'About', to: '/about' },
   { label: 'Contact', to: '/contact' },
 ] as const;

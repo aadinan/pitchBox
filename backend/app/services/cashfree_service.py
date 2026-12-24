@@ -383,5 +383,136 @@ class CashfreeService:
 
         return {"link_id": link_id, "link_status": "CANCELLED"}
 
+    async def create_order(
+        self,
+        order_id: str,
+        order_amount: Union[Decimal, float],
+        customer_id: str,
+        customer_phone: str,
+        customer_name: Optional[str] = None,
+        return_url: Optional[str] = None,
+        notify_url: Optional[str] = None,
+        expiry_minutes: int = 5,
+        order_note: str = "BoxMyPitch Web Portal Booking",
+        order_tags: Optional[Dict[str, str]] = None,
+        is_demo: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Creates a Cashfree PG Order (POST /orders) returning payment_session_id for web checkout."""
+        cfg = self._resolve_config(is_demo)
+        effective_is_demo: bool = cfg["is_demo"]
+        env_label: str = cfg["environment"]
+
+        clean_phone = "".join(filter(str.isdigit, str(customer_phone or "")))
+        if len(clean_phone) > 10:
+            clean_phone = clean_phone[-10:]
+        elif not clean_phone:
+            clean_phone = "9876543210"
+
+        now_ist = datetime.now(IST)
+        # Cashfree order_expiry_time minimum is ~15 min on live PG; clamp softly while enforcing our own 5m DB lock
+        expiry_dt = now_ist + timedelta(minutes=max(16, expiry_minutes))
+        expiry_iso = expiry_dt.isoformat()
+
+        effective_notify_url = notify_url or f"{settings.BASE_URL.rstrip('/')}/api/v1/webhooks/payment"
+        order_meta: Dict[str, Any] = {
+            "notify_url": effective_notify_url,
+            "payment_methods": "upi,cc,dc,nb",
+        }
+        if return_url:
+            order_meta["return_url"] = return_url
+
+        amount_val = round(float(order_amount), 2)
+        payload: Dict[str, Any] = {
+            "order_id": order_id,
+            "order_amount": amount_val,
+            "order_currency": "INR",
+            "customer_details": {
+                "customer_id": (customer_id or clean_phone)[:50],
+                "customer_name": (customer_name or "Player")[:100],
+                "customer_phone": clean_phone,
+            },
+            "order_meta": order_meta,
+            "order_expiry_time": expiry_iso,
+            "order_note": (order_note or "BoxMyPitch Web Portal Booking")[:200],
+        }
+        if order_tags:
+            payload["order_tags"] = {str(k): str(v)[:250] for k, v in list(order_tags.items())[:10]}
+
+        endpoint = f"{cfg['base_url']}/orders"
+        headers = {
+            "x-client-id": cfg["app_id"],
+            "x-client-secret": cfg["secret_key"],
+            "x-api-version": self.api_version,
+            "Content-Type": "application/json",
+        }
+
+        is_test_env = (settings.ENVIRONMENT or "").strip().lower() in ("test", "development")
+        client_kwargs: Dict[str, Any] = {"timeout": 10.0}
+        if self._transport is not None:
+            client_kwargs["transport"] = self._transport
+
+        try:
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                resp = await client.post(endpoint, json=payload, headers=headers)
+                if resp.status_code in (200, 201):
+                    data = resp.json()
+                    return {
+                        "cf_order_id": data.get("cf_order_id"),
+                        "order_id": data.get("order_id", order_id),
+                        "payment_session_id": data.get("payment_session_id"),
+                        "order_status": data.get("order_status", "ACTIVE"),
+                        "payment_link": (data.get("payments") or {}).get("url")
+                        if isinstance(data.get("payments"), dict)
+                        else None,
+                        "environment": env_label,
+                        "is_mock": False,
+                        "raw_response": data,
+                    }
+                logger.warning(
+                    "Cashfree create_order (%s) returned %s: %s",
+                    env_label,
+                    resp.status_code,
+                    resp.text,
+                )
+                if not is_test_env:
+                    resp.raise_for_status()
+        except Exception as e:
+            logger.warning("Cashfree create_order (%s) error: %s", env_label, e)
+            if not is_test_env:
+                raise
+
+        mock_session = f"session_mock_{order_id}"
+        return {
+            "cf_order_id": int(time.time() * 1000) % 100000000,
+            "order_id": order_id,
+            "payment_session_id": mock_session,
+            "order_status": "ACTIVE",
+            "payment_link": f"https://payments-test.cashfree.com/links/{order_id}",
+            "environment": env_label,
+            "is_mock": True,
+            "raw_response": {"mock": True, "order_id": order_id, "amount": amount_val},
+        }
+
+    async def get_order(self, order_id: str, is_demo: Optional[bool] = None) -> Dict[str, Any]:
+        """Fetches authoritative Cashfree PG Order status (GET /orders/{order_id})."""
+        cfg = self._resolve_config(is_demo)
+        endpoint = f"{cfg['base_url']}/orders/{order_id}"
+        headers = self.get_headers(is_demo=is_demo)
+
+        client_kwargs: Dict[str, Any] = {"timeout": 10.0}
+        if self._transport is not None:
+            client_kwargs["transport"] = self._transport
+
+        try:
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                resp = await client.get(endpoint, headers=headers)
+                if resp.status_code == 200:
+                    return resp.json()
+                logger.warning("Cashfree get_order returned %s: %s", resp.status_code, resp.text)
+        except Exception as e:
+            logger.warning("Cashfree get_order error: %s", e)
+
+        return {"order_id": order_id, "order_status": "UNKNOWN"}
+
 
 cashfree_service = CashfreeService()

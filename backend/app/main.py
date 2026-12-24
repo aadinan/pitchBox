@@ -29,6 +29,7 @@ from backend.app.api.v1.payments import (
 from backend.app.api.v1.payments import (
     staff_router as payments_staff_router,
 )
+from backend.app.api.v1.public_portal import router as public_portal_router
 from backend.app.api.v1.schedule import router as schedule_router
 from backend.app.api.v1.whatsapp import router as whatsapp_router
 from backend.app.core.config import settings
@@ -108,6 +109,7 @@ app.include_router(whatsapp_router, prefix="/webhook/whatsapp", tags=["WhatsApp 
 app.include_router(payments_public_router, prefix="/api/v1", tags=["Payments"])
 app.include_router(payments_staff_router, prefix="/api/v1", tags=["Payments"])
 app.include_router(payments_router, prefix="/api/v1", tags=["Payments"])
+app.include_router(public_portal_router, prefix="/api/v1", tags=["Consumer Web Portal"])
 app.include_router(caretaker_router, prefix="/api/v1", tags=["Caretaker CRM"])
 app.include_router(slots_router, prefix="/api/v1", tags=["Slots & Availability"])
 app.include_router(schedule_router, prefix="/api/v1", tags=["Schedule Grid"])

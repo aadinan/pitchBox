@@ -384,7 +384,19 @@ def _infer_booking_ground_code(booking: Booking, turf_id: Optional[uuid.UUID] = 
 
 
 def _infer_booking_source(booking: Booking, meta: Optional[Dict[str, Any]] = None) -> str:
-    """Determines booking source ('WHATSAPP' vs 'WALK_IN')."""
+    """Determines booking source from booking_channel, falling back to notes/meta heuristics."""
+    explicit_channel = (getattr(booking, "booking_channel", None) or "").strip().upper()
+    if explicit_channel in ("WHATSAPP", "WEB_PORTAL", "WALK_IN", "CRM"):
+        # Preserve legacy CRM/WALK_IN override if explicitly stored in notes/meta
+        if explicit_channel == "WHATSAPP":
+            if booking.notes and "web_portal" in booking.notes.lower():
+                return "WEB_PORTAL"
+            if meta and meta.get("source"):
+                return str(meta["source"]).upper()
+            pm = (booking.payment_mode or "").upper()
+            if pm in ("CASH", "UPI_SOUNDBOX", "SPLIT"):
+                return "WALK_IN"
+        return explicit_channel
     if (booking.notes and "whatsapp" in booking.notes.lower()) or (
         (booking.payment_mode or "").upper() in ("UPI_ADVANCE", "UPI_FULL")
     ):

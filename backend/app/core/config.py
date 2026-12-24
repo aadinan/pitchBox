@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     BASE_URL: str = Field(default="http://localhost:8000", description="Base application URL")
     CORS_ORIGINS: list[str] = Field(
         default=[
+            "https://boxmypitch.in",
+            "https://www.boxmypitch.in",
+            "https://app.boxmypitch.in",
             "http://localhost:3000",
             "http://localhost:5173",
             "http://127.0.0.1:3000",

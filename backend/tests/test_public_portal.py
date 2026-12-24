@@ -1,0 +1,425 @@
+"""Tests for Consumer Web Portal Public REST API (`public_portal.py`)."""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.app.core.config import settings
+from backend.app.models.base import BookingChannel, SlotStatus, VoucherStatus
+from backend.app.models.booking import Booking
+from backend.app.models.ledger import TurfEscrowLedger
+from backend.app.models.pitch import Pitch
+from backend.app.models.portal_lock import PortalSlotLock
+from backend.app.models.slot import Slot
+from backend.app.models.turf import Turf
+from backend.app.models.voucher import CreditVoucher
+from backend.app.services import cashfree_service as cf_module
+
+
+@pytest_asyncio.fixture
+async def portal_venue(db_session: AsyncSession):
+    turf = Turf(
+        id=uuid.uuid4(),
+        customer_id="cust_portal_001",
+        name="GreenField Arena",
+        slug="greenfield-arena",
+        city="Kasaragod",
+        area="Paivalike",
+        phone="+919876543210",
+        hourly_rate_standard=800.00,
+        hourly_rate_prime=1200.00,
+        advance_per_hour=150.00,
+        is_public=True,
+        is_demo=True,
+    )
+    db_session.add(turf)
+    await db_session.flush()
+
+    pitch_5s = Pitch(
+        id=uuid.uuid4(),
+        customer_id="cust_portal_001",
+        turf_id=turf.id,
+        name="Pitch A (5s)",
+        sport="football",
+        pitch_type="5s",
+    )
+    pitch_box = Pitch(
+        id=uuid.uuid4(),
+        customer_id="cust_portal_001",
+        turf_id=turf.id,
+        name="Box Cricket Arena",
+        sport="cricket",
+        pitch_type="box",
+    )
+    db_session.add_all([pitch_5s, pitch_box])
+
+    voucher = CreditVoucher(
+        id=uuid.uuid4(),
+        turf_id=turf.id,
+        customer_phone="+919876543210",
+        code="CREDIT90",
+        amount=100.00,
+        status=VoucherStatus.ACTIVE.value,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=90),
+    )
+    db_session.add(voucher)
+    await db_session.commit()
+    return {"turf": turf, "pitch_5s": pitch_5s, "pitch_box": pitch_box, "voucher": voucher}
+
+
+def test_cors_allows_boxmypitch_origin():
+    assert "https://boxmypitch.in" in settings.CORS_ORIGINS
+
+
+@pytest.mark.asyncio
+async def test_list_venues_filters_by_city_and_sport(client, portal_venue):
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+    res = await client.get(f"/api/v1/venues?city=Kasaragod&sport=Box%20Cricket&date={tomorrow}")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total"] == 1
+    v = body["venues"][0]
+    assert v["slug"] == "greenfield-arena"
+    assert v["city"] == "Kasaragod"
+    assert v["area"] == "Paivalike"
+    assert v["starting_rate"] == 800.0
+    assert v["advance_per_hour"] == 150.0
+    assert "Box Cricket" in v["active_sports"]
+    assert "5v5" in v["active_sports"]
+
+    miss = await client.get("/api/v1/venues?city=UnknownCity")
+    assert miss.status_code == 200
+    assert miss.json()["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_venue_slots_grid_and_peak_flag(client, portal_venue):
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+    res = await client.get(f"/api/v1/venues/greenfield-arena/slots?date={tomorrow}")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["venue"]["slug"] == "greenfield-arena"
+    assert len(body["pitches"]) == 2
+    assert len(body["slots"]) == 20
+
+    slot_morning = next(s for s in body["slots"] if s["start_time"] == "08:00")
+    assert slot_morning["status"] == "AVAILABLE"
+    assert slot_morning["is_peak"] is False
+    assert slot_morning["price"] == 800.0
+
+    slot_peak = next(s for s in body["slots"] if s["start_time"] == "19:00")
+    assert slot_peak["status"] == "AVAILABLE"
+    assert slot_peak["is_peak"] is True
+    assert slot_peak["price"] == 1200.0
+
+
+@pytest.mark.asyncio
+async def test_slot_lock_and_immediate_release(client, db_session, portal_venue, monkeypatch):
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+    pitch_id = str(portal_venue["pitch_5s"].id)
+
+    monkeypatch.setattr(
+        cf_module.cashfree_service,
+        "create_order",
+        AsyncMock(
+            return_value={
+                "cf_order_id": 123456,
+                "order_id": "CF_TEST_LOCK_1",
+                "payment_session_id": "session_test_123",
+                "payment_link": "https://payments-test.cashfree.com/links/CF_TEST_LOCK_1",
+                "order_status": "ACTIVE",
+                "environment": "SANDBOX",
+                "is_mock": False,
+            }
+        ),
+    )
+
+    lock_res = await client.post(
+        "/api/v1/slots/lock",
+        json={
+            "court_id": pitch_id,
+            "date": tomorrow,
+            "start_times": ["18:00", "19:00"],
+            "customer_name": "Rahul Nair",
+            "customer_phone": "9876543210",
+            "payment_mode": "ADVANCE",
+        },
+    )
+    assert lock_res.status_code == 201
+    lock_body = lock_res.json()
+    lock_id = lock_body["lock_id"]
+    assert lock_body["hours"] == 2
+    assert lock_body["payable_amount"] == 300.0  # ₹150/hr × 2 hrs
+    assert lock_body["balance_due"] == 2100.0  # ₹2400 - ₹300
+    assert lock_body["platform_fee"] == 40.0  # universal ₹20/hr × 2 hrs
+    assert lock_body["cashfree_order_id"] == "CF_TEST_LOCK_1"
+    assert lock_body["payment_session_id"] == "session_test_123"
+
+    # Concurrent attempt on overlapping slot returns 409 Conflict
+    conflict = await client.post(
+        "/api/v1/slots/lock",
+        json={
+            "court_id": pitch_id,
+            "date": tomorrow,
+            "start_times": ["19:00"],
+            "customer_name": "Other Captain",
+            "customer_phone": "9988776655",
+            "payment_mode": "ADVANCE",
+        },
+    )
+    assert conflict.status_code == 409
+
+    # Slots appear LOCKED in live matrix
+    grid = await client.get(
+        f"/api/v1/venues/greenfield-arena/slots?court_id={pitch_id}&date={tomorrow}"
+    )
+    assert grid.status_code == 200
+    s18 = next(s for s in grid.json()["slots"] if s["start_time"] == "18:00")
+    assert s18["status"] == "LOCKED"
+
+    # Immediate release via DELETE frees slots right away
+    del_res = await client.delete(f"/api/v1/slots/lock/{lock_id}")
+    assert del_res.status_code == 200
+    assert del_res.json()["status"] == "released"
+    assert del_res.json()["released_slots"] == 2
+
+    # Idempotent repeat DELETE
+    del_again = await client.delete(f"/api/v1/slots/lock/{lock_id}")
+    assert del_again.status_code == 200
+    assert del_again.json()["status"] == "already_released"
+
+    grid_after = await client.get(
+        f"/api/v1/venues/greenfield-arena/slots?court_id={pitch_id}&date={tomorrow}"
+    )
+    s18_after = next(s for s in grid_after.json()["slots"] if s["start_time"] == "18:00")
+    assert s18_after["status"] == "AVAILABLE"
+
+
+@pytest.mark.asyncio
+async def test_lock_expiry_rejects_verification_and_releases_slot(
+    client, db_session, portal_venue, monkeypatch
+):
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+    pitch_id = str(portal_venue["pitch_5s"].id)
+
+    monkeypatch.setattr(
+        cf_module.cashfree_service,
+        "create_order",
+        AsyncMock(
+            return_value={
+                "cf_order_id": 222,
+                "order_id": "CF_TEST_EXPIRE",
+                "payment_session_id": "session_exp",
+                "payment_link": "https://payments-test.cashfree.com/links/CF_TEST_EXPIRE",
+                "order_status": "ACTIVE",
+                "environment": "SANDBOX",
+            }
+        ),
+    )
+
+    lock_res = await client.post(
+        "/api/v1/slots/lock",
+        json={
+            "court_id": pitch_id,
+            "date": tomorrow,
+            "start_times": ["20:00"],
+            "customer_name": "Arun Das",
+            "customer_phone": "9876543210",
+            "payment_mode": "ADVANCE",
+        },
+    )
+    assert lock_res.status_code == 201
+    lock_id = lock_res.json()["lock_id"]
+
+    # Force expiry in DB
+    lock_row = await db_session.get(PortalSlotLock, lock_id)
+    lock_row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=10)
+    await db_session.commit()
+
+    verify_res = await client.post(
+        "/api/v1/bookings/verify",
+        json={"lock_id": lock_id, "cashfree_order_id": "CF_TEST_EXPIRE"},
+    )
+    assert verify_res.status_code == 409
+    assert "expired" in verify_res.json()["detail"].lower()
+
+    # Slot is back to AVAILABLE
+    slots_res = await db_session.execute(select(Slot).where(Slot.pitch_id == uuid.UUID(pitch_id)))
+    slot_obj = slots_res.scalars().first()
+    assert slot_obj.status == SlotStatus.AVAILABLE.value
+
+
+@pytest.mark.asyncio
+async def test_verify_booking_with_voucher_and_platform_fee(
+    client, db_session, portal_venue, monkeypatch
+):
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+    pitch = portal_venue["pitch_box"]
+
+    # Preview 90-day voucher first
+    prev_res = await client.post(
+        "/api/v1/slots/coupon-preview",
+        json={
+            "court_id": str(pitch.id),
+            "date": tomorrow,
+            "start_times": ["21:00"],
+            "payment_mode": "ADVANCE",
+            "coupon_code": "CREDIT90",
+            "customer_phone": "9876543210",
+        },
+    )
+    assert prev_res.status_code == 200
+    assert prev_res.json()["discount_amount"] == 100.0
+    assert prev_res.json()["payable_amount"] == 50.0  # ₹150 adv - ₹100 credit
+
+    monkeypatch.setattr(
+        cf_module.cashfree_service,
+        "create_order",
+        AsyncMock(
+            return_value={
+                "cf_order_id": 333,
+                "order_id": "CF_TEST_VERIFY",
+                "payment_session_id": "session_verify",
+                "payment_link": "https://payments-test.cashfree.com/links/CF_TEST_VERIFY",
+                "order_status": "ACTIVE",
+                "environment": "SANDBOX",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        cf_module.cashfree_service,
+        "get_order",
+        AsyncMock(
+            return_value={
+                "cf_order_id": 998877,
+                "order_id": "CF_TEST_VERIFY",
+                "order_status": "PAID",
+            }
+        ),
+    )
+
+    lock_res = await client.post(
+        "/api/v1/slots/lock",
+        json={
+            "court_id": str(pitch.id),
+            "date": tomorrow,
+            "start_times": ["21:00"],
+            "customer_name": "Karthik M",
+            "customer_phone": "9876543210",
+            "payment_mode": "ADVANCE",
+            "coupon_code": "CREDIT90",
+        },
+    )
+    assert lock_res.status_code == 201
+    lock_id = lock_res.json()["lock_id"]
+
+    verify_res = await client.post(
+        "/api/v1/bookings/verify",
+        json={"lock_id": lock_id, "cashfree_order_id": "CF_TEST_VERIFY"},
+    )
+    assert verify_res.status_code == 200
+    mp = verify_res.json()
+    assert mp["booking_channel"] == BookingChannel.WEB_PORTAL.value
+    assert mp["booking_ref"].startswith("#PB-")
+    assert mp["payment"]["paid_online"] == 50.0
+    assert mp["payment"]["discount"] == 100.0
+    assert mp["payment"]["balance_due"] == 1050.0  # 1200 - 100 - 50
+    assert mp["payment"]["platform_fee"] == 20.0
+    assert mp["qr_data_url"].startswith("data:image/png;base64,")
+    assert "wa.me/?text=" in mp["whatsapp_share_url"]
+
+    # Booking persisted with WEB_PORTAL channel and ₹20/hr platform fee in escrow ledger
+    b_res = await db_session.execute(select(Booking).where(Booking.booking_ref == mp["booking_ref"]))
+    booking = b_res.scalar_one()
+    assert booking.booking_channel == "WEB_PORTAL"
+
+    e_res = await db_session.execute(select(TurfEscrowLedger).where(TurfEscrowLedger.booking_id == booking.id))
+    escrow = e_res.scalar_one()
+    assert escrow.platform_fee == Decimal("20.00")
+
+    # Cannot DELETE a confirmed lock
+    del_confirmed = await client.delete(f"/api/v1/slots/lock/{lock_id}")
+    assert del_confirmed.status_code == 409
+
+    # Idempotent repeat verify returns same pass
+    verify_again = await client.post("/api/v1/bookings/verify", json={"lock_id": lock_id})
+    assert verify_again.status_code == 200
+    assert verify_again.json()["booking_ref"] == mp["booking_ref"]
+
+    # GET /api/v1/bookings/:ref returns Match Pass
+    clean_ref = mp["booking_ref"].lstrip("#")
+    get_res = await client.get(f"/api/v1/bookings/{clean_ref}")
+    assert get_res.status_code == 200
+    assert get_res.json()["booking_ref"] == mp["booking_ref"]
+
+
+@pytest.mark.asyncio
+async def test_payment_captured_webhook_idempotent_confirmation(
+    client, db_session, portal_venue, monkeypatch
+):
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+    pitch_id = str(portal_venue["pitch_5s"].id)
+
+    monkeypatch.setattr(
+        cf_module.cashfree_service,
+        "create_order",
+        AsyncMock(
+            return_value={
+                "cf_order_id": 444,
+                "order_id": "CF_WH_ORDER_1",
+                "payment_session_id": "session_wh",
+                "payment_link": "https://payments-test.cashfree.com/links/CF_WH_ORDER_1",
+                "order_status": "ACTIVE",
+                "environment": "SANDBOX",
+            }
+        ),
+    )
+
+    lock_res = await client.post(
+        "/api/v1/slots/lock",
+        json={
+            "court_id": pitch_id,
+            "date": tomorrow,
+            "start_times": ["17:00"],
+            "customer_name": "Nihal K",
+            "customer_phone": "9876543210",
+            "payment_mode": "FULL",
+        },
+    )
+    assert lock_res.status_code == 201
+    lock_id = lock_res.json()["lock_id"]
+
+    # Simulate browser closed after UPI payment; webhook confirms booking
+    wh_payload = {
+        "event": "payment.captured",
+        "data": {
+            "order": {
+                "order_id": "CF_WH_ORDER_1",
+                "order_amount": 800.00,
+                "order_status": "PAID",
+                "order_tags": {"lock_id": lock_id, "booking_channel": "WEB_PORTAL"},
+            },
+            "payment": {
+                "cf_payment_id": "CF_PAY_90001",
+                "payment_status": "SUCCESS",
+                "payment_amount": 800.00,
+            },
+        },
+    }
+    wh_res = await client.post("/api/v1/webhooks/payment", json=wh_payload)
+    assert wh_res.status_code == 200
+    assert wh_res.json()["status"] == "confirmed"
+    assert wh_res.json()["booking_channel"] == "WEB_PORTAL"
+
+    # Duplicate webhook delivery is strictly idempotent
+    wh_dup = await client.post("/api/v1/webhooks/payment", json=wh_payload)
+    assert wh_dup.status_code == 200
+    assert wh_dup.json()["status"] == "already_processed"

@@ -37,6 +37,16 @@ class Turf(Base):
         Numeric(10, 2), default=100.00, server_default="100.00", nullable=False
     )
     rules_markdown: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    slug: Mapped[Optional[str]] = mapped_column(
+        String(120), unique=True, index=True, nullable=True
+    )
+    city: Mapped[Optional[str]] = mapped_column(String(80), index=True, nullable=True)
+    area: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    thumbnail_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    maps_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    is_public: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=sa.text("true"), nullable=False
+    )
     is_demo: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=sa.text("false"), nullable=False
     )

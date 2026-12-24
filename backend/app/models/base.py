@@ -103,6 +103,14 @@ class VoucherStatus(str, Enum):
     EXPIRED = "EXPIRED"
 
 
+class BookingChannel(str, Enum):
+    """Canonical booking acquisition channel."""
+    WHATSAPP = "WHATSAPP"
+    WEB_PORTAL = "WEB_PORTAL"
+    WALK_IN = "WALK_IN"
+    CRM = "CRM"
+
+
 class CheckinStatus(str, Enum):
     """Ground caretaker match check-in statuses."""
     PENDING = "PENDING"
